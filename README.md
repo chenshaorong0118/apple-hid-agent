@@ -1,8 +1,9 @@
 # apple-hid-agent
 
 <p align="center">
-  <strong>Zero-App Hardware AI Screen &amp; Bluetooth HFP Voice-Call Agent for iPhone, iPad &amp; Mac</strong><br/>
-  Linux + AirPlay (<code>UxPlay</code>) + Single ESP32-S3 (<code>iHIDCore-Hub</code>) + Classic Bluetooth HFP (PipeWire) + OpenAI (<code>gpt-6-luna</code> Decisions API + <code>gpt-6.2-sol</code> + <code>gpt-realtime-2.1</code> with live <code>web_search</code>)
+  <strong>Zero-App Hardware AI Screen &amp; Voice-Call Agent for iPhone, iPad &amp; Mac</strong><br/>
+  AirPlay + BLE HID (<code>0x0D</code> + <code>0x10</code>) + Optional Classic BT HFP + OpenAI (<code>gpt-6-luna</code> Decisions API + <code>gpt-6.2-sol</code> + <code>gpt-realtime-2.1</code> with live <code>web_search</code>)<br/>
+  <sub>Turnkey reference stack: Linux + single ESP32-S3 — protocol &amp; core are modular and not locked to Linux or ESP32-S3</sub>
 </p>
 
 <p align="center">
@@ -19,7 +20,7 @@
 Most Apple device automation stacks require jailbreaking, Xcode / WebDriverAgent sideloading, a companion app, clipboard hijacking for CJK text, or a separate USB sound card for calls. **`apple-hid-agent` removes every single one of those requirements** across unjailbroken **iPhone**, **iPad**, and **Mac** (via standard BLE HID + AirPlay mirroring):
 
 - **Zero Companion App / Zero Developer Mode / Zero Sideloading / Zero Clipboard Mutation** — your iPhone, iPad, or Mac stays 100% stock.
-- **Single ~\$5 ESP32-S3 4-in-1 BLE HID (`429 B <= 512 B` GATT Report Map)**:
+- **Single Low-Cost BLE HID Actuator (`429 B <= 512 B` GATT Report Map; Reference: ~\$4 ESP32-S3)**:
   - `0x0D` 5-finger absolute Multi-Touch Digitizer (with automatic portrait/landscape orientation sync)
   - `0x10` native **UTF-16LE Unicode & Emoji** typing (bypasses active CJK IMEs directly — see paper [DOI `10.5281/zenodo.25009719`](https://doi.org/10.5281/zenodo.25009719))
   - `0x07` Hardware Keyboard & Shortcuts (`Cmd+Space`, `Enter`, `Backspace`)
@@ -76,14 +77,19 @@ flowchart LR
 
 ---
 
-## Hardware & System Requirements
+## Minimal Hardware & Platform Support (Not Locked to Linux + ESP32-S3)
 
-- **Linux Host**: Any x86_64 or ARM64 Linux machine (Ubuntu 24.04/26.04, Debian, Raspberry Pi / ≥ 1 GB RAM SBC) with:
-  - `uxplay` + GStreamer (`gstreamer1.0-libav`, `gstreamer1.0-plugins-good/bad`)
-  - PipeWire + WirePlumber + BlueZ (for Classic Bluetooth HFP voice calls)
-  - Python 3.11+ & [`uv`](https://docs.astral.sh/uv/)
-- **Actuator**: Any single **ESP32-S3** dev board (~USD \$4–\$8, native USB CDC + BLE 5.0; tested with universal build flags `FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app`).
-- **Target Device**: Unjailbroken **iPhone** (iOS 18–27+, end-to-end verified), **iPad** (iPadOS 18–27+ portrait & landscape, end-to-end verified), or **Mac** (macOS AirPlay screen mirroring + BLE HID keyboard/Unicode/digitizer compatible; macOS end-to-end benchmarks welcome via PR).
+`apple-hid-agent` is built on **4 decoupled, open standards** (AirPlay, standard BLE HID, Classic BT HFP, and HTTP/WebSocket AI APIs). While **Linux + ESP32-S3** is the ready-to-run turnkey reference stack shipped in `scripts/install-linux.sh`, **neither Linux nor ESP32-S3 is a hard requirement**:
+
+| Layer | Minimal Requirement | Reference Turnkey Stack | Portable Alternatives (Not Locked In) |
+| :--- | :--- | :--- | :--- |
+| **Host / Compute** | **≥ 1 GB RAM**, 2–4 CPU cores, **no GPU**, Python 3.11+ (measured peak RSS ~420 MB, idle ~14 MB) | Any x86_64 or ARM64 **Linux** host (Ubuntu/Debian, Raspberry Pi / Orange Pi / recycled laptop) | **macOS** or **Windows** (Python core + `UxPlay` + serial HID are cross-platform; only `systemd` & PipeWire HFP scripts are Linux-specific) |
+| **HID Actuator** | Any **BLE 4.2/5.0+ peripheral** able to serve a **429 B GATT HID Report Map** (`0x0D`+`0x10`+`0x07`+`0x0C`) with a serial/UART control link (`0` PSRAM, `≤ 4 MB` Flash) | Single **ESP32-S3** (~\$4–\$8, native USB CDC, `FlashSize=4M, PSRAM=disabled`) | **ESP32-C3 / ESP32-C6 / classic ESP32** (~\$2–\$5, same `NimBLE-Arduino` stack), **nRF52840 / nRF52832** dongles, or **0 external MCU** using host BlueZ HoG BLE HID / USB HID Gadget *(a dedicated ~\$3 MCU is recommended mainly to keep BLE HID independent from Classic BT HFP)* |
+| **Screen Input ("Eye")** | Any local AirPlay receiver or capture source outputting JPEG/RGB frames (no hardware video decoder required) | `UxPlay -avdec -vsync no` CPU software decode (`354 FPS`, zero GPU/VA-API dependency) | macOS/Windows `UxPlay` build, other AirPlay receivers, or a USB-C / HDMI capture card for offline/zero-Wi-Fi setups |
+| **Voice Audio (Optional)** | **\$0 extra hardware** for screen-only mode; Classic BT **HFP-HF** or any duplex audio device for AI calling | Host built-in Bluetooth + PipeWire isolated virtual sinks (**\$0** extra hardware) | macOS/Windows Bluetooth HFP / virtual audio routing, or an external USB-C UAC bridge (e.g. `audio-use-esp32`) if the host has no Bluetooth |
+
+- **Ultra-Low-Cost BOM**: Reuse any existing PC/Mac/old laptop + a **\$3–\$5 BLE MCU** (ESP32-C3/S3), or deploy a standalone **~\$20–\$35** appliance (any ≥ 1 GB RAM Linux SBC + ESP32).
+- **Target Apple Device**: Unjailbroken **iPhone** (iOS 18–27+, end-to-end verified), **iPad** (iPadOS 18–27+ portrait & landscape, end-to-end verified), or **Mac** (macOS AirPlay mirroring + BLE HID keyboard/Unicode/digitizer compatible; macOS end-to-end benchmarks welcome via PR).
 
 ---
 

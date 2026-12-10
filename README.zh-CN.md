@@ -1,8 +1,9 @@
 # apple-hid-agent
 
 <p align="center">
-  <strong>零 App、免越狱 iPhone / iPad / Mac 硬件 AI 操控与经典蓝牙 HFP 全双工语音通话中枢</strong><br/>
-  Linux + AirPlay (<code>UxPlay</code>) + 单颗 ESP32-S3 (<code>iHIDCore-Hub</code>) + 经典蓝牙 HFP (PipeWire) + OpenAI (<code>gpt-6-luna</code> Decisions API + <code>gpt-6.2-sol</code> + <code>gpt-realtime-2.1</code> 实时联网搜索)
+  <strong>零 App、免越狱 iPhone / iPad / Mac 硬件 AI 操控与全双工语音通话中枢</strong><br/>
+  AirPlay + BLE HID (<code>0x0D</code> + <code>0x10</code>) + 可选经典蓝牙 HFP + OpenAI (<code>gpt-6-luna</code> Decisions API + <code>gpt-6.2-sol</code> + <code>gpt-realtime-2.1</code> 实时联网搜索)<br/>
+  <sub>默认开箱参考方案：Linux + 单颗 ESP32-S3 —— 各层协议完全解耦，不锁死 Linux 或 ESP32-S3</sub>
 </p>
 
 <p align="center">
@@ -18,7 +19,7 @@
 
 不需要越狱、不需要开发者模式、不需要被控设备装任何 App、不需要劫持剪贴板、也不需要外接 USB 声卡，基于标准 **BLE HID + AirPlay** 覆盖 **iPhone / iPad / Mac**（iPhone 与 iPad 已完成全链路真机实测，macOS 同样兼容标准 AirPlay 投屏与 BLE HID 输入）：
 
-- **真正零 App 操控免越狱 Apple 设备**：只用单颗约 20–30 元的 **ESP32-S3** 刷入四合一 BLE HID 固件（`429 B <= 512 B` GATT Report Map）：
+- **真正零 App 操控免越狱 Apple 设备**：只需一颗低价 BLE MCU（参考方案为单颗约 20 元的 **ESP32-S3**，也兼容 ESP32-C3 / nRF52 等）刷入四合一 BLE HID 固件（`429 B <= 512 B` GATT Report Map）：
   - `0x0D` 5 指绝对坐标多点触控（自动适配竖屏/横屏旋转）
   - `0x10` 原生 **UTF-16LE Unicode / Emoji 直出**（直接绕过中文/日文/韩文输入法与剪贴板，配套论文 [DOI `10.5281/zenodo.25009719`](https://doi.org/10.5281/zenodo.25009719)）
   - `0x07` 硬件键盘与快捷键（`Cmd+Space`、`Enter`、`Backspace`）
@@ -54,7 +55,22 @@
 
 ---
 
-## 快速部署（Linux）
+## 最小硬件与平台支撑（不锁死 Linux + ESP32-S3）
+
+本项目核心建立在 4 项开放标准之上（AirPlay、标准 BLE HID、经典蓝牙 HFP、标准 HTTP/WebSocket AI API）。仓库内置的 `scripts/install-linux.sh` 提供 **Linux + ESP32-S3** 一键参考部署，但**并不锁死任何单一系统或芯片**：
+
+| 层次 | 最小硬性门槛 | 当前一键参考方案 | 可替代方案（不锁死） |
+| :--- | :--- | :--- | :--- |
+| **宿主机 / 算力** | **≥ 1 GB 内存**、2–4 核 CPU、**无需 GPU**、Python 3.11+（实测运行峰值 RSS ~420 MB，待机 ~14 MB） | 任意 x86_64 / ARM64 **Linux**（旧笔记本、树莓派 / 香橙派等百元级开发板） | **macOS / Windows** 同样可跑核心 Python + `UxPlay` + 串口 HID（仅 `systemd` 守护与 PipeWire HFP 脚本为 Linux 专用） |
+| **HID 执行器** | 任意支持 **429 B GATT HID Report Map**（`0x0D`+`0x10`+`0x07`+`0x0C`）与串口/UART 指令的 **BLE 4.2/5.0+ 外设**（`0` PSRAM、`≤ 4 MB` Flash） | 单颗 **ESP32-S3**（约 ¥20–35，原生 USB CDC，通用编译参数 `FlashSize=4M, PSRAM=disabled`） | **ESP32-C3 / ESP32-C6 / 普通 ESP32**（约 ¥10–20，同套 `NimBLE-Arduino` 栈）、**nRF52840 / nRF52832** 开发板/Dongle；理论上甚至可 **0 外置芯片** 直接由 Linux BlueZ HoG BLE HID / USB Gadget 模拟（推荐独立十几元 MCU 主要是为了与经典蓝牙 HFP 隔离、免配对冲突） |
+| **屏幕采集（眼睛）** | 任意可输出 JPEG/RGB 帧的本地 AirPlay 接收端或采集卡（**无需硬件视频解码**） | `UxPlay -avdec -vsync no` 纯 CPU 软解（`354 FPS`，免 VA-API/GPU 依赖） | macOS / Windows 版 `UxPlay`、其他 AirPlay 接收软件，或 USB-C / HDMI 采集卡（零 Wi-Fi 场景） |
+| **语音通话（可选）** | 仅屏控需 **0 额外音频硬件**；AI 拨打电话需经典蓝牙 **HFP-HF** 或任意全双工音频口 | 宿主机自带蓝牙 + PipeWire 隔离虚拟汇（**¥0 额外硬件**） | macOS / Windows 蓝牙 HFP 或虚拟声卡路由；无蓝牙主机也可外接 USB-C UAC 音频桥（如 `audio-use-esp32`） |
+
+- **极低成本方案**：复用手头任意电脑 / Mac / 旧笔记本 + 一颗 **¥10–25 的 BLE MCU**（ESP32-C3 / S3）即可跑起；若做独立盒子，一块 **¥100–200 级** 的 ≥ 1 GB 内存 Linux 开发板 + ESP32 即可全天候常驻。
+
+---
+
+## 快速部署（Linux 参考方案）
 
 1. **准备配置 `.env`**：
    ```bash
