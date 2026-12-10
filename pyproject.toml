@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "iphone-hub"
+version = "0.3.2"
+description = "Zero-App hardware AI screen & Bluetooth HFP voice-call agent for unjailbroken iPhone, iPad, and Mac (Linux + ESP32-S3 BLE HID 0x0D+0x10 + UxPlay + OpenAI Decisions & Realtime API)"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.70.0",
+    "pyserial>=3.5",
+    "opencv-python-headless>=4.10.0",
+    "rapidocr-onnxruntime>=1.4.0",
+    "pillow>=10.4.0",
+    "numpy>=1.26.0",
+    "psutil>=6.0.0",
+    "python-dotenv>=1.0.1",
+    "websockets>=14.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+hub = "iphone_hub.cli:main"
+iphone-hub = "iphone_hub.cli:main"
+apple-hid-agent = "iphone_hub.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/iphone_hub"]

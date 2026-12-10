@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from dotenv import load_dotenv
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass
+class Config:
+    openai_api_key: str = ""
+    openai_base_url: str = ""
+    fast_model: str = "gpt-6-luna"
+    plan_model: str = "gpt-6.2-sol"
+    decisions_enabled: bool = True
+    decisions_model: str = "gpt-6-luna"
+    decisions_threshold: float = 0.72
+    decisions_done_threshold: float = 0.90
+    voice_model: str = "gpt-realtime-2.1"
+    voice_name: str = "marin"
+    voice_language: str = "zh"
+    voice_web_search: bool = True
+    voice_search_model: str = "gpt-6-luna"
+    audio_mode: str = "bluetooth"
+    serial_port: str = ""
+    serial_baud: int = 115200
+    airplay_name: str = "iPhoneHub"
+    screen_width: int = 540
+    runs_dir: Path = Path("runs")
+    safety_confirm: bool = True
+    auto_orient: bool = True
+    landscape_orient: int = 1
+    web_host: str = "127.0.0.1"
+    web_port: int = 8765
+
+    @classmethod
+    def load(cls, env_path: Path | None = None) -> "Config":
+        loaded_from: Path | None = None
+        if env_path is not None:
+            if env_path.exists():
+                load_dotenv(env_path, override=False)
+                loaded_from = env_path
+        else:
+            cwd_env = Path.cwd() / ".env"
+            repo_env = REPO_ROOT / ".env"
+            if cwd_env.exists():
+                load_dotenv(cwd_env, override=False)
+                loaded_from = cwd_env
+            elif repo_env.exists():
+                load_dotenv(repo_env, override=False)
+                loaded_from = repo_env
+
+        runs_raw = os.getenv("RUNS_DIR", "runs").strip() or "runs"
+        runs_path = Path(runs_raw)
+        if not runs_path.is_absolute() and loaded_from is not None:
+            runs_path = loaded_from.parent / runs_path
+
+        return cls(
+            openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+            openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
+            fast_model=os.getenv("FAST_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
+            plan_model=os.getenv("PLAN_MODEL", "gpt-6.2-sol").strip() or "gpt-6.2-sol",
+            decisions_enabled=os.getenv("DECISIONS_ENABLED", "1").strip() not in {"0", "false", "False"},
+            decisions_model=os.getenv("DECISIONS_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
+            decisions_threshold=float(os.getenv("DECISIONS_THRESHOLD", "0.72")),
+            decisions_done_threshold=float(os.getenv("DECISIONS_DONE_THRESHOLD", "0.90")),
+            voice_model=os.getenv("VOICE_MODEL", "gpt-realtime-2.1").strip() or "gpt-realtime-2.1",
+            voice_name=os.getenv("VOICE_NAME", "marin").strip() or "marin",
+            voice_language=os.getenv("VOICE_LANGUAGE", "zh").strip() or "zh",
+            voice_web_search=os.getenv("VOICE_WEB_SEARCH", "1").strip() not in {"0", "false", "False"},
+            voice_search_model=os.getenv("VOICE_SEARCH_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
+            audio_mode=os.getenv("AUDIO_MODE", "bluetooth").strip() or "bluetooth",
+            serial_port=os.getenv("SERIAL_PORT", "").strip(),
+            serial_baud=int(os.getenv("SERIAL_BAUD", "115200")),
+            airplay_name=os.getenv("AIRPLAY_NAME", "iPhoneHub").strip() or "iPhoneHub",
+            screen_width=int(os.getenv("SCREEN_WIDTH", "540")),
+            runs_dir=runs_path,
+            safety_confirm=os.getenv("SAFETY_CONFIRM", "1").strip() not in {"0", "false", "False"},
+            auto_orient=os.getenv("AUTO_ORIENT", "1").strip() not in {"0", "false", "False"},
+            landscape_orient=int(os.getenv("LANDSCAPE_ORIENT", "1")) % 4,
+            web_host=os.getenv("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1",
+            web_port=int(os.getenv("WEB_PORT", "8765")),
+        )

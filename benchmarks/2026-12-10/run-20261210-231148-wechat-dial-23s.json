@@ -1,0 +1,98 @@
+{
+  "run_id": "20261210-231148",
+  "goal": "当前已经在微信里，请找到联系人「TestContactA」并打开聊天窗口，点击右下角「+」按钮后点击「语音通话」（如底部弹窗出现「语音通话」再点确认）。看到屏幕进入语音通话呼叫中（等待对方接受）或已接通的通话界面后立刻 done。",
+  "status": "done",
+  "answer": "Goal visibly satisfied on screen.",
+  "total_ms": 23673.1,
+  "counters": {
+    "rounds": 7,
+    "actions": 6,
+    "cache_hits": 0,
+    "uitree_cache_hits": 2,
+    "errors": 0,
+    "jev_escalations": 4,
+    "jev_hits": 2
+  },
+  "tokens": {
+    "prompt": 25651,
+    "completion": 236
+  },
+  "latencies": {
+    "frame_capture": {
+      "count": 1,
+      "avg_ms": 22.1,
+      "p50_ms": 22.1,
+      "p95_ms": 22.1,
+      "max_ms": 22.1
+    },
+    "uitree_ocr": {
+      "count": 7,
+      "avg_ms": 708.4,
+      "p50_ms": 861.5,
+      "p95_ms": 1608.2,
+      "max_ms": 1608.2
+    },
+    "uitree_cv": {
+      "count": 7,
+      "avg_ms": 2.6,
+      "p50_ms": 2.9,
+      "p95_ms": 5.8,
+      "max_ms": 5.8
+    },
+    "uitree_total": {
+      "count": 7,
+      "avg_ms": 712.8,
+      "p50_ms": 866.5,
+      "p95_ms": 1615.9,
+      "max_ms": 1615.9
+    },
+    "llm_call": {
+      "count": 5,
+      "avg_ms": 2392.3,
+      "p50_ms": 2244.8,
+      "p95_ms": 3705.2,
+      "max_ms": 3705.2
+    },
+    "hid_act": {
+      "count": 6,
+      "avg_ms": 60.5,
+      "p50_ms": 60.5,
+      "p95_ms": 61.4,
+      "max_ms": 61.4
+    },
+    "settle": {
+      "count": 6,
+      "avg_ms": 607.4,
+      "p50_ms": 354.9,
+      "p95_ms": 1016.9,
+      "max_ms": 1016.9
+    },
+    "jev_decision": {
+      "count": 6,
+      "avg_ms": 431.8,
+      "p50_ms": 390.4,
+      "p95_ms": 590.3,
+      "max_ms": 590.3
+    }
+  },
+  "resources": {
+    "sample_count": 75,
+    "proc_cpu_pct_avg": 103.9,
+    "proc_cpu_pct_p95": 479.0,
+    "proc_cpu_pct_peak": 490.2,
+    "proc_cores_equiv_peak": 4.9,
+    "proc_rss_mb_avg": 319.9,
+    "proc_rss_mb_peak": 505.7,
+    "cpu_temp_c_peak": 54.0,
+    "host_info": {
+      "arch": "x86_64",
+      "logical_cpus": 8,
+      "total_ram_mb": 15216.6
+    },
+    "estimated_min_spec": {
+      "cpu_cores": 4,
+      "ram_gb": 2,
+      "note": "Measured peak RSS 506 MB, P95 CPU 479% (~4.79 cores). With OS + UxPlay headroom: >=4 vCPU / >=2 GB RAM + 5GHz/Ethernet + HW H.264 decode."
+    }
+  }
+}

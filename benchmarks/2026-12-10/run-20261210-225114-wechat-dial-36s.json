@@ -1,0 +1,105 @@
+{
+  "run_id": "20261210-225114",
+  "goal": "打开微信（WeChat/Weixin），找到联系人「TestContactA」并打开聊天窗口，点击右下角「+」按钮后点击「语音通话」（如果底部弹窗出现「语音通话」再点一次确认）。看到微信进入语音通话呼叫中或已接通的通话界面后立刻 done。",
+  "status": "done",
+  "answer": "Goal visibly satisfied on screen.",
+  "total_ms": 36577.1,
+  "counters": {
+    "rounds": 10,
+    "actions": 10,
+    "cache_hits": 0,
+    "uitree_cache_hits": 3,
+    "errors": 0,
+    "jev_escalations": 6,
+    "jev_hits": 3
+  },
+  "tokens": {
+    "prompt": 40376,
+    "completion": 321
+  },
+  "latencies": {
+    "frame_capture": {
+      "count": 1,
+      "avg_ms": 22.9,
+      "p50_ms": 22.9,
+      "p95_ms": 22.9,
+      "max_ms": 22.9
+    },
+    "uitree_ocr": {
+      "count": 10,
+      "avg_ms": 706.7,
+      "p50_ms": 805.4,
+      "p95_ms": 1497.6,
+      "max_ms": 1497.6
+    },
+    "uitree_cv": {
+      "count": 10,
+      "avg_ms": 2.8,
+      "p50_ms": 2.5,
+      "p95_ms": 6.8,
+      "max_ms": 6.8
+    },
+    "uitree_total": {
+      "count": 10,
+      "avg_ms": 711.4,
+      "p50_ms": 809.7,
+      "p95_ms": 1506.3,
+      "max_ms": 1506.3
+    },
+    "llm_call": {
+      "count": 7,
+      "avg_ms": 2456.6,
+      "p50_ms": 2267.8,
+      "p95_ms": 3448.7,
+      "max_ms": 3448.7
+    },
+    "open_app": {
+      "count": 1,
+      "avg_ms": 1704.4,
+      "p50_ms": 1704.4,
+      "p95_ms": 1704.4,
+      "max_ms": 1704.4
+    },
+    "settle": {
+      "count": 9,
+      "avg_ms": 607.9,
+      "p50_ms": 613.1,
+      "p95_ms": 1078.6,
+      "max_ms": 1078.6
+    },
+    "jev_decision": {
+      "count": 9,
+      "avg_ms": 485.6,
+      "p50_ms": 416.4,
+      "p95_ms": 910.7,
+      "max_ms": 910.7
+    },
+    "hid_act": {
+      "count": 9,
+      "avg_ms": 61.2,
+      "p50_ms": 59.7,
+      "p95_ms": 71.7,
+      "max_ms": 71.7
+    }
+  },
+  "resources": {
+    "sample_count": 116,
+    "proc_cpu_pct_avg": 95.9,
+    "proc_cpu_pct_p95": 465.2,
+    "proc_cpu_pct_peak": 497.4,
+    "proc_cores_equiv_peak": 4.97,
+    "proc_rss_mb_avg": 278.7,
+    "proc_rss_mb_peak": 451.1,
+    "cpu_temp_c_peak": 55.0,
+    "host_info": {
+      "arch": "x86_64",
+      "logical_cpus": 8,
+      "total_ram_mb": 15216.6
+    },
+    "estimated_min_spec": {
+      "cpu_cores": 4,
+      "ram_gb": 2,
+      "note": "Measured peak RSS 451 MB, P95 CPU 465% (~4.65 cores). With OS + UxPlay headroom: >=4 vCPU / >=2 GB RAM + 5GHz/Ethernet + HW H.264 decode."
+    }
+  }
+}

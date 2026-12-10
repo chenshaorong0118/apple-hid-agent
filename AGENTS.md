@@ -1,0 +1,15 @@
+# AGENTS.md — `iphone-hub`
+
+- **Purpose**: Zero-App unjailbroken iPhone/iPad hardware AI agent & Classic Bluetooth HFP voice-call hub running on Linux with a single ESP32-S3 (`iHIDCore-Hub`) over USB CDC + BLE HID, UxPlay AirPlay screen capture, RapidOCR UITree, OpenAI Decisions API (`gpt-6-luna` Cloud Jev), `gpt-6.2-sol` planner, and `gpt-realtime-2.1` live voice + `web_search`.
+- **Core directories**:
+  - `firmware/ihidcore_hub/ihidcore_hub.ino`: 4-in-1 ESP32-S3 BLE HID firmware (`0x0D` 5-finger touch + `0x0C` Home + `0x07` Keyboard + `0x10` Unicode, 429 B report map).
+  - `src/iphone_hub/`: `screen.py` (UxPlay rolling `/dev/shm` frames), `uitree.py` (RapidOCR + OpenCV + 8-frame LRU + call-timer/red-button detectors), `decisions.py` (`LunaDecisionJev` via `POST /v1/decisions`), `brain.py` (`OpenAIBrain`), `loop.py` (`open APP`, `find`, `RepeatGuard`, `LoopGuard`, `ActionCache`), `hid.py`, `bt_audio.py` (BlueZ HFP-HF + PipeWire zero-echo isolator), `voice.py` (`gpt-realtime-2.1` + Responses `web_search` + DTMF + farewell barrier), `server.py` (Web Console + REST API), `telemetry.py`, `cli.py`.
+  - `tests/test_core.py`: 16 offline unit tests (`uv run pytest -v`).
+- **Common checks**:
+  - `uv run pytest -v`
+  - `uv run hub doctor`
+  - `uv run hub status`
+  - `systemctl --user status iphone-hub-uxplay`
+- **Red lines**:
+  - Never commit `.env`, API keys, `runs/`, or screenshots containing private chats, serial numbers, or Wi-Fi SSIDs.
+  - Keep `LICENSE` as `AGPL-3.0-or-later` (aligned with `iHIDCore` and `audio-use-esp32`).

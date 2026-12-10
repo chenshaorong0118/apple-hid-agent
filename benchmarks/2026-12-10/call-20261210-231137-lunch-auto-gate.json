@@ -1,0 +1,170 @@
+{
+  "summary": {
+    "call_id": "call-20261210-231137",
+    "active": false,
+    "state": "ended",
+    "gate_state": "live",
+    "target": "TestContactA",
+    "brief": "你正在通过微信语音给好友「TestContactA」打电话。自然轻松地打个招呼，问清楚对方明天中午到底准备吃什么。如果对方提到任何需要查询的信息（比如餐厅、天气、美食推荐），先自然说一句稍等帮您查一下，再调用 web_search 联网查询后口语回复。一旦明确问清楚对方明天中午准备吃什么后，礼貌地道别并立刻调用 end_call，把对方明天中午准备吃什么准确写进 summary。",
+    "model": "gpt-realtime-2.1",
+    "voice": "marin",
+    "web_search_enabled": true,
+    "search_model": "gpt-6-luna",
+    "audio_mode": "bluetooth",
+    "hfp_active": true,
+    "caller_rms": 0.0,
+    "ai_rms": 22.6,
+    "started_at": 1796915497.307854,
+    "ended_at": 1796915573.882136,
+    "end_reason": "ai_completed",
+    "summary": "对方明确表示明天中午准备吃汉堡。",
+    "transcript": [
+      {
+        "role": "nudge",
+        "text": "电话刚刚接通，对方已经拿起电话，请立刻自然地开口打招呼并执行通话任务。",
+        "ts": 1796915556.86
+      },
+      {
+        "role": "ai",
+        "text": "嗨，TestContactA",
+        "ts": 1796915558.07
+      },
+      {
+        "role": "caller",
+        "text": "哈嘍",
+        "ts": 1796915558.54
+      },
+      {
+        "role": "ai",
+        "text": "嗨，TestContactA。明天中午你到底想吃什么呀？",
+        "ts": 1796915559.57
+      },
+      {
+        "role": "ai",
+        "text": "好的，",
+        "ts": 1796915568.36
+      },
+      {
+        "role": "caller",
+        "text": "啊,我明天中午还是吃汉堡。",
+        "ts": 1796915568.59
+      },
+      {
+        "role": "caller",
+        "text": "OK",
+        "ts": 1796915569.74
+      }
+    ],
+    "searches": []
+  },
+  "events": [
+    {
+      "event": "voice_status",
+      "ts": 1796915497.309,
+      "call_id": "call-20261210-231137",
+      "state": "connecting",
+      "model": "gpt-realtime-2.1",
+      "audio_mode": "bluetooth"
+    },
+    {
+      "event": "bt_route",
+      "ts": 1796915497.53,
+      "call_id": "call-20261210-231137",
+      "ok": true,
+      "hfp_call_active": false,
+      "hfp_inputs": 0,
+      "hfp_outputs": 0,
+      "actions": []
+    },
+    {
+      "event": "voice_status",
+      "ts": 1796915499.085,
+      "call_id": "call-20261210-231137",
+      "state": "armed",
+      "model": "gpt-realtime-2.1",
+      "web_search": true
+    },
+    {
+      "event": "bt_route",
+      "ts": 1796915529.218,
+      "call_id": "call-20261210-231137",
+      "ok": true,
+      "hfp_call_active": true,
+      "hfp_inputs": 1,
+      "hfp_outputs": 1,
+      "actions": [
+        "unlink 67->83",
+        "unlink 68->82",
+        "link iphone_hub_to_phone:monitor_MONO->bluez_output.XX_XX_XX_XX_XX_XX.1:input_FL",
+        "link iphone_hub_to_phone:monitor_MONO->bluez_output.XX_XX_XX_XX_XX_XX.1:input_FR"
+      ]
+    },
+    {
+      "event": "gate_opened",
+      "ts": 1796915556.858,
+      "call_id": "call-20261210-231137",
+      "reason": "speech_detected (rms=306)"
+    },
+    {
+      "event": "nudge",
+      "ts": 1796915556.861,
+      "call_id": "call-20261210-231137",
+      "text": "电话刚刚接通，对方已经拿起电话，请立刻自然地开口打招呼并执行通话任务。"
+    },
+    {
+      "event": "transcript",
+      "ts": 1796915558.07,
+      "call_id": "call-20261210-231137",
+      "role": "ai",
+      "text": "嗨，TestContactA"
+    },
+    {
+      "event": "transcript",
+      "ts": 1796915558.54,
+      "call_id": "call-20261210-231137",
+      "role": "caller",
+      "text": "哈嘍"
+    },
+    {
+      "event": "transcript",
+      "ts": 1796915559.57,
+      "call_id": "call-20261210-231137",
+      "role": "ai",
+      "text": "嗨，TestContactA。明天中午你到底想吃什么呀？"
+    },
+    {
+      "event": "transcript",
+      "ts": 1796915568.36,
+      "call_id": "call-20261210-231137",
+      "role": "ai",
+      "text": "好的，"
+    },
+    {
+      "event": "transcript",
+      "ts": 1796915568.59,
+      "call_id": "call-20261210-231137",
+      "role": "caller",
+      "text": "啊,我明天中午还是吃汉堡。"
+    },
+    {
+      "event": "transcript",
+      "ts": 1796915569.74,
+      "call_id": "call-20261210-231137",
+      "role": "caller",
+      "text": "OK"
+    },
+    {
+      "event": "ai_end_call",
+      "ts": 1796915569.877,
+      "call_id": "call-20261210-231137",
+      "summary": "对方明确表示明天中午准备吃汉堡。"
+    },
+    {
+      "event": "voice_ended",
+      "ts": 1796915573.882,
+      "call_id": "call-20261210-231137",
+      "reason": "ai_completed",
+      "summary": "对方明确表示明天中午准备吃汉堡。"
+    }
+  ]
+}

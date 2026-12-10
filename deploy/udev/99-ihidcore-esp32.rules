@@ -1,0 +1,2 @@
+# Allow local/logged-in user (uaccess) and dialout group read/write access to Espressif ESP32-S3 USB CDC
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", MODE="0660", GROUP="dialout", TAG+="uaccess"
