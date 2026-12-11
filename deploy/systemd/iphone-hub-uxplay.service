@@ -1,3 +1,4 @@
+# Rendered by scripts/install-linux.sh with the actual repository path
 [Unit]
 Description=iPhone Hub UxPlay AirPlay Receiver (RAM rolling JPEG sink with auto-reset on disconnect)
 After=network-online.target avahi-daemon.service
@@ -5,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/iphone-hub/scripts/uxplay-runner.sh
+ExecStart="@REPO_DIR@/scripts/uxplay-runner.sh"
 Restart=always
 RestartSec=1
 

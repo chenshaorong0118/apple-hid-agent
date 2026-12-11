@@ -1,3 +1,4 @@
+# Rendered by scripts/install-linux.sh with the actual repository path
 [Unit]
 Description=iPhone Hub Web Console and REST API
 After=network-online.target iphone-hub-uxplay.service
@@ -5,8 +6,8 @@ Wants=iphone-hub-uxplay.service
 
 [Service]
 Type=simple
-WorkingDirectory=%h/iphone-hub
-ExecStart=%h/iphone-hub/.venv/bin/iphone-hub serve
+WorkingDirectory=@REPO_DIR@
+ExecStart="@REPO_DIR@/.venv/bin/iphone-hub" serve
 Restart=always
 RestartSec=3
 

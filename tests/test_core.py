@@ -560,3 +560,80 @@ def test_red_hangup_button_detection_and_fallback(tmp_path: Path):
         assert any("tap 500 840" in cmd for cmd in hid.history)
     finally:
         ctrl.close()
+
+
+def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
+    import os
+    import shutil
+    import stat
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parent.parent
+    ux_tpl = (repo_root / "deploy" / "systemd" / "iphone-hub-uxplay.service").read_text(encoding="utf-8")
+    web_tpl = (repo_root / "deploy" / "systemd" / "iphone-hub-web.service").read_text(encoding="utf-8")
+
+    for tpl in (ux_tpl, web_tpl):
+        assert "%h/iphone-hub" not in tpl
+        assert "~/iphone-hub" not in tpl
+        assert "@REPO_DIR@" in tpl
+
+    if os.name != "posix" or not shutil.which("bash"):
+        return
+
+    fake_repo = tmp_path / "custom apple-hid-agent"
+    shutil.copytree(repo_root / "scripts", fake_repo / "scripts")
+    shutil.copytree(repo_root / "deploy", fake_repo / "deploy")
+    fake_cli = fake_repo / ".venv" / "bin" / "iphone-hub"
+    fake_cli.parent.mkdir(parents=True)
+    fake_cli.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IXUSR)
+
+    fake_home = tmp_path / "home"
+    fake_bin = tmp_path / "bin"
+    fake_home.mkdir()
+    fake_bin.mkdir()
+    log_file = tmp_path / "systemctl.log"
+
+    for tool in ("systemctl", "loginctl", "sleep"):
+        stub = fake_bin / tool
+        stub.write_text(
+            f"#!/usr/bin/env bash\necho \"{tool} $*\" >> \"{log_file}\"\nexit 0\n",
+            encoding="utf-8",
+        )
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+    env = os.environ.copy()
+    env["HOME"] = str(fake_home)
+    env["USER"] = "tester"
+    env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+
+    res = subprocess.run(
+        ["bash", str(fake_repo / "scripts" / "install-linux.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert str(fake_repo.resolve()) in res.stdout
+
+    resolved_repo = str(fake_repo.resolve())
+    ux_rendered = (fake_home / ".config" / "systemd" / "user" / "iphone-hub-uxplay.service").read_text(encoding="utf-8")
+    web_rendered = (fake_home / ".config" / "systemd" / "user" / "iphone-hub-web.service").read_text(encoding="utf-8")
+
+    assert "@REPO_DIR@" not in ux_rendered
+    assert "@REPO_DIR@" not in web_rendered
+    assert f'ExecStart="{resolved_repo}/scripts/uxplay-runner.sh"' in ux_rendered
+    assert f"WorkingDirectory={resolved_repo}" in web_rendered
+    assert f'ExecStart="{resolved_repo}/.venv/bin/iphone-hub" serve' in web_rendered
+
+    cli_link = fake_home / ".local" / "bin" / "iphone-hub"
+    assert cli_link.is_symlink()
+    assert cli_link.resolve() == fake_cli.resolve()
+    assert (fake_home / ".config" / "pipewire" / "pipewire.conf.d" / "50-iphone-hub-audio.conf").is_file()
+    assert (fake_home / ".config" / "wireplumber" / "wireplumber.conf.d" / "50-iphone-hub-bt.conf").is_file()
+
+    calls = log_file.read_text(encoding="utf-8")
+    assert "systemctl --user daemon-reload" in calls
+    assert "systemctl --user enable iphone-hub-uxplay.service iphone-hub-web.service" in calls
+    assert "systemctl --user restart iphone-hub-uxplay.service iphone-hub-web.service" in calls
+    assert "loginctl enable-linger tester" in calls
