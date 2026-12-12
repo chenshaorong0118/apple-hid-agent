@@ -34,6 +34,8 @@ class Config:
     landscape_orient: int = 1
     web_host: str = "127.0.0.1"
     web_port: int = 8765
+    web_api_token: str = ""
+    web_allow_insecure_no_auth: bool = False
 
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
@@ -81,5 +83,7 @@ class Config:
             auto_orient=os.getenv("AUTO_ORIENT", "1").strip() not in {"0", "false", "False"},
             landscape_orient=int(os.getenv("LANDSCAPE_ORIENT", "1")) % 4,
             web_host=os.getenv("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1",
+            web_api_token=os.getenv("WEB_API_TOKEN", "").strip(),
+            web_allow_insecure_no_auth=os.getenv("WEB_ALLOW_INSECURE_NO_AUTH", "").strip() == "1",
             web_port=int(os.getenv("WEB_PORT", "8765")),
         )

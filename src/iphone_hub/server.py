@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import hmac
 import json
 import re
+import secrets
+import select
+import socket
 import threading
 import time
 from collections import deque
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import cv2
 import numpy as np
@@ -157,6 +162,7 @@ class HubController:
 
         self._call_lock = threading.Lock()
         self._call: VoiceCallSession | None = None
+        self._dial_run_id: str | None = None
         self._call_events: deque[dict[str, Any]] = deque(maxlen=200)
 
     def _get_hid(self) -> HIDBackend:
@@ -313,6 +319,7 @@ class HubController:
         safety_confirm: bool | None = None,
         brain: Any | None = None,
         jev: Any | None = None,
+        call_id: str | None = None,
     ) -> dict[str, Any]:
         goal = goal.strip()
         if not goal:
@@ -328,6 +335,7 @@ class HubController:
             self._job_state = {
                 "running": True,
                 "run_id": logger.run_id,
+                "call_id": call_id,
                 "goal": goal,
                 "started_at": time.time(),
                 "status": "running",
@@ -400,13 +408,20 @@ class HubController:
                     self._job_state["error"] = str(exc)
                     self._job_state["summary"] = summary
 
-        t = threading.Thread(target=_worker, name=f"hub-run-{logger.run_id}", daemon=True)
-        self._job_thread = t
-        t.start()
+        try:
+            self._job_thread = threading.Thread(target=_worker, name=f"hub-run-{logger.run_id}", daemon=True)
+            self._job_thread.start()
+        except Exception as exc:
+            with self._job_lock:
+                self._job_state.update(running=False, status="error", error=str(exc))
+            logger.monitor.stop()
+            raise
         return {"ok": True, "run_id": logger.run_id}
 
-    def stop_run(self) -> dict[str, Any]:
+    def stop_run(self, *, owner: tuple[str, str] | None = None) -> dict[str, Any]:
         with self._job_lock:
+            if owner is not None and owner != (self._job_state.get("call_id"), self._job_state["run_id"]):
+                return {"ok": False, "message": "Dial run no longer current"}
             if not self._job_state["running"] or self._stop_event is None:
                 return {"ok": False, "message": "No active run"}
             self._stop_event.set()
@@ -481,16 +496,27 @@ class HubController:
                 check_ui_answered=_check_ui_answered if not self.mock else None,
             )
             self._call = session
-            if not self.mock:
-                session.start()
-            else:
-                session.state = "armed" if wait_for_answer else "live"
-                session.gate_state = session.state
+            self._dial_run_id = None
+            dial_result = None
+            try:
+                if not self.mock:
+                    session.start()
+                else:
+                    session.state = "armed" if wait_for_answer else "live"
+                    session.gate_state = session.state
 
-        dial_result: dict[str, Any] | None = None
-        if auto_dial and target.strip() and channel.strip().lower() != "manual":
-            dial_goal = build_dial_goal(target, channel=channel)
-            dial_result = self.start_run(dial_goal, max_steps=15, use_jev=True, safety_confirm=False)
+                if auto_dial and target.strip() and channel.strip().lower() != "manual":
+                    dial_result = self.start_run(
+                        build_dial_goal(target, channel=channel), max_steps=15, use_jev=True,
+                        safety_confirm=False, call_id=session.call_id,
+                    )
+                    if not dial_result.get("ok"):
+                        raise RuntimeError(dial_result.get("error") or "Dial run failed")
+                    self._dial_run_id = dial_result["run_id"]
+            except Exception as exc:
+                session.stop(reason="start_failed")
+                self._call = None
+                return {"ok": False, "error": str(exc)}
 
         return {
             "ok": True,
@@ -505,7 +531,12 @@ class HubController:
         with self._call_lock:
             call_id = self._call.call_id if self._call is not None else None
             if self._call is not None:
+                if self._dial_run_id is not None:
+                    self.stop_run(owner=(self._call.call_id, self._dial_run_id))
+                    self._dial_run_id = None
                 self._call.stop(reason=reason)
+                if self.mock:
+                    self._call.state = "ended"
         hangup_res = self.hangup_call_on_device(force=True) if hangup_device else None
         if call_id is None and hangup_res is None:
             return {"ok": False, "message": "No active call"}
@@ -519,9 +550,17 @@ class HubController:
           Stage 3: Canonical bottom-center (500, 840) fallback tap
         Each stage re-checks PipeWire HFP SCO state to confirm the call actually ended.
         """
-        if not self.mock and not force:
+        def _still_in_call() -> bool | None:
+            if self.mock:
+                return False
             pw = inspect_pipewire_hfp()
-            if not pw.get("hfp_call_active"):
+            return pw.get("hfp_call_active") if pw.get("pipewire_ok") else None
+
+        if not self.mock and not force:
+            active = _still_in_call()
+            if active is None:
+                return {"ok": False, "error": "PipeWire call state unknown", "attempts": []}
+            if active is False:
                 return {"ok": True, "already_ended": True, "attempts": []}
 
         attempts: list[dict[str, Any]] = []
@@ -530,20 +569,23 @@ class HubController:
         except Exception as exc:
             return {"ok": False, "error": f"HID unavailable for hangup tap: {exc}", "attempts": attempts}
 
-        def _still_in_call() -> bool:
-            if self.mock:
-                return False
-            return bool(inspect_pipewire_hfp().get("hfp_call_active"))
-
-        def _wait_hangup(max_s: float = 1.4) -> bool:
+        def _wait_hangup(max_s: float = 1.4) -> bool | None:
             if self.mock:
                 return True
             deadline = time.perf_counter() + max_s
             while time.perf_counter() < deadline:
-                if not _still_in_call():
+                if _still_in_call() is False:
                     return True
                 time.sleep(0.20)
-            return not _still_in_call()
+            active = _still_in_call()
+            return None if active is None else not active
+
+        def _verify(stage: str) -> dict[str, Any]:
+            ended = _wait_hangup()
+            result = {"ok": ended is True, "hung_up": ended, "stage": stage, "attempts": attempts}
+            if ended is None:
+                result["error"] = "PipeWire call state unknown"
+            return result
 
         frame = None
         try:
@@ -557,8 +599,9 @@ class HubController:
             if red_spot is not None:
                 res = hid.tap(red_spot[0], red_spot[1])
                 attempts.append({"stage": "red_button", "spot": red_spot, "ok": res.ok, "reply": res.reply})
-                if _wait_hangup():
-                    return {"ok": True, "hung_up": True, "stage": "red_button", "attempts": attempts}
+                result = _verify("red_button")
+                if result["hung_up"] is not False:
+                    return result
 
         # Stage 2: OCR label fallback ("挂断" / "Hang Up" / "End Call")
         if frame is not None:
@@ -572,8 +615,9 @@ class HubController:
                         tx, ty = elem.cx, max(660, elem.cy - 55)
                         res = hid.tap(tx, ty)
                         attempts.append({"stage": f"ocr:{lbl}", "spot": (tx, ty), "ok": res.ok, "reply": res.reply})
-                        if _wait_hangup():
-                            return {"ok": True, "hung_up": True, "stage": f"ocr:{lbl}", "attempts": attempts}
+                        result = _verify(f"ocr:{lbl}")
+                        if result["hung_up"] is not False:
+                            return result
                         break
             except Exception as exc:
                 attempts.append({"stage": "ocr_error", "error": str(exc)})
@@ -581,8 +625,7 @@ class HubController:
         # Stage 3: Canonical bottom-center fallback tap (二次补点)
         res = hid.tap(500, 840)
         attempts.append({"stage": "fallback_center_500_840", "spot": (500, 840), "ok": res.ok, "reply": res.reply})
-        ended = _wait_hangup()
-        return {"ok": ended, "hung_up": ended, "stage": "fallback_center_500_840", "attempts": attempts}
+        return _verify("fallback_center_500_840")
 
     def open_call_gate(self) -> dict[str, Any]:
         with self._call_lock:
@@ -868,6 +911,7 @@ WEB_UI_HTML = """<!doctype html>
 </main>
 
 <script>
+if (new URLSearchParams(location.search).has('token')) history.replaceState(null, '', location.pathname);
 const img = document.getElementById('screen');
 const stage = document.getElementById('stage');
 const offline = document.getElementById('offline');
@@ -1036,7 +1080,7 @@ async function startRun() {
 }
 
 async function stopRun() {
-  await fetch('/api/stop', { method: 'POST' });
+  await fetch('/api/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
   pollStatus();
 }
 
@@ -1181,6 +1225,13 @@ loadRuns();
 
 
 def create_server(controller: HubController, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    token = controller.cfg.web_api_token.strip()
+    loopback = host.lower() in {"127.0.0.1", "::1", "localhost"}
+    if not loopback and not token and not controller.cfg.web_allow_insecure_no_auth:
+        raise ValueError("WEB_API_TOKEN is required for non-loopback binds")
+    session_key = secrets.token_urlsafe(32)
+    stopping = threading.Event()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -1196,6 +1247,42 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             self.end_headers()
             self.wfile.write(body)
 
+        def _authorized(self) -> bool:
+            if not token:
+                return True
+            auth = self.headers.get("Authorization", "")
+            scheme, _, value = auth.partition(" ")
+            if scheme.lower() == "bearer" and hmac.compare_digest(value.encode(), token.encode()):
+                return True
+            query = parse_qs(urlparse(self.path).query)
+            if hmac.compare_digest(query.get("token", [""])[0].encode(), token.encode()):
+                return True
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers.get("Cookie", ""))
+            except CookieError:
+                return False
+            cookie = cookies.get("hub_session")
+            return cookie is not None and hmac.compare_digest(cookie.value.encode(), session_key.encode())
+
+        def _check_request(self) -> bool:
+            if not self._authorized():
+                status, error = HTTPStatus.UNAUTHORIZED, "Authentication required"
+            elif self.command == "POST":
+                origin = self.headers.get("Origin")
+                host_header = self.headers.get("Host", "")
+                if origin is not None and (not host_header or origin not in (f"http://{host_header}", f"https://{host_header}")):
+                    status, error = HTTPStatus.FORBIDDEN, "Invalid Origin"
+                elif self.headers.get_content_type() != "application/json":
+                    status, error = HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Expected application/json"
+                else:
+                    return True
+            else:
+                return True
+            self.close_connection = True
+            self._send_json({"ok": False, "error": error}, status=status)
+            return False
+
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length <= 0:
@@ -1204,10 +1291,15 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             return json.loads(raw.decode("utf-8"))
 
         def do_GET(self) -> None:
+            if not self._check_request():
+                return
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 body = WEB_UI_HTML.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
+                if token:
+                    self.send_header("Set-Cookie", f"hub_session={session_key}; Path=/; HttpOnly; SameSite=Strict")
+                    self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
@@ -1248,9 +1340,12 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 self.send_header("Connection", "close")
                 self.end_headers()
                 try:
-                    while True:
+                    self.connection.settimeout(5.0)
+                    last_frame = time.monotonic()
+                    while not stopping.is_set():
                         jpg = controller.latest_jpeg()
                         if jpg:
+                            last_frame = time.monotonic()
                             header = (
                                 b"--" + boundary + b"\r\n"
                                 b"Content-Type: image/jpeg\r\n"
@@ -1260,15 +1355,22 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                             self.wfile.write(jpg)
                             self.wfile.write(b"\r\n")
                             self.wfile.flush()
-                            time.sleep(0.10)
+                            stopping.wait(0.10)
                         else:
-                            time.sleep(0.40)
+                            if time.monotonic() - last_frame >= 30.0:
+                                return
+                            # No more input is expected on this close-delimited stream.
+                            if select.select([self.connection], [], [], 0.40)[0]:
+                                return
+                    return
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     return
 
             self._send_json({"ok": False, "error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
+            if not self._check_request():
+                return
             path = urlparse(self.path).path
             try:
                 payload = self._read_json()
@@ -1360,5 +1462,14 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         allow_reuse_address = True
         daemon_threads = True
+        address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+
+        def shutdown(self) -> None:
+            stopping.set()
+            super().shutdown()
+
+        def server_close(self) -> None:
+            stopping.set()
+            super().server_close()
 
     return ReusableThreadingHTTPServer((host, port), Handler)

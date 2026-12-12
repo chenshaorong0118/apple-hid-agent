@@ -538,7 +538,7 @@ class AgentLoop:
                     last_sig = first_sig
                     if last_label and last_spot:
                         self.cache.add(last_label, last_spot[0], last_spot[1])
-                        self._try_cached_tail(last_label, after, history)
+                        after = self._try_cached_tail(last_label, after, history)
                     else:
                         self.cache.gap()
                 else:
@@ -562,26 +562,34 @@ class AgentLoop:
             self._emit("finished", status=status, answer=final_answer, summary=summary)
         return summary
 
-    def _try_cached_tail(self, anchor: str, cur_frame: Frame, history: list[str]) -> None:
+    def _try_cached_tail(self, anchor: str, cur_frame: Frame, history: list[str]) -> Frame:
         tail = self.cache.tail(anchor)
         if not tail:
-            return
+            return cur_frame
         for next_label in tail:
             if self._is_stopped():
-                return
+                return cur_frame
             tree = self.tree_builder.build(cur_frame.bgr)
             labels = [e.label for e in tree.elements if e.label]
             if ActionCache.has_payment_words(labels):
                 self.cache.gap()
-                return
-            status, spots = tree.find_text(next_label)
+                return cur_frame
+            status, pairs = tree.find_text_elements(next_label)
             if status != "at":
                 self.cache.gap()
-                return
-            spot = spots[0]
+                return cur_frame
+            elem, spot = pairs[0]
+            action = ParsedAction("tap_text", f'tap "{next_label}"')
+            if self.cfg.safety_confirm and is_high_risk(action, elem.label):
+                self.cache.gap()
+                return cur_frame
             res = self.hid.tap(spot[0], spot[1])
+            if not res.ok:
+                self.cache.gap()
+                return cur_frame
             self.logger.counters["cache_hits"] += 1
             self.logger.record_stage("cache_tap", res.rtt_ms, label=next_label)
             cur_frame = self.screen.wait_settled(timeout_s=self.cfg.settle_timeout_s)
             history.append(f'Cached tap "{next_label}" at {spot[0]} {spot[1]}')
             self.cache.add(next_label, spot[0], spot[1])
+        return cur_frame

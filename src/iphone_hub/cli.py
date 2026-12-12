@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import grp
 import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -44,7 +46,8 @@ def _run_quick(cmd: list[str], timeout: float = 4.0) -> tuple[int, str]:
 
 
 def _daemon_base(cfg: Config) -> str:
-    return f"http://{cfg.web_host}:{cfg.web_port}"
+    host = f"[{cfg.web_host}]" if ":" in cfg.web_host else cfg.web_host
+    return f"http://{host}:{cfg.web_port}"
 
 
 def _daemon_request(cfg: Config, path: str, payload: dict[str, Any] | None = None, timeout: float = 3.0) -> dict[str, Any] | None:
@@ -52,16 +55,29 @@ def _daemon_request(cfg: Config, path: str, payload: dict[str, Any] | None = Non
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    if cfg.web_api_token:
+        req.add_unredirected_header("Authorization", f"Bearer {cfg.web_api_token}")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
         try:
-            return json.loads(exc.read().decode("utf-8"))
-        except Exception:
-            return None
-    except Exception:
-        return None
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                detail = json.loads(exc.read().decode("utf-8"))
+            return {**detail, "ok": False, "error": detail.get("error") or f"HTTP {exc.code}"}
+        except OSError as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, (ConnectionRefusedError, socket.gaierror)) or getattr(reason, "errno", None) in (
+                errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH,
+            ):
+                return None
+            raise
+        with resp:
+            result = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(result, dict):
+                raise ValueError("Expected JSON object")
+            return result
+    except Exception as exc:
+        return {"ok": False, "error": f"Daemon response uncertain ({exc}). No direct retry."}
 
 
 def collect_doctor(cfg: Config) -> dict[str, Any]:
@@ -231,7 +247,10 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
 def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     if not args.mock and not args.direct:
         st = _daemon_request(cfg, "/api/status", timeout=3.0)
-        if st is not None and "screen" in st:
+        if st is not None and "screen" not in st:
+            print(f"Error (daemon): {st.get('error', 'Invalid status')}", file=sys.stderr)
+            return 1
+        if st is not None:
             if args.json:
                 print(json.dumps(st, ensure_ascii=False, indent=2))
                 return 0 if st["ready"] else 1
@@ -307,6 +326,9 @@ def cmd_call(args: argparse.Namespace, cfg: Config) -> int:
             au = _daemon_request(cfg, "/api/audio/status", timeout=3.0)
             if not au:
                 continue
+            if au.get("error"):
+                print(f"Error (daemon): {au['error']}", file=sys.stderr)
+                return 1
             call = au.get("call") or {}
             tr = call.get("transcript") or []
             for item in tr[seen:]:
@@ -325,9 +347,9 @@ def cmd_call_ctl(args: argparse.Namespace, cfg: Config) -> int:
     if args.cmd == "hangup":
         if not getattr(args, "direct", False):
             res = _daemon_request(cfg, "/api/call/hangup", payload={}, timeout=8.0)
-            if res is not None and res.get("ok"):
+            if res is not None:
                 print(json.dumps(res, ensure_ascii=False))
-                return 0
+                return 0 if res.get("ok") else 1
         ctrl = HubController(cfg)
         try:
             res = ctrl.hangup_call_on_device(force=True)
@@ -542,6 +564,9 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
             st = _daemon_request(cfg, "/api/status", timeout=3.0)
             if not st:
                 continue
+            if st.get("error"):
+                print(f"Error (daemon): {st['error']}", file=sys.stderr)
+                return 1
             evs = st.get("events", [])
             for ev in evs[seen:]:
                 print(f"  {json.dumps(ev, ensure_ascii=False)}", flush=True)
@@ -629,7 +654,12 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     host = args.host or cfg.web_host
     port = int(args.port or cfg.web_port)
     ctrl = HubController(cfg, mock=args.mock)
-    server = create_server(ctrl, host=host, port=port)
+    try:
+        server = create_server(ctrl, host=host, port=port)
+    except ValueError as exc:
+        ctrl.close()
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     def _handle_sig(_signum: int, _frame: Any) -> None:
         raise KeyboardInterrupt
