@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from .config import Config
+
+
+def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
+    from . import cli
+
+    start = cli._daemon_request(
+        cfg,
+        "/api/run",
+        payload={
+            "goal": args.goal,
+            "max_steps": args.max_steps,
+            "use_jev": not args.no_jev,
+            "safety_confirm": False if args.auto_confirm else cfg.safety_confirm,
+        },
+        timeout=4.0,
+    )
+    if start is None:
+        return None
+    if not start.get("ok"):
+        print(f"Error (daemon): {start.get('error')}", file=sys.stderr)
+        return 1
+
+    run_id = start.get("run_id")
+    print(f"[daemon] Started run {run_id}: {args.goal}", flush=True)
+    seen = 0
+    try:
+        while True:
+            time.sleep(0.5)
+            st = cli._daemon_request(cfg, "/api/status", timeout=3.0)
+            if not st:
+                continue
+            if st.get("error"):
+                print(f"Error (daemon): {st['error']}", file=sys.stderr)
+                return 1
+            evs = st.get("events", [])
+            for ev in evs[seen:]:
+                print(f"  {json.dumps(ev, ensure_ascii=False)}", flush=True)
+            seen = len(evs)
+            job = st.get("job", {})
+            if not job.get("running"):
+                summary = job.get("summary")
+                if summary:
+                    print(json.dumps(summary, ensure_ascii=False, indent=2))
+                return 0 if job.get("status") == "done" else 1
+    except KeyboardInterrupt:
+        print("\n[daemon] Sending stop signal...", file=sys.stderr)
+        cli._daemon_request(cfg, "/api/stop", payload={}, timeout=3.0)
+        return 130
+
+
+def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
+    from . import cli
+
+    if not args.mock and not args.direct:
+        rc = cli._run_via_daemon(args, cfg)
+        if rc is not None:
+            return rc
+
+    hid = cli.MockHID() if args.mock else cli.SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
+    screen = cli.MockScreen(Path(args.mock_image) if args.mock_image else None) if args.mock else cli.UxPlayScreen(cfg.airplay_name)
+    try:
+        if not args.mock:
+            hid_info = hid.status_info()
+            if not hid_info.get("ble_connected"):
+                print(
+                    "Error: ESP32-S3 BLE is not connected to iPhone/iPad (conn=0). "
+                    "Please connect to 'iHIDCore-Hub' in iOS Bluetooth Settings.",
+                    file=sys.stderr,
+                )
+                return 2
+            scr_info = screen.status()
+            if not scr_info.get("airplay_connected"):
+                print(
+                    f"Error: AirPlay mirroring is not connected to '{cfg.airplay_name}'. "
+                    "Open Control Center > Screen Mirroring on iPhone/iPad.",
+                    file=sys.stderr,
+                )
+                return 2
+
+        logger = cli.RunLogger(cfg.runs_dir, goal=args.goal)
+        brain = cli.OpenAIBrain(
+            api_key=cfg.openai_api_key,
+            base_url=cfg.openai_base_url,
+            fast_model=cfg.fast_model,
+            plan_model=cfg.plan_model,
+        )
+        jev = None
+        if cfg.decisions_enabled and not args.no_jev:
+            jev = cli.LunaDecisionJev(
+                api_key=cfg.openai_api_key,
+                base_url=cfg.openai_base_url,
+                model=cfg.decisions_model,
+                confidence_threshold=cfg.decisions_threshold,
+                done_threshold=cfg.decisions_done_threshold,
+            )
+        loop = cli.AgentLoop(
+            screen=screen,
+            hid=hid,
+            brain=brain,
+            tree_builder=cli.UITreeBuilder(),
+            logger=logger,
+            cfg=cli.LoopConfig(
+                max_steps=args.max_steps,
+                screen_width=cfg.screen_width,
+                safety_confirm=False if args.auto_confirm else cfg.safety_confirm,
+                auto_orient=cfg.auto_orient,
+                landscape_orient=cfg.landscape_orient,
+            ),
+            jev=jev,
+        )
+        summary = loop.run(args.goal)
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        print(f"\nRun logs & screenshots: {logger.root}")
+        return 0 if summary["status"] == "done" else 1
+    finally:
+        screen.close()
+        hid.close()
+
+
+def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
+    from . import cli
+
+    host = args.host or cfg.web_host
+    port = int(args.port or cfg.web_port)
+    ctrl = cli.HubController(cfg, mock=args.mock)
+    try:
+        server = cli.create_server(ctrl, host=host, port=port)
+    except ValueError as exc:
+        ctrl.close()
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    def _handle_sig(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _handle_sig)
+    signal.signal(signal.SIGINT, _handle_sig)
+    print(f"iPhone Hub Web Console listening on http://{host}:{port}/", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        ctrl.close()
+    return 0
