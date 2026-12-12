@@ -863,3 +863,65 @@ def test_idle_stream_exits_on_disconnect_and_close(tmp_path):
                     server.server_close()
                 worker.join(2)
                 assert not worker.is_alive()
+
+
+def test_ports_protocol_conformance_and_injection(tmp_path):
+    from iphone_hub.hid import HIDBackend, SerialHID
+    from iphone_hub.ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
+    from iphone_hub.screen import ScreenBackend, UxPlayScreen
+
+    class MockAudioBridge:
+        def status(self):
+            return {"source": "offline"}
+
+        def ensure_route(self):
+            return {"ok": True, "route": "offline"}
+
+        def enable_pairing(self, timeout_s=180):
+            return {"ok": True, "timeout": timeout_s}
+
+        def inspect_hfp(self):
+            return {"pipewire_ok": True, "hfp_call_active": False}
+
+    screen, hid, audio = MockScreen(), MockHID(), MockAudioBridge()
+    assert ScreenBackend is ScreenSource and HIDBackend is HIDActuator
+    # Check the real classes without opening a serial port or creating /dev/shm.
+    assert issubclass(UxPlayScreen, ScreenSource) and isinstance(screen, ScreenSource)
+    assert issubclass(SerialHID, HIDActuator) and isinstance(hid, HIDActuator)
+    assert isinstance(PipeWireAudioBridge(), AudioBridge) and isinstance(audio, AudioBridge)
+
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, audio=audio)
+    try:
+        status = ctrl.get_status()
+        assert status["ready"] and status["audio"]["source"] == "offline"
+        assert ctrl.hangup_call_on_device(force=False)["already_ended"]
+        assert not hid.history
+        with patch.object(ThreadingHTTPServer, "server_bind"), patch.object(ThreadingHTTPServer, "server_activate"):
+            server = create_server(ctrl, port=0)
+        with server:
+            headers = "Content-Type: application/json\r\n"
+            route = _http(server, "/api/audio/bt-route", headers, "POST")
+            pair = _http(server, "/api/audio/bt-pair", headers, "POST")
+            assert json.loads(route.split("\r\n\r\n", 1)[1])["route"] == "offline"
+            assert json.loads(pair.split("\r\n\r\n", 1)[1])["timeout"] == 180
+    finally:
+        ctrl.close()
+
+
+def test_server_module_reexports_compatible(tmp_path):
+    from iphone_hub import call_detection, controller, server, web_ui
+
+    assert server.HubController is controller.HubController
+    assert server.WEB_UI_HTML is web_ui.WEB_UI_HTML
+    assert server.detect_call_timer_on_screen is call_detection.detect_call_timer_on_screen
+    assert server.find_red_hangup_button is call_detection.find_red_hangup_button
+    assert server.build_dial_goal is call_detection.build_dial_goal
+
+    for module in (server, controller):
+        ctrl = HubController(Config(runs_dir=tmp_path), mock=True)
+        with patch.object(module, "ensure_hfp_routing") as route, patch.object(module, "VoiceCallSession") as session:
+            assert ctrl.audio.ensure_route() is route.return_value
+            route.assert_called_once_with()
+            assert ctrl.start_call(brief="offline")["ok"]
+            session.assert_called_once()
+            ctrl.close()
