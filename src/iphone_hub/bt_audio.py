@@ -197,7 +197,7 @@ def inspect_pipewire_hfp(objects: list[dict[str, Any]] | None = None) -> dict[st
         "bt_outputs": bt_outputs,
         "hfp_inputs": hfp_in,
         "hfp_outputs": hfp_out,
-        "hfp_call_active": bool(hfp_in or hfp_out),
+        "hfp_call_active": bool(hfp_in or hfp_out) if objs else None,
         "usb_sources": usb_sources,
         "usb_sinks": usb_sinks,
         "ports_by_node": ports_by_node,
@@ -254,7 +254,7 @@ def ensure_hfp_routing() -> dict[str, Any]:
     trust_actions = trust_and_activate_hfp()
     st = inspect_pipewire_hfp()
     if not st["pipewire_ok"]:
-        return {"ok": False, "reason": "PipeWire not reachable", "actions": trust_actions}
+        return {"ok": False, "hfp_call_active": None, "reason": "PipeWire not reachable", "actions": trust_actions}
     if not st["virtual_sinks_ready"]:
         return {"ok": False, "reason": "Virtual sinks not loaded (install 50-iphone-hub-audio.conf and restart PipeWire)", "actions": trust_actions}
 

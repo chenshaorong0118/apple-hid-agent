@@ -229,7 +229,7 @@ class VoiceCallSession:
 
         self.state: str = "idle"  # idle | connecting | armed | live | ended | error
         self.gate_state: str = "armed" if cfg.wait_for_answer else "live"
-        self.hfp_active: bool = False
+        self.hfp_active: bool | None = None
         self.caller_rms: float = 0.0
         self.ai_rms: float = 0.0
         self.started_at: float = time.time()
@@ -243,6 +243,8 @@ class VoiceCallSession:
         self._tx_queue: asyncio.Queue[bytes] | None = None
         self._gate = SmartAnswerGate()
         self._response_active = False
+        self._tool_tasks: set[asyncio.Task[None]] = set()
+        self._end_call_task: asyncio.Task[None] | None = None
         self._ending_call = False
         self._waiting_farewell_start = False
         self._farewell_started = False
@@ -290,8 +292,17 @@ class VoiceCallSession:
             }
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._run_thread, name=f"voice-{self.call_id}", daemon=True)
-        self._thread.start()
+        with self._lock:
+            if self.state != "idle":
+                raise RuntimeError("Voice session already started")
+            self.state = "connecting"
+            try:
+                self._thread = threading.Thread(target=self._run_thread, name=f"voice-{self.call_id}", daemon=True)
+                self._thread.start()
+            except Exception:
+                self.state = "idle"
+                self._thread = None
+                raise
 
     def stop(self, reason: str = "stopped_by_user") -> None:
         self._stop_req.set()
@@ -459,14 +470,18 @@ class VoiceCallSession:
             await self._ws.send(json.dumps(payload))
 
     async def _main(self) -> None:
-        with self._lock:
-            self.state = "connecting"
         self._emit("voice_status", state="connecting", model=self.cfg.model, audio_mode=self.cfg.audio_mode)
+        # The controller may have rolled back the dial while publishing connecting.
+        if self._stop_req.is_set():
+            with self._lock:
+                self.state = "ended"
+                self.ended_at = time.time()
+            return
         self._tx_queue = asyncio.Queue(maxsize=250)
 
         if self.cfg.audio_mode == "bluetooth":
             r = await asyncio.to_thread(ensure_hfp_routing)
-            self.hfp_active = bool(r.get("hfp_call_active"))
+            self.hfp_active = r.get("hfp_call_active")
             self._emit("bt_route", **r)
 
         rx_cmd, tx_cmd = self._resolve_pw_targets()
@@ -519,9 +534,11 @@ class VoiceCallSession:
             for t in list(pending) + helper_tasks:
                 t.cancel()
             await asyncio.gather(*pending, *helper_tasks, return_exceptions=True)
-            for t in done:
-                exc = t.exception()
-                if exc and not isinstance(exc, asyncio.CancelledError) and not self._stop_req.is_set():
+            errors = [t.exception() for t in done if not t.cancelled()]
+            stopping = self._stop_req.is_set()
+            await self._finish_tools()
+            for exc in errors:
+                if exc and not stopping:
                     raise exc
 
         with self._lock:
@@ -535,7 +552,7 @@ class VoiceCallSession:
     async def _bt_router_loop(self) -> None:
         while not self._stop_req.is_set():
             res = await asyncio.to_thread(ensure_hfp_routing)
-            active = bool(res.get("hfp_call_active"))
+            active = res.get("hfp_call_active")
             if active != self.hfp_active or res.get("actions"):
                 self.hfp_active = active
                 self._emit("bt_route", **res)
@@ -575,8 +592,9 @@ class VoiceCallSession:
         while not self._stop_req.is_set():
             chunk = await self._rx_proc.stdout.read(FRAME_BYTES)
             if not chunk:
-                await asyncio.sleep(0.02)
-                continue
+                if self._stop_req.is_set():
+                    return
+                raise RuntimeError("pw-cat RX: unexpected EOF")
             self.caller_rms = pcm16_rms(chunk)
             if self.gate_state == "armed":
                 reason = self._gate.feed(chunk)
@@ -600,8 +618,10 @@ class VoiceCallSession:
             try:
                 self._tx_proc.stdin.write(pcm)
                 await self._tx_proc.stdin.drain()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                break
+            except OSError as exc:
+                if self._stop_req.is_set():
+                    return
+                raise RuntimeError(f"pw-cat TX: stream failed: {exc}") from exc
 
     def _flush_tx_queue(self) -> None:
         if self._tx_queue is None:
@@ -668,12 +688,32 @@ class VoiceCallSession:
                         self.transcript.append(item)
                     self._emit("transcript", **item)
             elif etype == "response.function_call_arguments.done":
-                asyncio.create_task(self._handle_tool_call(msg))
+                if msg.get("name") == "end_call":
+                    if self._end_call_task is None:
+                        self._end_call_task = asyncio.create_task(self._handle_tool_call(msg))
+                else:
+                    task = asyncio.create_task(self._handle_tool_call(msg))
+                    self._tool_tasks.add(task)
+                    task.add_done_callback(self._tool_done)
             elif etype == "error":
                 err = msg.get("error") or {}
                 if err.get("code") == "response_cancel_not_active":
                     continue
                 self._emit("voice_error", error=str(err))
+
+    def _tool_done(self, task: asyncio.Task[None]) -> None:
+        self._tool_tasks.discard(task)
+        if not task.cancelled() and (exc := task.exception()):
+            self._emit("tool_error", error=str(exc))
+
+    async def _finish_tools(self) -> None:
+        pending = list(self._tool_tasks)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        # Closing the WebSocket wakes the receiver before device hangup completes.
+        if self._end_call_task is not None:
+            await self._end_call_task
 
     async def _handle_tool_call(self, msg: dict[str, Any]) -> None:
         call_id = msg.get("call_id", "")

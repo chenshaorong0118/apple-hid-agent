@@ -1,15 +1,26 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import socket
+import threading
+import urllib.error
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import TestCase
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+from iphone_hub import cli
 from iphone_hub.brain import BrainReply, ParsedAction, is_high_risk, parse_do_line, parse_reply
 from iphone_hub.cache import ActionCache
+from iphone_hub.config import Config
 from iphone_hub.hid import MockHID, _to10k
 from iphone_hub.loop import AgentLoop, LoopConfig
 from iphone_hub.screen import MockScreen, frames_changed, generate_synthetic_iphone_screen, resize_to_width
+from iphone_hub.server import HubController, create_server
 from iphone_hub.telemetry import RunLogger
 from iphone_hub.uitree import UITreeBuilder
+from iphone_hub.voice import VoiceCallConfig, VoiceCallSession
 
 
 def test_hid_coordinate_mapping():
@@ -637,3 +648,218 @@ def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
     assert "systemctl --user enable iphone-hub-uxplay.service iphone-hub-web.service" in calls
     assert "systemctl --user restart iphone-hub-uxplay.service iphone-hub-web.service" in calls
     assert "loginctl enable-linger tester" in calls
+
+
+def _cached_loop(*labels):
+    from iphone_hub.uitree import UIElement, UITree
+
+    loop = AgentLoop(Mock(), Mock(), Mock(), Mock(), Mock(counters={"cache_hits": 0}))
+    loop.cache.trail = ["menu", *labels] * 2 + ["menu"]
+    loop.tree_builder.build.return_value = UITree(500, 900, [
+        UIElement(i, "text", label, (10, 10, 90, 40), 100, 50)
+        for i, label in enumerate(labels, 1)
+    ])
+    return loop
+
+
+def test_cached_tail_respects_safety_confirm():
+    loop = _cached_loop("删除")
+    frame = Mock()
+    assert loop._try_cached_tail("menu", frame, []) is frame
+    loop.hid.tap.assert_not_called()
+    assert loop.cache.trail[-1] == ""
+
+
+def test_cached_tail_returns_latest_frame():
+    loop = _cached_loop("next", "more", "finish")
+    loop.hid.tap.side_effect = [Mock(ok=True), Mock(ok=False)]
+    history = []
+    assert loop._try_cached_tail("menu", Mock(), history) is loop.screen.wait_settled.return_value
+    assert loop.hid.tap.call_count == 2
+    assert len(history) == loop.logger.counters["cache_hits"] == 1
+    loop.screen.wait_settled.assert_called_once()
+    loop = _cached_loop("next")
+    assert loop._try_cached_tail("menu", Mock(), []) is loop.screen.wait_settled.return_value
+
+
+def test_end_call_awaits_device_hangup(tmp_path):
+    hangup = Mock()
+    cfg = VoiceCallConfig("test", "", runs_dir=tmp_path, audio_mode="local")
+    session = VoiceCallSession(cfg, on_end_call=hangup)
+    ws = MagicMock()
+    ws.recv = AsyncMock(return_value='{"type":"session.updated"}')
+    ws.send = AsyncMock()
+    ws.close = AsyncMock()
+
+    async def messages():
+        for name in ("press_dtmf", "end_call"):
+            yield json.dumps({"type": "response.function_call_arguments.done", "name": name})
+        await asyncio.sleep(0)
+        yield '{"type":"response.created"}'
+        yield '{"type":"response.done"}'
+
+    async def pending(*args):
+        await asyncio.Event().wait()
+
+    ws.__aiter__.side_effect = messages
+    proc = Mock(returncode=0)
+    session._async_dtmf = pending
+    session._rx_audio_loop = pending
+    session._tx_audio_loop = pending
+    with patch("iphone_hub.voice.websockets.connect") as connect, patch(
+        "asyncio.create_subprocess_exec", return_value=proc
+    ):
+        connect.return_value.__aenter__.return_value = ws
+        session._run_thread()
+    assert session.state == "ended", session.end_reason
+    assert not session._tool_tasks and session._end_call_task.done()
+    hangup.assert_called_once_with("")
+
+
+def test_call_start_stop_owns_dial_run(tmp_path):
+    ctrl = HubController(Config(runs_dir=tmp_path), mock=True)
+    with patch("iphone_hub.server.RunLogger", return_value=Mock(run_id="dial")), patch("threading.Thread.start"):
+        result = ctrl.start_call(brief="test", target="123")
+        assert result["dial"]["run_id"] == "dial"
+        assert ctrl._job_state["call_id"] == result["call_id"]
+        assert not ctrl.start_call(brief="duplicate")["ok"]
+        ctrl.stop_call()
+        assert ctrl._stop_event.is_set()
+        ctrl._job_state["running"] = False
+        assert ctrl.start_call(brief="test", target="123")["ok"]
+        ctrl._job_state["running"] = False
+        assert ctrl.start_run("unrelated")["ok"]  # even if IDs collide within one second
+        ctrl.stop_call()
+        assert not ctrl._stop_event.is_set()
+        with patch.object(VoiceCallSession, "stop") as stop:
+            assert not ctrl.start_call(brief="busy", target="123")["ok"]
+            stop.assert_called_once()
+            assert ctrl._call is None
+
+
+def test_call_claim_before_worker_and_rollback(tmp_path):
+    ctrl = HubController(Config(openai_api_key="test", runs_dir=tmp_path), screen=Mock())
+    with patch("threading.Thread.start", side_effect=RuntimeError("failed")):
+        assert not ctrl.start_call(brief="test")["ok"]
+        assert ctrl._call is None
+    with patch("threading.Thread.start") as start:
+        assert ctrl.start_call(brief="test")["ok"]
+        assert not ctrl.start_call(brief="duplicate")["ok"]
+        start.assert_called_once()
+        ctrl.stop_call()
+
+
+def test_daemon_timeout_never_replays_action():
+    cfg = Config(web_api_token="secret")
+    parser = cli.build_parser()
+    with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")) as request, \
+         patch.object(cli, "SerialHID") as hid, patch.object(cli, "HubController") as controller:
+        assert cli.cmd_hid(parser.parse_args(["tap", "1", "2"]), cfg) == 1
+        assert request.call_args.args[0].get_header("Authorization") == "Bearer secret"
+        assert cli.cmd_run(parser.parse_args(["run", "test"]), cfg) == 1
+        assert cli.cmd_call_ctl(parser.parse_args(["hangup"]), cfg) == 1
+        request.side_effect = None
+        request.return_value.__enter__.return_value.read.side_effect = TimeoutError("read timed out")
+        assert cli.cmd_hid(parser.parse_args(["tap", "1", "2"]), cfg) == 1
+        hid.assert_not_called()
+        controller.assert_not_called()
+        request.side_effect = urllib.error.URLError(ConnectionRefusedError())
+        assert cli._daemon_request(cfg, "/api/hid", {}) is None
+        request.side_effect = urllib.error.URLError(TimeoutError())
+        assert "uncertain" in cli._daemon_request(cfg, "/api/run", {})["error"]
+
+
+def test_unexpected_pw_cat_failure(tmp_path):
+    session = VoiceCallSession(VoiceCallConfig("test", "", runs_dir=tmp_path))
+    session._rx_proc = Mock()
+    session._rx_proc.stdout.read = AsyncMock(return_value=b"")
+    session._tx_proc = Mock()
+    session._tx_proc.stdin.write.side_effect = BrokenPipeError()
+    session._tx_queue = asyncio.Queue()
+    session._tx_queue.put_nowait(b"\0\0")
+    with TestCase().assertRaisesRegex(RuntimeError, "RX"):
+        asyncio.run(session._rx_audio_loop())
+    with TestCase().assertRaisesRegex(RuntimeError, "TX"):
+        asyncio.run(session._tx_audio_loop())
+
+
+def test_pipewire_unknown_hfp_state(tmp_path):
+    from iphone_hub.bt_audio import inspect_pipewire_hfp
+
+    assert inspect_pipewire_hfp([])["hfp_call_active"] is None
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=Mock(), hid=MockHID())
+    ctrl._screen.grab.return_value = None
+    with patch("iphone_hub.server.inspect_pipewire_hfp", return_value={"pipewire_ok": False, "hfp_call_active": False}):
+        assert not ctrl.hangup_call_on_device(force=False)["ok"]
+        with patch("iphone_hub.server.time.perf_counter", side_effect=[0, 2]):
+            result = ctrl.hangup_call_on_device(force=True)
+            assert not result["ok"] and result["hung_up"] is None
+
+
+def _offline_server(cfg, host):
+    # Exercise the real handler over socketpair without opening a listening port.
+    ctrl = HubController(cfg, mock=True, screen=Mock())
+    ctrl._screen.latest_jpeg.return_value = None
+    with patch.object(ThreadingHTTPServer, "server_bind"), patch.object(ThreadingHTTPServer, "server_activate"):
+        return create_server(ctrl, host, 0)
+
+
+def _http(server, path, headers="", method="GET"):
+    client, peer = socket.socketpair()
+    with client, peer:
+        client.sendall(f"{method} {path} HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n{headers}\r\n".encode())
+        client.shutdown(socket.SHUT_WR)
+        client.settimeout(2)
+        server.process_request(peer, ("127.0.0.1", 1234))
+        with client.makefile("rb") as response:
+            return response.read().decode()
+
+
+def test_web_auth_loopback_and_non_loopback(tmp_path):
+    cfg = Config(runs_dir=tmp_path)
+    for host in ("127.0.0.1", "localhost", "::1"):
+        with _offline_server(cfg, host) as server:
+            assert "200 OK" in _http(server, "/api/runs")
+    with TestCase().assertRaisesRegex(ValueError, "WEB_API_TOKEN"):
+        _offline_server(cfg, "0.0.0.0")
+    cfg.web_allow_insecure_no_auth = True
+    with _offline_server(cfg, "0.0.0.0") as server:
+        assert "200 OK" in _http(server, "/api/runs")
+    cfg.web_api_token = "secret"
+    for host in ("127.0.0.1", "0.0.0.0"):
+        with _offline_server(cfg, host) as server:
+            for path in ("/", "/api/status", "/api/frame.jpg", "/api/stream.mjpg"):
+                assert "401 Unauthorized" in _http(server, path)
+            assert "401 Unauthorized" in _http(server, "/api/stop", method="POST")
+            assert "200 OK" in _http(server, "/api/runs", "Authorization: Bearer secret\r\n")
+            ui = _http(server, "/?token=secret")
+            assert "HttpOnly" in ui and "SameSite=Strict" in ui
+            cookie = "Cookie: " + ui.split("Set-Cookie: ")[1].split(";")[0] + "\r\n"
+            assert "200 OK" in _http(server, "/api/runs", cookie)
+            assert "415 " in _http(server, "/api/stop", cookie, "POST")
+            headers = cookie + "Content-Type: application/json\r\n"
+            assert "403 " in _http(server, "/api/stop", headers + "Origin: http://other\r\n", "POST")
+            assert "200 OK" in _http(server, "/api/stop", headers + "Origin: http://hub\r\n", "POST")
+
+
+def test_idle_stream_exits_on_disconnect_and_close(tmp_path):
+    with _offline_server(Config(runs_dir=tmp_path), "localhost") as server, patch("iphone_hub.server.time") as clock:
+        clock.monotonic.side_effect = [0, 31]
+        with patch("iphone_hub.server.select.select") as poll:
+            assert "200 OK" in _http(server, "/api/stream.mjpg")
+            poll.assert_not_called()
+    for disconnect in (True, False):
+        with _offline_server(Config(runs_dir=tmp_path), "localhost") as server:
+            client, peer = socket.socketpair()
+            with client, peer:
+                client.settimeout(2)
+                client.sendall(b"GET /api/stream.mjpg HTTP/1.1\r\nHost: hub\r\n\r\n")
+                worker = threading.Thread(target=server.finish_request, args=(peer, ("localhost", 1)), daemon=True)
+                worker.start()
+                assert b"200 OK" in client.recv(4096)
+                if disconnect:
+                    client.close()
+                else:
+                    server.server_close()
+                worker.join(2)
+                assert not worker.is_alive()
