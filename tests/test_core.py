@@ -682,6 +682,74 @@ def test_cached_tail_returns_latest_frame():
     assert loop._try_cached_tail("menu", Mock(), []) is loop.screen.wait_settled.return_value
 
 
+def test_voice_audio_stream_protocol_injection(tmp_path):
+    from iphone_hub.audio_pipewire import PipeWireAudioStream
+    from iphone_hub.ports import AudioBridge, AudioStream
+    from iphone_hub.voice import FRAME_BYTES
+
+    assert isinstance(PipeWireAudioStream(), AudioStream)
+    frame = b"\x01\x00" * (FRAME_BYTES // 2)
+    captured = asyncio.Queue()
+    played = asyncio.Event()
+
+    class FakeAudioStream:
+        async def start(self):
+            self.frames = asyncio.Queue()
+            self.frames.put_nowait(frame)
+
+        async def read_pcm(self, nbytes):
+            assert nbytes == FRAME_BYTES
+            return await self.frames.get()
+
+        async def write_pcm(self, pcm):
+            self.output = pcm
+            played.set()
+
+        async def close(self):
+            self.closed = True
+
+    async def send(raw):
+        msg = json.loads(raw)
+        if msg["type"] == "input_audio_buffer.append":
+            await captured.put(msg["audio"])
+
+    async def messages():
+        audio = await asyncio.wait_for(captured.get(), timeout=2)
+        yield json.dumps({"type": "response.output_audio.delta", "delta": audio})
+        await asyncio.wait_for(played.wait(), timeout=2)
+
+    stream = FakeAudioStream()
+    bridge = Mock(spec=AudioBridge)
+    bridge.ensure_route.return_value = {"hfp_call_active": True}
+    cfg = VoiceCallConfig("test", "", runs_dir=tmp_path, wait_for_answer=False, ai_speak_first=False)
+    session = VoiceCallSession(cfg, audio_stream=stream, audio_bridge=bridge)
+    with patch("iphone_hub.voice.websockets.connect") as connect, patch(
+        "iphone_hub.voice.asyncio.create_subprocess_exec"
+    ) as spawn:
+        ws = connect.return_value.__aenter__.return_value
+        ws.recv = AsyncMock(side_effect=['{"type":"session.created"}', '{"type":"session.updated"}'])
+        ws.send = send
+        ws.__aiter__.side_effect = messages
+        session._run_thread()
+    spawn.assert_not_called()
+    bridge.ensure_route.assert_called()
+    assert session.state == "ended" and session.end_reason == "completed", session.end_reason
+    assert stream.output == frame and stream.closed
+
+
+def test_voice_module_reexports_compatible():
+    from iphone_hub import voice, voice_dsp, voice_prompts
+
+    for name in (
+        "SAMPLE_RATE", "FRAME_MS", "FRAME_SAMPLES", "FRAME_BYTES", "DTMF_FREQS",
+        "pcm16_rms", "is_narrowband_ringback", "generate_dtmf_pcm24", "SmartAnswerGate",
+    ):
+        assert getattr(voice, name) is getattr(voice_dsp, name)
+    for name in ("perform_web_search", "build_call_instructions", "VoiceCallConfig"):
+        assert getattr(voice, name) is getattr(voice_prompts, name)
+    assert voice.VoiceCallSession is VoiceCallSession
+
+
 def test_end_call_awaits_device_hangup(tmp_path):
     hangup = Mock()
     cfg = VoiceCallConfig("test", "", runs_dir=tmp_path, audio_mode="local")
@@ -770,11 +838,15 @@ def test_daemon_timeout_never_replays_action():
 
 
 def test_unexpected_pw_cat_failure(tmp_path):
-    session = VoiceCallSession(VoiceCallConfig("test", "", runs_dir=tmp_path))
-    session._rx_proc = Mock()
-    session._rx_proc.stdout.read = AsyncMock(return_value=b"")
-    session._tx_proc = Mock()
-    session._tx_proc.stdin.write.side_effect = BrokenPipeError()
+    from iphone_hub.audio_pipewire import PipeWireAudioStream
+
+    stream = PipeWireAudioStream()
+    session = VoiceCallSession(VoiceCallConfig("test", "", runs_dir=tmp_path), audio_stream=stream)
+    rx, tx = Mock(), Mock()
+    rx.stdout.read = AsyncMock(return_value=b"")
+    tx.stdin.write.side_effect = BrokenPipeError()
+    with patch("iphone_hub.voice.asyncio.create_subprocess_exec", side_effect=[rx, tx]):
+        asyncio.run(stream.start())
     session._tx_queue = asyncio.Queue()
     session._tx_queue.put_nowait(b"\0\0")
     with TestCase().assertRaisesRegex(RuntimeError, "RX"):
