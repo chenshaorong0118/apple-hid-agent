@@ -468,15 +468,34 @@ void setup() {
   setupBle();
 }
 
+// v2: CAN + '@' + 32 lower-case hex digits + space + command + LF.
+// The tag is part of the same write as the result so BLE diagnostics never
+// serve as acknowledgements. Untagged console commands remain usable.
+static constexpr size_t TAG_LEN = 34;
+static constexpr size_t CMD_LIMIT = 1024;
 static String lineBuf;
+static bool framed = false, invalidLine = false;
 
 static void handleLine(String cmd) {
-  // Preserve payload spaces for w:<utf8>, only strip trailing CR/LF
-  while (cmd.endsWith("\r") || cmd.endsWith("\n")) cmd.remove(cmd.length() - 1);
-  if (!cmd.length()) return;
+  String tag;
+  if (framed) {
+    if (cmd.length() <= TAG_LEN || cmd[0] != '@' || cmd[TAG_LEN - 1] != ' ') return;
+    for (size_t i = 1; i < TAG_LEN - 1; ++i) {
+      char c = cmd[i];
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return;
+    }
+    tag = cmd.substring(0, TAG_LEN);
+    if (tag.length() != TAG_LEN) return;
+    cmd.remove(0, TAG_LEN);
+  }
+  const char *prefix = framed ? tag.c_str() : "";
+  if (invalidLine) {
+    Serial.printf("%s[ERR] invalid or oversized serial command\n", prefix);
+    return;
+  }
 
   if (cmd == "s") {
-    Serial.printf("[STATUS] conn=%d enc=%d orient=%u map=%u sent=%lu fail=%lu\n",
+    Serial.printf("%s[STATUS] conn=%d enc=%d orient=%u map=%u sent=%lu fail=%lu\n", prefix,
                   bleConnHandle, bleEncrypted, (unsigned)currentOrient,
                   (unsigned)sizeof(hubReportMap),
                   (unsigned long)txSent, (unsigned long)txFail);
@@ -487,94 +506,99 @@ static void handleLine(String cmd) {
     int o = 0;
     if (sscanf(cmd.c_str(), "orient %d", &o) == 1 && o >= 0 && o <= 3) {
       currentOrient = (Orientation)o;
-      Serial.printf("[OK] orient=%d\n", o);
+      Serial.printf("%s[OK] orient=%d\n", prefix, o);
     } else {
-      Serial.println("[ERR] bad orient");
+      Serial.printf("%s[ERR] bad orient\n", prefix);
     }
     return;
   }
   if (bleConnHandle < 0) {
-    Serial.println("[ERR] BLE not connected");
+    Serial.printf("%s[ERR] BLE not connected\n", prefix);
     return;
   }
 
   if (cmd.startsWith("w:")) {
     String txt = cmd.substring(2);
     uint32_t ms = sendUtf8Fast(txt.c_str(), 10, 10, true);
-    Serial.printf("[OK] type ms=%lu\n", (unsigned long)ms);
+    Serial.printf("%s[OK] type ms=%lu\n", prefix, (unsigned long)ms);
   } else if (cmd == "home") {
     tapConsumer(0x0040);
-    Serial.println("[OK] home");
+    Serial.printf("%s[OK] home\n", prefix);
   } else if (cmd == "back") {
     gestureSwipe(180, 5000, 6800, 5000, 220, 18);
-    Serial.println("[OK] back");
+    Serial.printf("%s[OK] back\n", prefix);
   } else if (cmd == "lift") {
     liftAll();
-    Serial.println("[OK] lifted");
+    Serial.printf("%s[OK] lifted\n", prefix);
   } else if (cmd.startsWith("tap ")) {
     int x = 5000, y = 5000, ms = 45;
     if (sscanf(cmd.c_str(), "tap %d %d %d", &x, &y, &ms) >= 2) {
       gestureTap(x, y, ms);
-      Serial.printf("[OK] tap %d %d\n", x, y);
+      Serial.printf("%s[OK] tap %d %d\n", prefix, x, y);
     } else {
-      Serial.println("[ERR] bad tap");
+      Serial.printf("%s[ERR] bad tap\n", prefix);
     }
   } else if (cmd.startsWith("hold ")) {
     int x = 5000, y = 5000, ms = 800;
     if (sscanf(cmd.c_str(), "hold %d %d %d", &x, &y, &ms) >= 2) {
       gestureTap(x, y, ms);
-      Serial.printf("[OK] hold %d %d %d\n", x, y, ms);
+      Serial.printf("%s[OK] hold %d %d %d\n", prefix, x, y, ms);
     } else {
-      Serial.println("[ERR] bad hold");
+      Serial.printf("%s[ERR] bad hold\n", prefix);
     }
   } else if (cmd.startsWith("swipe ")) {
     int x1 = 0, y1 = 0, x2 = 0, y2 = 0, ms = 260, n = 20;
     if (sscanf(cmd.c_str(), "swipe %d %d %d %d %d %d", &x1, &y1, &x2, &y2, &ms, &n) >= 4) {
       gestureSwipe(x1, y1, x2, y2, ms, n);
-      Serial.println("[OK] swipe");
+      Serial.printf("%s[OK] swipe\n", prefix);
     } else {
-      Serial.println("[ERR] bad swipe");
+      Serial.printf("%s[ERR] bad swipe\n", prefix);
     }
   } else if (cmd.startsWith("pinch ")) {
     int cx = 5000, cy = 5000, r1 = 900, r2 = 2800, ms = 360, n = 24;
     if (sscanf(cmd.c_str(), "pinch %d %d %d %d %d %d", &cx, &cy, &r1, &r2, &ms, &n) >= 4) {
       gesturePinch(cx, cy, r1, r2, ms, n);
-      Serial.println("[OK] pinch");
+      Serial.printf("%s[OK] pinch\n", prefix);
     } else {
-      Serial.println("[ERR] bad pinch");
+      Serial.printf("%s[ERR] bad pinch\n", prefix);
     }
   } else if (cmd.startsWith("rotate ")) {
     int cx = 5000, cy = 5000, r = 2000, ms = 420;
     float d1 = 0, d2 = 90;
     if (sscanf(cmd.c_str(), "rotate %d %d %d %f %f %d", &cx, &cy, &r, &d1, &d2, &ms) >= 5) {
       gestureRotate(cx, cy, r, d1, d2, ms);
-      Serial.println("[OK] rotate");
+      Serial.printf("%s[OK] rotate\n", prefix);
     } else {
-      Serial.println("[ERR] bad rotate");
+      Serial.printf("%s[ERR] bad rotate\n", prefix);
     }
   } else if (cmd.startsWith("key ")) {
     unsigned int mod = 0, kc = 0;
     if (sscanf(cmd.c_str(), "key %x %x", &mod, &kc) == 2) {
       tapKbd((uint8_t)mod, (uint8_t)kc);
-      Serial.printf("[OK] key %02x %02x\n", mod, kc);
+      Serial.printf("%s[OK] key %02x %02x\n", prefix, mod, kc);
     } else {
-      Serial.println("[ERR] bad key");
+      Serial.printf("%s[ERR] bad key\n", prefix);
     }
   } else {
-    Serial.printf("[ERR] unknown: %s\n", cmd.c_str());
+    Serial.printf("%s[ERR] unknown command\n", prefix);
   }
 }
 
 void loop() {
   while (Serial.available()) {
     char c = (char)Serial.read();
-    if (c == '\n') {
-      if (lineBuf.length()) {
-        handleLine(lineBuf);
-        lineBuf = "";
+    if (c == '\x18') {  // CAN: drop any incomplete frame, never execute its prefix.
+      lineBuf = "";
+      invalidLine = false;
+      framed = true;
+    } else if (c == '\n') {
+      if (lineBuf.length()) handleLine(lineBuf);
+      lineBuf = "";
+      invalidLine = framed = false;
+    } else if (c != '\r') {
+      if (c == '\0' || lineBuf.length() >= CMD_LIMIT + (framed ? TAG_LEN : 0) || !lineBuf.concat(c)) {
+        invalidLine = true;  // Reject the entire line instead of executing a truncated command.
       }
-    } else if (c != '\r' && lineBuf.length() < 1024) {
-      lineBuf += c;
     }
   }
   delay(2);

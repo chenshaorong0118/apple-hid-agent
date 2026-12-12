@@ -80,6 +80,8 @@
    # WEB_HOST 默认 127.0.0.1（如需局域网/Tailscale 访问可改为对应内网 IP）
    ```
 2. **烧录 ESP32-S3 四合一 BLE HID 固件**：将 `firmware/ihidcore_hub/ihidcore_hub.ino` 刷入任意 ESP32-S3（推荐通用参数：`esp32:esp32 3.3.12`、`NimBLE-Arduino 2.5.1`、`USBMode=hwcdc`、`FlashSize=4M`、`PSRAM=disabled`、`PartitionScheme=huge_app`）。
+   - **升级到串口 v2**：先停掉守护进程、关闭串口监视器，刷入新固件并冷重启开发板，再启动新版主机。旧固件不能安全丢弃残留半行。新固件保留旧串口终端命令（含 `s`），新版主机只接受带编号的状态回执，探测失败不发 HID 操作，不降级到无编号模式。只让一个进程占用串口。
+   - 帧格式为 `CAN (0x18) + @<32 位小写十六进制数> + 空格 + 命令 + LF`。每次请求使用新的随机编号，回执带相同编号。UTF-8 命令上限 1,024 字节，包含 `w:`，不含帧头和换行。结果未知时先核对手机画面，不要盲目重试；串口回执不代表 iOS 已执行。
 3. **安装依赖、PipeWire 虚拟声卡与常驻服务**：
    ```bash
    uv sync --extra dev

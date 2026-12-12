@@ -1,3 +1,7 @@
+import os
+import re
+import select
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -5,12 +9,14 @@ from iphone_hub.hid import HIDResult, MockHID, SerialHID
 
 
 class FakeSerial:
-    def __init__(self, *, reply=b"[OK]\n", fail_at=None):
+    def __init__(self, *, reply=b"[OK]\n", fail_at=None, probe_ok=False):
         self.reply = reply
         self.fail_at = fail_at
         self.timeout = 1.0
         self.is_open = True
         self.writes = []
+        self.tags = []
+        self.probe_ok = probe_ok
 
     def reset_input_buffer(self):
         pass
@@ -19,19 +25,26 @@ class FakeSerial:
         self.is_open = False
 
     def write(self, payload):
-        self.writes.append(payload)
+        assert re.fullmatch(rb"\x18@[0-9a-f]{32} [^\n]+\n", payload)
+        self.tags.append(payload[1:35])
+        self.writes.append(payload[35:])
+        self.probing = self.probe_ok and self.writes == [b"s\n"]
+        if self.probing:
+            return len(payload)
         if self.fail_at == "write":
             raise OSError("write interrupted")
         return len(payload) - (self.fail_at == "short_write")
 
     def flush(self):
-        if self.fail_at == "flush":
+        if not self.probing and self.fail_at == "flush":
             raise OSError("flush interrupted")
 
-    def readline(self):
+    def read_until(self, expected, size):
+        if self.probing:
+            return self.tags[-1] + b"[STATUS] conn=0 enc=1\n"
         if self.fail_at == "read":
             raise OSError("reply lost")
-        return self.reply
+        return self.tags[-1] + self.reply if self.reply else b""
 
 
 class TestSerialHID(unittest.TestCase):
@@ -39,7 +52,7 @@ class TestSerialHID(unittest.TestCase):
     def test_mutation_is_not_replayed_after_ambiguous_io_error(self, _sleep):
         for phase in ("write", "short_write", "flush", "read"):
             with self.subTest(phase=phase):
-                old = FakeSerial(fail_at=phase)
+                old = FakeSerial(fail_at=phase, probe_ok=True)
                 recovered = FakeSerial(reply=b"[STATUS] conn=0 enc=1\n")
                 with patch("iphone_hub.hid.serial.Serial", side_effect=[old, recovered]) as constructor:
                     hub = SerialHID("test")
@@ -47,7 +60,7 @@ class TestSerialHID(unittest.TestCase):
                     self.assertFalse(result.ok)
                     self.assertTrue(result.outcome_unknown)
                     self.assertIn("not retried", result.reply)
-                    self.assertEqual(old.writes, [b"tap 10 20 45\n"])
+                    self.assertEqual(old.writes, [b"s\n", b"tap 10 20 45\n"])
                     self.assertFalse(old.is_open)
                     constructor.assert_called_once()
                     self.assertTrue(hub.status_info()["ble_connected"])
@@ -79,17 +92,14 @@ class TestSerialHID(unittest.TestCase):
 
     @patch("iphone_hub.hid.time.sleep")
     def test_mutation_timeout_is_unknown_without_resending(self, _sleep):
-        port = FakeSerial(reply=b"")
-        with (
-            patch("iphone_hub.hid.serial.Serial", return_value=port) as constructor,
-            patch("iphone_hub.hid.time.perf_counter", side_effect=[0.0, 0.0, 1.0, 1.0]),
-        ):
+        port = FakeSerial(reply=b"", probe_ok=True)
+        with patch("iphone_hub.hid.serial.Serial", return_value=port) as constructor:
             hub = SerialHID("test")
             result = hub.type_text("中")
         self.assertFalse(result.ok)
         self.assertTrue(result.outcome_unknown)
         self.assertFalse(port.is_open)
-        self.assertEqual(port.writes, ["w:中\n".encode()])
+        self.assertEqual(port.writes, [b"s\n", "w:中\n".encode()])
         constructor.assert_called_once()
 
     @patch("iphone_hub.hid.time.sleep")
@@ -130,9 +140,102 @@ class TestSerialHID(unittest.TestCase):
 
     @patch("iphone_hub.hid.time.sleep")
     def test_clear_does_not_backspace_if_select_all_result_is_unknown(self, _sleep):
-        port = FakeSerial(fail_at="read")
+        port = FakeSerial(fail_at="read", probe_ok=True)
         with patch("iphone_hub.hid.serial.Serial", return_value=port):
             hub = SerialHID("test")
             result = hub.clear()
         self.assertTrue(result.outcome_unknown)
-        self.assertEqual(port.writes, [b"key 08 04\n"])
+        self.assertEqual(port.writes, [b"s\n", b"key 08 04\n"])
+
+    @patch("iphone_hub.hid.time.sleep")
+    def test_legacy_board_fails_closed_without_sending_a_mutation(self, _sleep):
+        port = FakeSerial()
+        port.read_until = Mock(side_effect=[b"[STATUS] conn=1 enc=1\n", b"[OK] home\n", b""])
+        with patch("iphone_hub.hid.serial.Serial", return_value=port):
+            result = SerialHID("test").home()
+        self.assertFalse(result.ok)
+        self.assertFalse(result.outcome_unknown)
+        self.assertIn("upgrade", result.reply)
+        self.assertEqual(port.writes, [b"s\n"])
+
+    @patch("iphone_hub.hid.time.sleep")
+    def test_preflight_all_text_before_any_probe_or_action(self, _sleep):
+        port = FakeSerial(probe_ok=True)
+        with patch("iphone_hub.hid.serial.Serial", return_value=port):
+            hid = SerialHID("test")
+            for part in ["x" * 1023, "汉" * 341, "a\x18home", "a\0"]:
+                self.assertFalse(hid.type_text("first\n" + part).ok)
+            self.assertEqual(port.writes, [])
+            self.assertTrue(hid.type_text("汉" * 340 + "ab").ok)
+            self.assertEqual(len(port.writes[-1]), 1025)  # 1024 plus LF
+
+    @patch("iphone_hub.hid.time.sleep")
+    def test_partial_result_cannot_acknowledge_a_mutation(self, _sleep):
+        port = FakeSerial(reply=b"[OK] home", probe_ok=True)
+        with patch("iphone_hub.hid.serial.Serial", return_value=port):
+            result = SerialHID("test").home()
+        self.assertFalse(result.ok)
+        self.assertTrue(result.outcome_unknown)
+
+    @patch("iphone_hub.hid.time.sleep")
+    def test_stale_status_cannot_authorize_after_status_timeout(self, _sleep):
+        old, new = FakeSerial(reply=b""), FakeSerial()
+        with patch("iphone_hub.hid.serial.Serial", side_effect=[old, new]):
+            hid = SerialHID("test")
+            self.assertFalse(hid.status().ok)
+            new.read_until = Mock(side_effect=[old.tags[0] + b"[STATUS] conn=0 enc=1\n", b""])
+            self.assertFalse(hid.home().ok)
+        self.assertEqual(new.writes, [b"s\n"])
+        self.assertNotEqual(old.tags, new.tags)
+
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX pseudo-terminal")
+    def test_pty_late_ack_after_reopen_is_ignored_even_for_identical_commands(self):
+        for same in (False, True):
+            with self.subTest(same=same):
+                master, slave = os.openpty()
+                seen, tags, errors = [], [], []
+                def expect(command):
+                    line = b""
+                    while not line.endswith(b"\n"):
+                        self.assertTrue(select.select([master], [], [], 2)[0], "board timed out")
+                        line += os.read(master, 1024)
+                    self.assertRegex(line, rb"^\x18@[0-9a-f]{32} ")
+                    tag = line[1:35]
+                    self.assertNotIn(tag, tags)
+                    tags.append(tag)
+                    self.assertEqual(line[35:], command + b"\n")
+                    seen.append(command)
+                    return tag
+
+                def board():
+                    try:
+                        probe = expect(b"s")
+                        os.write(master, probe + b"[STATUS] conn=0 enc=1\n")
+                        old = expect(b"tap 10 20 45")  # Do not respond until after reopen.
+                        current = expect(b"s")
+                        os.write(master, current + b"[STATUS] conn=0 enc=1\n")
+                        new = expect(b"tap 10 20 45" if same else b"home")
+                        os.write(master, b"[EVT] lock=1\n[OK] tap\n" + old + b"[OK] tap 10 20\n"
+                                 + new + b"[STATUS] conn=1\n" + new + b"[OK]extra\n")
+                        os.write(master, new + b"[ERR] BLE not connected\n")
+                    except Exception as exc:
+                        errors.append(exc)
+
+                hid = SerialHID(os.ttyname(slave), timeout=0.4)
+                task = threading.Thread(target=board, daemon=True)
+                task.start()
+                try:
+                    first = hid.tap(1, 2)
+                    second = hid.tap(1, 2) if same else hid.home()
+                    task.join(3)
+                    self.assertFalse(task.is_alive())
+                    self.assertEqual(errors, [])
+                    self.assertTrue(first.outcome_unknown)
+                    self.assertFalse(second.ok)
+                    self.assertFalse(second.outcome_unknown)
+                    self.assertEqual(second.reply, "[ERR] BLE not connected")
+                    self.assertEqual(len(seen), 4)  # Exactly two probes and two explicit mutations.
+                finally:
+                    hid.close()
+                    os.close(master)
+                    os.close(slave)
