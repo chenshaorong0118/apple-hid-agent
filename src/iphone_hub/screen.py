@@ -98,9 +98,9 @@ class UxPlayScreen:
             self._owns_proc = True
 
     @staticmethod
-    def _airplay_connected() -> bool:
+    def _airplay_connected(timeout_s: float = 2.0) -> bool:
         try:
-            r = subprocess.run(["ss", "-tnp"], capture_output=True, text=True, timeout=2)
+            r = subprocess.run(["ss", "-tnp"], capture_output=True, text=True, timeout=timeout_s)
             return any("uxplay" in ln and "ESTAB" in ln for ln in r.stdout.splitlines())
         except Exception:
             return True
@@ -146,32 +146,47 @@ class UxPlayScreen:
             stderr=subprocess.PIPE,
         )
 
-    def _read_raw_latest(self, max_age_s: float = 90.0) -> bytes | None:
-        now = time.time()
-        dated: list[tuple[float, str, Path]] = []
+    @staticmethod
+    def _fresh(mtime_ns: int, max_age_s: float, newer_than_ns: int | None) -> bool:
+        return (newer_than_ns is None or mtime_ns > newer_than_ns) and (
+            max_age_s <= 0 or time.time_ns() - mtime_ns <= max_age_s * 1_000_000_000
+        )
+
+    def _read_raw_latest(
+        self, max_age_s: float = 8.0, *, newer_than_ns: int | None = None
+    ) -> tuple[bytes, int] | None:
+        dated: list[tuple[int, str, Path]] = []
         for fp in self.shm_dir.glob(self.frame_glob):
             try:
-                mt = fp.stat().st_mtime
-                if max_age_s > 0 and (now - mt) > max_age_s:
-                    continue
-                dated.append((mt, fp.name, fp))
+                mt = fp.stat().st_mtime_ns
+                if self._fresh(mt, max_age_s, newer_than_ns):
+                    dated.append((mt, fp.name, fp))
             except OSError:
                 continue
         dated.sort(reverse=True)
         for _, _, fp in dated:
             try:
-                raw = fp.read_bytes()
+                with fp.open("rb") as stream:
+                    before = os.fstat(stream.fileno())
+                    if not self._fresh(before.st_mtime_ns, max_age_s, newer_than_ns):
+                        continue
+                    raw = stream.read()
+                    after = os.fstat(stream.fileno())
             except OSError:
                 continue
+            # The rolling sink can still be writing. Tie the age to the bytes we read.
+            if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+                continue
             if len(raw) > 512 and raw[:2] == b"\xff\xd8" and raw[-2:] == b"\xff\xd9":
-                return raw
+                return raw, after.st_mtime_ns
         return None
 
     def latest_jpeg(self) -> bytes | None:
-        """Zero-reencode raw JPEG from /dev/shm for live Web UI preview when AirPlay is connected."""
+        """Zero-reencode fresh JPEG from /dev/shm while AirPlay is connected."""
         if not self._airplay_connected():
             return None
-        return self._read_raw_latest()
+        sample = self._read_raw_latest()
+        return sample[0] if sample is not None else None
 
     def status(self) -> dict[str, Any]:
         running = self._external_running() or (self._proc is not None and self._proc.poll() is None)
@@ -180,10 +195,10 @@ class UxPlayScreen:
         height = None
         has_frame = False
         if connected:
-            raw = self._read_raw_latest()
-            if raw:
+            sample = self._read_raw_latest()
+            if sample is not None:
                 has_frame = True
-                dims = jpeg_dimensions(raw)
+                dims = jpeg_dimensions(sample[0])
                 if dims:
                     width, height = dims
         return {
@@ -196,27 +211,40 @@ class UxPlayScreen:
             "orientation": ("landscape" if (width and height and width > height) else "portrait") if (width and height) else None,
         }
 
-    def grab(self, target_width: int = 540, wait_timeout_s: float = 10.0, max_frame_age_s: float = 8.0) -> Frame:
+    def _grab_before(
+        self,
+        target_width: int,
+        deadline: float,
+        max_age_s: float,
+        newer_than_ns: int | None = None,
+    ) -> tuple[Frame, int] | None:
         t0 = time.perf_counter()
-        deadline = t0 + wait_timeout_s
-        while time.perf_counter() < deadline:
-            if self._airplay_connected():
-                raw = self._read_raw_latest()
-                if raw is not None:
-                    arr = np.frombuffer(raw, dtype=np.uint8)
-                    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        while (remaining := deadline - time.perf_counter()) > 0:
+            if self._airplay_connected(timeout_s=min(2.0, remaining)) and time.perf_counter() < deadline:
+                sample = self._read_raw_latest(max_age_s, newer_than_ns=newer_than_ns)
+                if sample is not None:
+                    raw, mtime_ns = sample
+                    bgr = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
                     if bgr is not None:
                         small = resize_to_width(bgr, target_width)
                         jpg = encode_jpeg(small, quality=80)
-                        return Frame(
-                            bgr=small,
-                            jpeg=jpg,
-                            captured_at=time.time(),
-                            capture_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-                        )
-            time.sleep(0.05)
+                        if self._fresh(mtime_ns, max_age_s, newer_than_ns) and time.perf_counter() < deadline:
+                            return Frame(
+                                bgr=small,
+                                jpeg=jpg,
+                                # This is the receiver file time, not the phone's capture time.
+                                captured_at=mtime_ns / 1_000_000_000,
+                                capture_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                            ), mtime_ns
+            time.sleep(max(0.0, min(0.05, deadline - time.perf_counter())))
+        return None
+
+    def grab(self, target_width: int = 540, wait_timeout_s: float = 10.0, max_frame_age_s: float = 8.0) -> Frame:
+        sample = self._grab_before(target_width, time.perf_counter() + wait_timeout_s, max_frame_age_s)
+        if sample is not None:
+            return sample[0]
         raise TimeoutError(
-            f"No AirPlay frame received from UxPlay ({self.airplay_name}) within {wait_timeout_s}s. "
+            f"No fresh AirPlay frame received from UxPlay ({self.airplay_name}) within {wait_timeout_s}s. "
             "On iPhone/iPad, open Control Center > Screen Mirroring and pick the AirPlay name."
         )
 
@@ -227,21 +255,33 @@ class UxPlayScreen:
         target_width: int = 540,
         initial_delay_s: float = 0.35,
     ) -> Frame:
+        deadline = time.perf_counter() + timeout_s
+        after_ns = time.time_ns()
         if initial_delay_s > 0:
-            time.sleep(initial_delay_s)
-        prev = self.grab(target_width=target_width)
-        stable_since = time.perf_counter()
-        deadline = stable_since + timeout_s
-        while time.perf_counter() < deadline:
-            time.sleep(0.10)
-            cur = self.grab(target_width=target_width)
+            time.sleep(min(initial_delay_s, max(0.0, deadline - time.perf_counter())))
+        first = self._grab_before(target_width, deadline, 8.0, newer_than_ns=after_ns)
+        if first is None:
+            raise TimeoutError(f"No new AirPlay frame while waiting for the screen to settle ({self.airplay_name}).")
+        prev, prev_ns = first
+        stable_since_ns = prev_ns
+        advanced = False
+        while (remaining := deadline - time.perf_counter()) > 0:
+            time.sleep(min(0.10, remaining))
+            sample = self._grab_before(target_width, deadline, 8.0, newer_than_ns=prev_ns)
+            if sample is None:
+                break
+            cur, cur_ns = sample
             changed, _ = frames_changed(prev.bgr, cur.bgr)
-            prev = cur
+            prev, prev_ns = cur, cur_ns
+            advanced = True
             if changed:
-                stable_since = time.perf_counter()
-            elif (time.perf_counter() - stable_since) * 1000.0 >= stable_ms:
+                stable_since_ns = cur_ns
+            elif cur_ns - stable_since_ns >= stable_ms * 1_000_000:
                 return cur
-        return prev
+        if advanced:
+            # Preserve the latest observation for a moving screen at the deadline.
+            return prev
+        raise TimeoutError(f"AirPlay stopped updating while waiting for the screen to settle ({self.airplay_name}).")
 
     def close(self) -> None:
         if self._owns_proc and self._proc and self._proc.poll() is None:
