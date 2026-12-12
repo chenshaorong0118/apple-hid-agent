@@ -3,199 +3,27 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import math
-import os
-import re
-import subprocess
 import threading
 import time
-from collections import deque
-from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Callable
 
-import numpy as np
 import websockets
-from openai import OpenAI
 
-from .bt_audio import FROM_PHONE_SINK, TO_PHONE_SINK, ensure_hfp_routing, inspect_pipewire_hfp
-
-SAMPLE_RATE = 24000
-FRAME_MS = 20
-FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000  # 480 samples
-FRAME_BYTES = FRAME_SAMPLES * 2  # 960 bytes (s16le mono)
-
-DTMF_FREQS: dict[str, tuple[float, float]] = {
-    "1": (697.0, 1209.0), "2": (697.0, 1336.0), "3": (697.0, 1477.0), "A": (697.0, 1633.0),
-    "4": (770.0, 1209.0), "5": (770.0, 1336.0), "6": (770.0, 1477.0), "B": (770.0, 1633.0),
-    "7": (852.0, 1209.0), "8": (852.0, 1336.0), "9": (852.0, 1477.0), "C": (852.0, 1633.0),
-    "*": (941.0, 1209.0), "0": (941.0, 1336.0), "#": (941.0, 1477.0), "D": (941.0, 1633.0),
-}
-
-
-def pcm16_rms(pcm: bytes) -> float:
-    if len(pcm) < 2:
-        return 0.0
-    arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
-    if arr.size == 0:
-        return 0.0
-    return float(np.sqrt(np.mean(arr * arr)))
-
-
-def is_narrowband_ringback(pcm: bytes) -> bool:
-    """Detect pure single/dual-tone telephone ringback (e.g. 450Hz CN / 440+480Hz US) vs broadband speech."""
-    if len(pcm) < 512:
-        return False
-    arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
-    spec = np.abs(np.fft.rfft(arr * np.hanning(len(arr))))
-    if spec.size < 16:
-        return False
-    # Look at 250Hz..3400Hz telephone band
-    freqs = np.fft.rfftfreq(len(arr), d=1.0 / SAMPLE_RATE)
-    mask = (freqs >= 250.0) & (freqs <= 3400.0)
-    band = spec[mask]
-    if band.size < 8:
-        return False
-    total = float(np.sum(band)) + 1e-6
-    # Top 3 bins concentration: pure ringback tone concentrates >62% energy in <=3 bins around 400-520Hz
-    top3 = float(np.sum(np.sort(band)[-3:]))
-    peak_freq = float(freqs[mask][int(np.argmax(band))])
-    return (top3 / total) > 0.62 and (360.0 <= peak_freq <= 540.0)
-
-
-def generate_dtmf_pcm24(digits: str, tone_ms: int = 120, gap_ms: int = 70, amplitude: float = 0.35) -> bytes:
-    """Synthesize ITU-T Q.23 DTMF tones at 24kHz mono PCM16."""
-    chunks: list[np.ndarray] = []
-    tone_n = int(SAMPLE_RATE * tone_ms / 1000)
-    gap_n = int(SAMPLE_RATE * gap_ms / 1000)
-    pause_n = int(SAMPLE_RATE * 500 / 1000)
-    t = np.arange(tone_n, dtype=np.float32) / float(SAMPLE_RATE)
-    # 5ms cosine fade in/out to avoid click artifacts
-    fade = min(120, tone_n // 4)
-    env = np.ones(tone_n, dtype=np.float32)
-    if fade > 0:
-        ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fade, dtype=np.float32)))
-        env[:fade] = ramp
-        env[-fade:] = ramp[::-1]
-
-    for ch in digits.upper():
-        if ch == ",":
-            chunks.append(np.zeros(pause_n, dtype=np.int16))
-            continue
-        pair = DTMF_FREQS.get(ch)
-        if not pair:
-            continue
-        f1, f2 = pair
-        sig = 0.5 * (np.sin(2.0 * math.pi * f1 * t) + np.sin(2.0 * math.pi * f2 * t)) * env * amplitude * 32767.0
-        chunks.append(np.clip(sig, -32767, 32767).astype(np.int16))
-        chunks.append(np.zeros(gap_n, dtype=np.int16))
-
-    if not chunks:
-        return b""
-    return np.concatenate(chunks).tobytes()
-
-
-class SmartAnswerGate:
-    """Filters telephone ringback tones & silence until real human speech is detected."""
-
-    def __init__(self, rms_threshold: float = 200.0, hold_frames: int = 8, preroll_frames: int = 30) -> None:
-        self.rms_threshold = rms_threshold
-        self.hold_frames = hold_frames  # 8 * 20ms = 160ms sustained non-ringback speech
-        self._preroll: deque[bytes] = deque(maxlen=preroll_frames)
-        self._speech_streak = 0
-        self._ring_buf = bytearray()
-
-    def reset(self) -> None:
-        self._preroll.clear()
-        self._speech_streak = 0
-        self._ring_buf.clear()
-
-    def feed(self, frame20ms: bytes) -> str | None:
-        self._preroll.append(frame20ms)
-        rms = pcm16_rms(frame20ms)
-        if rms < self.rms_threshold:
-            self._speech_streak = max(0, self._speech_streak - 1)
-            return None
-
-        self._ring_buf.extend(frame20ms)
-        if len(self._ring_buf) > FRAME_BYTES * 5:
-            del self._ring_buf[: len(self._ring_buf) - FRAME_BYTES * 5]
-
-        if len(self._ring_buf) >= FRAME_BYTES * 3 and is_narrowband_ringback(bytes(self._ring_buf)):
-            self._speech_streak = 0
-            return None
-
-        self._speech_streak += 1
-        if self._speech_streak >= self.hold_frames:
-            return f"speech_detected (rms={rms:.0f})"
-        return None
-
-    def take_preroll(self) -> bytes:
-        data = b"".join(self._preroll)
-        self._preroll.clear()
-        return data
-
-
-def perform_web_search(
-    query: str,
-    *,
-    api_key: str,
-    base_url: str = "",
-    model: str = "gpt-6-luna",
-) -> dict[str, Any]:
-    """Run live OpenAI Responses API web_search and return concise spoken-friendly facts."""
-    t0 = time.perf_counter()
-    client = OpenAI(api_key=api_key, base_url=base_url or "https://api.openai.com/v1")
-    resp = client.responses.create(
-        model=model,
-        tools=[{"type": "web_search"}],
-        input=(
-            f"请实时联网搜索并简洁准确地回答以下问题（供电话语音口头转述，不要使用 Markdown 链接或复杂排版，控制在 200 字以内）：\n{query}"
-        ),
-    )
-    text = (getattr(resp, "output_text", "") or "").strip()
-    # Strip markdown links/URLs so voice model never reads raw URLs aloud on a phone call
-    text = re.sub(r"\(\[([^\]]+)\]\(https?://[^)]+\)\)", "", text)
-    text = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", text)
-    text = re.sub(r"https?://\S+", "", text).strip()
-    ms = round((time.perf_counter() - t0) * 1000.0, 1)
-    return {"ok": bool(text), "query": query, "answer": text or "未搜索到明确结果", "ms": ms, "model": model}
-
-
-def build_call_instructions(brief: str, *, web_search_enabled: bool = True, language: str = "zh") -> str:
-    search_rule = (
-        "- 你已配备实时联网搜索工具 `web_search`。只要对方问到实时信息（天气、时间、营业时间、电话、地址、价格、新闻、航班车次等）或你不确定的事实，先用一句自然的口语告知对方（例如“稍等一下，我帮您查一下”），然后立刻调用 `web_search`，拿到结果后简洁口语化地转述。\n"
-        if web_search_enabled
-        else ""
-    )
-    lang_hint = "默认使用自然、礼貌、简洁的中文口语沟通（对方说英文则切换英文）。" if language == "zh" else "Speak concisely and naturally in the caller's language."
-    return (
-        "你是一个通过蓝牙通话链路接入真实电话的 AI 语音助手。\n"
-        f"本次通话任务：{brief}\n\n"
-        "通话规则：\n"
-        f"- {lang_hint}\n"
-        "- 每次发言尽量简短自然（1–2 句话），像真人打电话一样，不要念 Markdown、项目符号或网址。\n"
-        f"{search_rule}"
-        "- 如遇语音导航（如“按 0 转人工”），可调用 `press_dtmf` 发送按键音。\n"
-        "- 当任务完成并向对方礼貌告别后，调用 `end_call` 结束本次 AI 语音会话并总结通话结果。\n"
-    )
-
-
-@dataclass
-class VoiceCallConfig:
-    brief: str
-    api_key: str
-    base_url: str = ""
-    model: str = "gpt-realtime-2.1"
-    voice: str = "marin"
-    language: str = "zh"
-    web_search_enabled: bool = True
-    search_model: str = "gpt-6-luna"
-    audio_mode: str = "bluetooth"  # bluetooth | local | usb
-    wait_for_answer: bool = True
-    ai_speak_first: bool = True
-    target: str = ""
-    runs_dir: Path = Path("runs")
+from .audio_pipewire import PipeWireAudioStream
+from .bt_audio import collect_audio_status, enable_bt_pairing, ensure_hfp_routing, inspect_pipewire_hfp
+from .ports import AudioBridge, AudioStream, PipeWireAudioBridge
+from .voice_dsp import (
+    DTMF_FREQS,
+    FRAME_BYTES,
+    FRAME_MS,
+    FRAME_SAMPLES,
+    SAMPLE_RATE,
+    SmartAnswerGate,
+    generate_dtmf_pcm24,
+    is_narrowband_ringback,
+    pcm16_rms,
+)
+from .voice_prompts import VoiceCallConfig, build_call_instructions, perform_web_search
 
 
 class VoiceCallSession:
@@ -211,6 +39,8 @@ class VoiceCallSession:
         *,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         on_end_call: Callable[[str], None] | None = None,
+        audio_stream: AudioStream | None = None,
+        audio_bridge: AudioBridge | None = None,
         check_ui_answered: Callable[[], str | None] | None = None,
     ) -> None:
         self.cfg = cfg
@@ -249,8 +79,11 @@ class VoiceCallSession:
         self._waiting_farewell_start = False
         self._farewell_started = False
         self._goodbye_done_ev: asyncio.Event | None = None
-        self._rx_proc: asyncio.subprocess.Process | None = None
-        self._tx_proc: asyncio.subprocess.Process | None = None
+        # Resolve legacy voice.* routing overrides at call time.
+        self._audio_bridge = audio_bridge if audio_bridge is not None else PipeWireAudioBridge(globals().__getitem__)
+        self._audio_stream = audio_stream if audio_stream is not None else PipeWireAudioStream(
+            cfg.audio_mode, self._audio_bridge
+        )
         self._ai_delta_buf: str = ""
 
     def _emit(self, kind: str, **data: Any) -> None:
@@ -343,7 +176,7 @@ class VoiceCallSession:
             self._emit("voice_error", error=str(exc))
         finally:
             try:
-                loop.run_until_complete(self._cleanup_procs())
+                loop.run_until_complete(self._audio_stream.close())
             except Exception:
                 pass
             summary_path = self.run_dir / "call_summary.json"
@@ -352,33 +185,6 @@ class VoiceCallSession:
             except Exception:
                 pass
             loop.close()
-
-    def _pw_env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        if "XDG_RUNTIME_DIR" not in env:
-            env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
-        return env
-
-    def _resolve_pw_targets(self) -> tuple[list[str], list[str]]:
-        base_rx = ["pw-cat", "--record", "--raw", "--rate", str(SAMPLE_RATE), "--channels", "1", "--format", "s16", "--latency", "20ms"]
-        base_tx = ["pw-cat", "--playback", "--raw", "--rate", str(SAMPLE_RATE), "--channels", "1", "--format", "s16", "--latency", "20ms"]
-
-        mode = self.cfg.audio_mode.lower()
-        if mode == "bluetooth":
-            rx = base_rx + ["--target", FROM_PHONE_SINK, "-P", '{ stream.capture.sink=true node.name="iphone-hub-rx" }', "-"]
-            tx = base_tx + ["--target", TO_PHONE_SINK, "-P", '{ node.name="iphone-hub-tx" }', "-"]
-            return rx, tx
-        if mode == "usb":
-            pw = inspect_pipewire_hfp()
-            src = pw["usb_sources"][0]["name"] if pw["usb_sources"] else None
-            snk = pw["usb_sinks"][0]["name"] if pw["usb_sinks"] else None
-            rx = base_rx + (["--target", src] if src else []) + ["-P", '{ node.name="iphone-hub-rx" }', "-"]
-            tx = base_tx + (["--target", snk] if snk else []) + ["-P", '{ node.name="iphone-hub-tx" }', "-"]
-            return rx, tx
-        # local mic + speaker test mode
-        rx = base_rx + ["-P", '{ node.name="iphone-hub-rx" }', "-"]
-        tx = base_tx + ["-P", '{ node.name="iphone-hub-tx" }', "-"]
-        return rx, tx
 
     def _build_session_update(self) -> dict[str, Any]:
         tools: list[dict[str, Any]] = [
@@ -480,18 +286,11 @@ class VoiceCallSession:
         self._tx_queue = asyncio.Queue(maxsize=250)
 
         if self.cfg.audio_mode == "bluetooth":
-            r = await asyncio.to_thread(ensure_hfp_routing)
+            r = await asyncio.to_thread(self._audio_bridge.ensure_route)
             self.hfp_active = r.get("hfp_call_active")
             self._emit("bt_route", **r)
 
-        rx_cmd, tx_cmd = self._resolve_pw_targets()
-        env = self._pw_env()
-        self._rx_proc = await asyncio.create_subprocess_exec(
-            *rx_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env
-        )
-        self._tx_proc = await asyncio.create_subprocess_exec(
-            *tx_cmd, stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env
-        )
+        await self._audio_stream.start()
 
         url = self._ws_url()
         async with websockets.connect(
@@ -551,7 +350,7 @@ class VoiceCallSession:
 
     async def _bt_router_loop(self) -> None:
         while not self._stop_req.is_set():
-            res = await asyncio.to_thread(ensure_hfp_routing)
+            res = await asyncio.to_thread(self._audio_bridge.ensure_route)
             active = res.get("hfp_call_active")
             if active != self.hfp_active or res.get("actions"):
                 self.hfp_active = active
@@ -588,9 +387,8 @@ class VoiceCallSession:
             await self._async_nudge("电话刚刚接通，对方已经拿起电话，请立刻自然简短地打招呼并直接推进通话任务。")
 
     async def _rx_audio_loop(self) -> None:
-        assert self._rx_proc is not None and self._rx_proc.stdout is not None
         while not self._stop_req.is_set():
-            chunk = await self._rx_proc.stdout.read(FRAME_BYTES)
+            chunk = await self._audio_stream.read_pcm(FRAME_BYTES)
             if not chunk:
                 if self._stop_req.is_set():
                     return
@@ -608,7 +406,6 @@ class VoiceCallSession:
                 )
 
     async def _tx_audio_loop(self) -> None:
-        assert self._tx_proc is not None and self._tx_proc.stdin is not None
         assert self._tx_queue is not None
         while not self._stop_req.is_set():
             pcm = await self._tx_queue.get()
@@ -616,8 +413,7 @@ class VoiceCallSession:
                 continue
             self.ai_rms = pcm16_rms(pcm)
             try:
-                self._tx_proc.stdin.write(pcm)
-                await self._tx_proc.stdin.drain()
+                await self._audio_stream.write_pcm(pcm)
             except OSError as exc:
                 if self._stop_req.is_set():
                     return
@@ -849,18 +645,4 @@ class VoiceCallSession:
                 await self._ws.close()
             except Exception:
                 pass
-        await self._cleanup_procs()
-
-    async def _cleanup_procs(self) -> None:
-        for proc in (self._rx_proc, self._tx_proc):
-            if proc is not None and proc.returncode is None:
-                try:
-                    proc.terminate()
-                    await asyncio.wait_for(proc.wait(), timeout=1.5)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-        self._rx_proc = None
-        self._tx_proc = None
+        await self._audio_stream.close()
