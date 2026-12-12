@@ -33,7 +33,7 @@ KEY_MAP: dict[str, tuple[int, int]] = {
     "cmd+space": (0x08, 0x2C),
 }
 
-_STATUS_KV_RE = re.compile(r"\b([a-zA-Z_]+)=(\d+)\b")
+_STATUS_KV_RE = re.compile(r"(?<!\S)([a-zA-Z_]+)=(-?\d+)(?=\s|$)")
 
 
 def parse_status_reply(reply: str) -> dict[str, int]:
@@ -47,6 +47,8 @@ class HIDResult:
     cmd: str
     reply: str
     rtt_ms: float
+    # The board may have executed the command before the serial reply was lost.
+    outcome_unknown: bool = False
 
 
 def discover_serial_port(preferred: str = "") -> str | None:
@@ -91,16 +93,14 @@ class SerialHID:
         self.ser.reset_input_buffer()
 
     def _send_once(self, line: str, wait_prefix: tuple[str, ...]) -> HIDResult:
-        if self.ser is None or not self.ser.is_open:
-            self._connect()
         assert self.ser is not None
         t0 = time.perf_counter()
         payload = (line.replace("\r", "") + "\n").encode("utf-8")
-        self.ser.write(payload)
+        if self.ser.write(payload) != len(payload):
+            raise OSError("short serial write")
         self.ser.flush()
         reply_lines: list[str] = []
         deadline = time.perf_counter() + (self.ser.timeout or self._timeout)
-        ok = False
         while time.perf_counter() < deadline:
             raw = self.ser.readline()
             if not raw:
@@ -110,23 +110,50 @@ class SerialHID:
                 continue
             reply_lines.append(text)
             if any(text.startswith(p) for p in wait_prefix):
-                ok = not text.startswith("[ERR]")
-                break
+                rtt_ms = round((time.perf_counter() - t0) * 1000, 1)
+                return HIDResult(not text.startswith("[ERR]"), line, " | ".join(reply_lines), rtt_ms)
         rtt_ms = round((time.perf_counter() - t0) * 1000, 1)
-        return HIDResult(ok=ok, cmd=line, reply=" | ".join(reply_lines), rtt_ms=rtt_ms)
+        unknown = line != "s"
+        reply_lines.append(
+            "[ERR] serial command outcome unknown: reply timed out; not retried"
+            if unknown else "[ERR] serial status reply timed out"
+        )
+        return HIDResult(False, line, " | ".join(reply_lines), rtt_ms, outcome_unknown=unknown)
 
     def send_cmd(self, line: str, wait_prefix: tuple[str, ...] = ("[OK]", "[ERR]", "[STATUS]")) -> HIDResult:
+        # The firmware exposes a plain line protocol without command IDs. Only
+        # the status query is safe to repeat after an uncertain serial failure.
+        read_only = line == "s"
+        attempts = 2 if read_only else 1
         with self._lock:
-            try:
-                return self._send_once(line, wait_prefix)
-            except (serial.SerialException, OSError):
-                # USB cable replugged or ESP32 rebooted: reconnect once cleanly
-                time.sleep(0.25)
+            for attempt in range(attempts):
                 try:
-                    self._connect()
-                    return self._send_once(line, wait_prefix)
-                except Exception as exc:
-                    return HIDResult(ok=False, cmd=line, reply=f"[ERR] serial reconnect failed: {exc}", rtt_ms=0.0)
+                    if self.ser is None or not self.ser.is_open:
+                        self._connect()
+                except (OSError, RuntimeError) as exc:
+                    result = HIDResult(False, line, f"[ERR] could not open serial connection: {exc}", 0.0)
+                else:
+                    try:
+                        result = self._send_once(line, wait_prefix)
+                    except OSError as exc:
+                        if read_only:
+                            result = HIDResult(False, line, f"[ERR] serial status failed: {exc}", 0.0)
+                        else:
+                            result = HIDResult(
+                                False, line,
+                                f"[ERR] serial command outcome unknown: {exc}; not retried",
+                                0.0, outcome_unknown=True,
+                            )
+                    else:
+                        # Discard the handle after no acknowledgement so a
+                        # later command can open a clean connection.
+                        if result.outcome_unknown or (read_only and not result.ok):
+                            self.close()
+                        return result
+                self.close()
+                if attempt + 1 < attempts:
+                    time.sleep(0.25)
+            return result
 
     def status(self) -> HIDResult:
         return self.send_cmd("s", wait_prefix=("[STATUS]",))
@@ -139,7 +166,7 @@ class SerialHID:
             "port": self.port,
             "rtt_ms": res.rtt_ms,
             "reply": res.reply,
-            "ble_connected": parsed.get("conn", 0) == 1,
+            "ble_connected": res.ok and parsed.get("conn", -1) >= 0,
             "encrypted": parsed.get("enc", 0) == 1,
             "orient": parsed.get("orient"),
             "map_bytes": parsed.get("map"),
@@ -175,11 +202,13 @@ class SerialHID:
                 total_ms += res.rtt_ms
                 replies.append(res.reply)
                 if not res.ok:
-                    return HIDResult(False, f"w:{text}", " | ".join(replies), round(total_ms, 1))
+                    return HIDResult(False, f"w:{text}", " | ".join(replies), round(total_ms, 1), res.outcome_unknown)
             if idx < len(lines) - 1:
                 kres = self.key("enter")
                 total_ms += kres.rtt_ms
                 replies.append(kres.reply)
+                if not kres.ok:
+                    return HIDResult(False, f"w:{text}", " | ".join(replies), round(total_ms, 1), kres.outcome_unknown)
         return HIDResult(True, f"w:{text}", " | ".join(replies), round(total_ms, 1))
 
     def key(self, combo: str) -> HIDResult:
@@ -191,8 +220,10 @@ class SerialHID:
 
     def clear(self) -> HIDResult:
         r1 = self.key("cmd+a")
+        if not r1.ok:
+            return HIDResult(False, "clear", r1.reply, r1.rtt_ms, r1.outcome_unknown)
         r2 = self.key("backspace")
-        return HIDResult(r1.ok and r2.ok, "clear", f"{r1.reply} | {r2.reply}", round(r1.rtt_ms + r2.rtt_ms, 1))
+        return HIDResult(r2.ok, "clear", f"{r1.reply} | {r2.reply}", round(r1.rtt_ms + r2.rtt_ms, 1), r2.outcome_unknown)
 
     def home(self) -> HIDResult:
         return self.send_cmd("home")
@@ -223,7 +254,7 @@ class MockHID:
         return HIDResult(True, cmd, f"[OK] mock {cmd}", delay_ms)
 
     def status(self) -> HIDResult:
-        conn = 1 if self.ble_connected else 0
+        conn = 0 if self.ble_connected else -1
         return HIDResult(True, "s", f"[STATUS] conn={conn} enc=1 orient={self.orient} map=429 sent={len(self.history)} fail=0", 1.0)
 
     def status_info(self) -> dict[str, Any]:
@@ -234,7 +265,7 @@ class MockHID:
             "port": "mock",
             "rtt_ms": res.rtt_ms,
             "reply": res.reply,
-            "ble_connected": parsed.get("conn", 0) == 1,
+            "ble_connected": parsed.get("conn", -1) >= 0,
             "encrypted": parsed.get("enc", 0) == 1,
             "orient": parsed.get("orient"),
             "map_bytes": parsed.get("map"),
