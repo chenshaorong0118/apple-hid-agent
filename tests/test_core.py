@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import socket
@@ -815,6 +816,67 @@ def test_call_claim_before_worker_and_rollback(tmp_path):
         assert not ctrl.start_call(brief="duplicate")["ok"]
         start.assert_called_once()
         ctrl.stop_call()
+
+
+def test_cli_parser_surface_unchanged():
+    parser = cli.build_parser()
+    commands = next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    assert list(commands) == [
+        "doctor", "status", "bt", "search", "call", "call-stop", "hangup", "nudge", "dtmf",
+        "bench", "tree", "home", "back", "clear", "tap", "swipe", "type", "key", "orient",
+        "run", "serve",
+    ]
+    parse = parser.parse_args
+    assert vars(parse(["bt", "pair"])) == dict(cmd="bt", bt_cmd="pair", timeout=180)
+    assert vars(parse(["tap", "12", "34", "--direct"])) == dict(cmd="tap", x=12, y=34, mock=False, direct=True)
+    assert vars(parse(["call", "--brief", "hello", "--channel", "manual", "--no-search"])) == dict(
+        cmd="call", brief="hello", channel="manual", target="", audio="bluetooth", voice="",
+        no_search=True, no_wait=False, detach=False,
+    )
+    assert vars(parse(["run", "open app", "--max-steps", "7", "--no-jev"])) == dict(
+        cmd="run", goal="open app", mock=False, mock_image="", max_steps=7, auto_confirm=False,
+        no_jev=True, direct=False,
+    )
+    assert vars(parse(["serve", "--port", "9000", "--mock"])) == dict(cmd="serve", host="", port=9000, mock=True)
+
+
+def test_cli_module_reexports_and_patch_propagation():
+    from iphone_hub import cmd_agent, cmd_call, cmd_device, cmd_diagnostics, daemon_client
+    from iphone_hub.hid import SerialHID
+
+    assert cli.Config is Config and cli.SerialHID is SerialHID
+    assert cli.HubController is HubController and cli.create_server is create_server
+    for module, names in (
+        (daemon_client, "_daemon_base _daemon_request"),
+        (cmd_diagnostics, "_cmd_exists _run_quick collect_doctor cmd_doctor _print_status cmd_status "
+                          "_bench_ffmpeg_h264 cmd_bench cmd_tree"),
+        (cmd_device, "_build_hid_payload cmd_hid cmd_bt"),
+        (cmd_call, "cmd_search cmd_call cmd_call_ctl"),
+        (cmd_agent, "_run_via_daemon cmd_run cmd_serve"),
+    ):
+        for name in names.split():
+            assert getattr(cli, name) is getattr(module, name)
+
+    cfg = Config()
+    parse = cli.build_parser().parse_args
+    with patch.object(cli, "_daemon_request", return_value=None) as request, \
+         patch.object(cli, "SerialHID") as hid, patch.object(cli, "UxPlayScreen") as screen:
+        hid.return_value.tap.return_value.ok = True
+        assert cmd_device.cmd_hid(parse(["tap", "1", "2"]), cfg) == 0
+        request.assert_called_once_with(cfg, "/api/hid", payload={"action": "tap", "x": 1, "y": 2}, timeout=5.0)
+        hid.return_value.tap.assert_called_once_with(1, 2)
+        hid.reset_mock()
+        hid.return_value.status_info.return_value = {"ble_connected": False}
+        assert cmd_agent.cmd_run(parse(["run", "test", "--direct"]), cfg) == 2
+        hid.assert_called_once_with(port=cfg.serial_port, baud=cfg.serial_baud)
+        screen.return_value.close.assert_called_once_with()
+
+    with patch.object(cli, "HubController") as controller, \
+         patch.object(cli, "create_server", side_effect=ValueError("test")) as create:
+        assert cmd_agent.cmd_serve(parse(["serve", "--mock"]), cfg) == 1
+        controller.assert_called_once_with(cfg, mock=True)
+        create.assert_called_once_with(controller.return_value, host=cfg.web_host, port=cfg.web_port)
+        controller.return_value.close.assert_called_once_with()
 
 
 def test_daemon_timeout_never_replays_action():
