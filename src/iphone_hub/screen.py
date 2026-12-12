@@ -7,11 +7,13 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+from .ports import ScreenSource as ScreenBackend
 
 
 @dataclass
@@ -20,14 +22,6 @@ class Frame:
     jpeg: bytes
     captured_at: float
     capture_ms: float
-
-
-class ScreenBackend(Protocol):
-    def grab(self, target_width: int = 540) -> Frame: ...
-    def wait_settled(self, timeout_s: float = 1.2, stable_ms: int = 220) -> Frame: ...
-    def latest_jpeg(self) -> bytes | None: ...
-    def status(self) -> dict[str, Any]: ...
-    def close(self) -> None: ...
 
 
 def jpeg_dimensions(raw: bytes) -> tuple[int, int] | None:
