@@ -18,7 +18,7 @@ from .decisions import LunaDecisionJev
 from .hid import MockHID, SerialHID
 from .loop import AgentLoop, LoopConfig
 from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
-from .screen import MockScreen, UxPlayScreen
+from .screen import MockScreen, UxPlayScreen, require_live_screen, ScreenUnavailable
 from .telemetry import RunLogger
 from .uitree import UITreeBuilder
 from .voice import VoiceCallConfig, VoiceCallSession, perform_web_search
@@ -180,6 +180,11 @@ class HubController:
 
     def execute_hid(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action", "")).strip().lower()
+        if action not in {"home", "status"}:
+            try:
+                require_live_screen(self._screen)
+            except ScreenUnavailable as exc:
+                return {"ok": False, "error": str(exc)}
         if action == "auto_orient":
             return self.auto_orient_now()
         hid = self._get_hid()
@@ -275,9 +280,7 @@ class HubController:
                     hid_info = hid.status_info()
                     if not hid_info.get("ble_connected"):
                         raise RuntimeError("ESP32-S3 未通过蓝牙连接到手机/iPad（请在设备蓝牙设置里连接 iHIDCore-Hub）")
-                    scr_info = self._screen.status()
-                    if not scr_info.get("airplay_connected"):
-                        raise RuntimeError(f"AirPlay 未连接（请在控制中心开启屏幕镜像并选择 {self.cfg.airplay_name}）")
+                    require_live_screen(self._screen)
 
                 use_brain = brain or OpenAIBrain(
                     api_key=self.cfg.openai_api_key,

@@ -72,7 +72,7 @@ WEB_UI_HTML = """<!doctype html>
     <div class="stage-wrap" id="stage">
       <img id="screen" src="/api/stream.mjpg" alt="Live iOS Screen" draggable="false" />
       <div id="offline" class="offline-msg">
-        当前未收到 AirPlay 画面。<br>
+        <span id="ap-help">等待投屏，请先解锁手机。</span><br>
         请在 iPhone / iPad 控制中心打开 <b>屏幕镜像</b> 并选择 <b id="ap-name">iPhoneHub</b>。<br>
         控制蓝牙请连接 <b>iHIDCore-Hub</b>；通话音频透传请在手机蓝牙连接 <b id="bt-name">your-linux-host</b>。
       </div>
@@ -190,6 +190,18 @@ const hud = document.getElementById('coord-hud');
 const logBox = document.getElementById('log-box');
 const callLog = document.getElementById('call-log');
 let downInfo = null;
+let reconnectPreview = false;
+img.addEventListener('error', () => { reconnectPreview = true; });
+img.addEventListener('pointercancel', () => { downInfo = null; });
+function hidePreview(message) {
+  downInfo = null;
+  img.style.display = 'none';
+  offline.style.display = 'block';
+  document.getElementById('ap-help').textContent = message;
+  document.getElementById('btn-run').disabled = true;
+  if (img.hasAttribute('src')) img.removeAttribute('src');
+  reconnectPreview = true;
+}
 
 function normCoord(ev) {
   const r = img.getBoundingClientRect();
@@ -384,9 +396,12 @@ function formatTranscript(item) {
 
 let lastEventCount = 0;
 let lastCallLineCount = 0;
+let polling = false;
 async function pollStatus() {
+  if (polling) return;
+  polling = true;
   try {
-    const r = await fetch('/api/status');
+    const r = await fetch('/api/status', {signal: AbortSignal.timeout(10000)});
     const d = await r.json();
     const ap = d.screen || {};
     const hid = d.hid || {};
@@ -402,13 +417,16 @@ async function pollStatus() {
     if (ap.airplay_connected && ap.has_frame) {
       bAp.className = 'badge ok';
       bAp.textContent = `AirPlay: ${ap.width}×${ap.height} (${ap.orientation})`;
+      if (reconnectPreview) {
+        reconnectPreview = false;
+        img.src = '/api/stream.mjpg?t=' + Date.now();
+      }
       img.style.display = 'block';
       offline.style.display = 'none';
     } else {
       bAp.className = 'badge err';
       bAp.textContent = ap.uxplay_running ? 'AirPlay: 等待投屏' : 'AirPlay: 离线';
-      img.style.display = 'none';
-      offline.style.display = 'block';
+      hidePreview(ap.airplay_connected ? '投屏已连接，但没有新画面。请解锁并点亮屏幕。' : '请先解锁手机，再连接投屏。');
     }
 
     const bBle = document.getElementById('b-ble');
@@ -443,7 +461,7 @@ async function pollStatus() {
     const jb = document.getElementById('job-badge');
     jb.textContent = job.status || 'idle';
     jb.className = 'badge ' + (job.running ? 'info' : (job.status === 'done' ? 'ok' : (job.status === 'error' ? 'err' : '')));
-    document.getElementById('btn-run').disabled = !!job.running;
+    document.getElementById('btn-run').disabled = !!job.running || !d.ready;
     document.getElementById('btn-stop').disabled = !job.running;
 
     if (d.events && d.events.length && (job.running || d.events.length !== lastEventCount)) {
@@ -468,7 +486,12 @@ async function pollStatus() {
       if (lastCallLineCount > 0 && !call.active) loadRuns();
       lastCallLineCount = tr.length;
     }
-  } catch (e) {}
+  } catch (e) {
+    document.getElementById('b-airplay').textContent = '控制台正在重连';
+    hidePreview('暂时连不上控制台，正在重试。');
+  } finally {
+    polling = false;
+  }
 }
 
 async function loadRuns() {

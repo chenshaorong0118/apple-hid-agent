@@ -79,6 +79,20 @@ def frames_changed(a: np.ndarray, b: np.ndarray, threshold: float = 2.2) -> tupl
     return mad >= threshold, round(mad, 2)
 
 
+MAX_FRAME_AGE_S = 3.0
+
+
+class ScreenUnavailable(RuntimeError):
+    pass
+
+
+def require_live_screen(screen: ScreenBackend) -> None:
+    status = screen.status()
+    if not status.get("airplay_connected") or not status.get("has_frame"):
+        name = status.get("airplay_name", "iPhoneHub")
+        raise ScreenUnavailable(f"画面已中断，操作已停止。请解锁手机并在屏幕镜像中选择 {name}。")
+
+
 class UxPlayScreen:
     """AirPlay receiver backed by UxPlay writing latest JPEG into RAM (/dev/shm) with zero disk IO."""
 
@@ -100,10 +114,10 @@ class UxPlayScreen:
     @staticmethod
     def _airplay_connected() -> bool:
         try:
-            r = subprocess.run(["ss", "-tnp"], capture_output=True, text=True, timeout=2)
+            r = subprocess.run(["ss", "-tnp"], capture_output=True, text=True, timeout=2, check=True)
             return any("uxplay" in ln and "ESTAB" in ln for ln in r.stdout.splitlines())
         except Exception:
-            return True
+            return False
 
     @staticmethod
     def _external_running() -> bool:
@@ -146,7 +160,7 @@ class UxPlayScreen:
             stderr=subprocess.PIPE,
         )
 
-    def _read_raw_latest(self, max_age_s: float = 90.0) -> bytes | None:
+    def _latest(self, max_age_s: float = MAX_FRAME_AGE_S) -> tuple[bytes, float] | None:
         now = time.time()
         dated: list[tuple[float, str, Path]] = []
         for fp in self.shm_dir.glob(self.frame_glob):
@@ -158,20 +172,25 @@ class UxPlayScreen:
             except OSError:
                 continue
         dated.sort(reverse=True)
-        for _, _, fp in dated:
+        for mt, _, fp in dated:
             try:
                 raw = fp.read_bytes()
             except OSError:
                 continue
             if len(raw) > 512 and raw[:2] == b"\xff\xd8" and raw[-2:] == b"\xff\xd9":
-                return raw
+                # Locked devices can continue streaming all-black frames.
+                small = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+                if small is None or small.max() < 8:
+                    return None
+                return raw, mt
         return None
 
     def latest_jpeg(self) -> bytes | None:
         """Zero-reencode raw JPEG from /dev/shm for live Web UI preview when AirPlay is connected."""
         if not self._airplay_connected():
             return None
-        return self._read_raw_latest()
+        latest = self._latest()
+        return latest[0] if latest else None
 
     def status(self) -> dict[str, Any]:
         running = self._external_running() or (self._proc is not None and self._proc.poll() is None)
@@ -179,9 +198,12 @@ class UxPlayScreen:
         width = None
         height = None
         has_frame = False
+        age_ms = None
         if connected:
-            raw = self._read_raw_latest()
-            if raw:
+            latest = self._latest()
+            if latest:
+                raw, mt = latest
+                age_ms = max(0, round((time.time() - mt) * 1000))
                 has_frame = True
                 dims = jpeg_dimensions(raw)
                 if dims:
@@ -191,18 +213,20 @@ class UxPlayScreen:
             "uxplay_running": running,
             "airplay_connected": connected,
             "has_frame": has_frame,
+            "frame_age_ms": age_ms,
             "width": width,
             "height": height,
             "orientation": ("landscape" if (width and height and width > height) else "portrait") if (width and height) else None,
         }
 
-    def grab(self, target_width: int = 540, wait_timeout_s: float = 10.0, max_frame_age_s: float = 8.0) -> Frame:
+    def grab(self, target_width: int = 540, wait_timeout_s: float = 10.0, max_frame_age_s: float = MAX_FRAME_AGE_S) -> Frame:
         t0 = time.perf_counter()
         deadline = t0 + wait_timeout_s
         while time.perf_counter() < deadline:
             if self._airplay_connected():
-                raw = self._read_raw_latest()
-                if raw is not None:
+                latest = self._latest(max_frame_age_s)
+                if latest is not None:
+                    raw, mt = latest
                     arr = np.frombuffer(raw, dtype=np.uint8)
                     bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
                     if bgr is not None:
@@ -211,7 +235,7 @@ class UxPlayScreen:
                         return Frame(
                             bgr=small,
                             jpeg=jpg,
-                            captured_at=time.time(),
+                            captured_at=mt,
                             capture_ms=round((time.perf_counter() - t0) * 1000.0, 1),
                         )
             time.sleep(0.05)

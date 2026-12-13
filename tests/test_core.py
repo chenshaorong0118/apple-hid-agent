@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import time
+import numpy as np
+import pytest
 import argparse
 import asyncio
 import json
@@ -20,7 +24,8 @@ from iphone_hub.loop import AgentLoop, LoopConfig
 from iphone_hub.screen import MockScreen, frames_changed, generate_synthetic_iphone_screen, resize_to_width
 from iphone_hub.server import HubController, create_server
 from iphone_hub.telemetry import RunLogger
-from iphone_hub.uitree import UITreeBuilder
+from iphone_hub.uitree import UITreeBuilder, UIElement, UITree
+from iphone_hub.screen import UxPlayScreen, encode_jpeg
 from iphone_hub.voice import VoiceCallConfig, VoiceCallSession
 
 
@@ -311,6 +316,8 @@ def test_luna_decision_jev_fast_path_and_escalation(tmp_path: Path):
             f = self.grab(target_width=target_width)
             arr = f.bgr.copy()
             arr[200:450, 50:490] = (self._n * 73) % 255
+            # Subsequent grabs must see the same screen until the next action.
+            self._full = arr.copy()
             from iphone_hub.screen import Frame, encode_jpeg
             return Frame(bgr=arr, jpeg=encode_jpeg(arr), captured_at=f.captured_at, capture_ms=f.capture_ms)
 
@@ -1059,3 +1066,75 @@ def test_server_module_reexports_compatible(tmp_path):
             assert ctrl.start_call(brief="offline")["ok"]
             session.assert_called_once()
             ctrl.close()
+
+
+@pytest.fixture
+def receiver(tmp_path, monkeypatch):
+    s = UxPlayScreen.__new__(UxPlayScreen)
+    s.shm_dir = tmp_path
+    s.frame_glob = "frame_*.jpg"
+    s.airplay_name = "TestHub"
+    monkeypatch.setattr(s, "_external_running", lambda: True)
+    monkeypatch.setattr(s, "_airplay_connected", lambda: True)
+    return s
+
+
+def test_stale_frame_recovery(receiver):
+    f = receiver.shm_dir / "frame_001.jpg"
+    f.write_bytes(encode_jpeg(np.full((320, 240, 3), 100, np.uint8)))
+    t = time.time() - 12
+    os.utime(f, (t, t))
+    assert receiver.latest_jpeg() is None
+    assert not receiver.status()["has_frame"]
+    with pytest.raises(TimeoutError):
+        receiver.grab(wait_timeout_s=0.03)
+    assert receiver.grab(max_frame_age_s=20).captured_at == pytest.approx(t, abs=0.01, rel=0)
+    f.touch()
+    assert receiver.status()["has_frame"]
+    assert receiver.status()["frame_age_ms"] < 3000
+
+
+def test_black_out_blocks_manual_actions(receiver, tmp_path):
+    f = receiver.shm_dir / "frame_001.jpg"
+    f.write_bytes(encode_jpeg(np.zeros((320, 240, 3), np.uint8)))
+    h = MockHID()
+    c = HubController(Config(runs_dir=tmp_path), hid=h, screen=receiver, mock=True)
+    assert not c.get_status()["ready"]
+    for act in [{"action":"tap","x":10,"y":30}, {"action":"type","text":"test"}]:
+        assert not c.execute_hid(act)["ok"]
+    assert h.history == []
+    assert c.execute_hid({"action":"home"})["ok"]
+
+
+@pytest.mark.parametrize("positions", [[], [322], [180, 210], [205]])
+def test_spotlight_no_blind_enter(positions):
+    h = MockHID()
+    builder = Mock()
+    builder.build.return_value = UITree(498, 1080, [
+        UIElement(i, "text", "Calculator", (0,0,1,1), 160, y)
+        for i,y in enumerate(positions, 1)])
+    loop = AgentLoop(MockScreen(), h, Mock(), builder, Mock(), LoopConfig(open_pause_s=0))
+    ok, _ = loop._open_app("Calculator")
+    assert ok == (positions == [205])
+    assert "key enter" not in h.history
+    assert sum(c.startswith("tap ") for c in h.history) == int(ok)
+
+
+def test_changed_screen_during_planning_stops_before_tap(tmp_path):
+    from iphone_hub.brain import BrainReply, parse_do_line
+    from iphone_hub.telemetry import RunLogger
+
+    h = MockHID()
+    screen = MockScreen()
+    builder = Mock()
+    builder.build.return_value = UITree(540, 1170)
+    brain = Mock()
+
+    def decide(**kwargs):
+        screen._full[:] = 0
+        return BrainReply("mock", "", "", None, [parse_do_line("tap 250 300")], 1)
+
+    brain.decide.side_effect = decide
+    loop = AgentLoop(screen, h, brain, builder, RunLogger(tmp_path, run_id="race", goal="test"))
+    assert loop.run("test")["status"] == "interrupted"
+    assert h.history == []
