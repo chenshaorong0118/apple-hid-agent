@@ -103,6 +103,8 @@ flowchart LR
    # Set WEB_HOST=127.0.0.1 (or your private Tailscale IP) and WEB_PORT=8765
    ```
 2. **Flash the 4-in-1 BLE HID firmware** (`firmware/ihidcore_hub/ihidcore_hub.ino`) to your ESP32-S3 using `esp32:esp32 3.3.12` + `NimBLE-Arduino 2.5.1` (`USBMode=hwcdc`, `FlashSize=4M`, `PSRAM=disabled`, `PartitionScheme=huge_app`).
+   - **Upgrading to serial v2:** stop the daemon and close serial monitors first. Flash the new firmware and cold-restart the board **before** starting the new host. Old firmware cannot discard a partially buffered line safely. The new firmware still accepts legacy console commands (including `s`); the new host requires a tagged status reply before sending any HID action and never falls back to untagged replies. Use a single serial owner.
+   - The host sends `CAN (0x18) + @<32 lowercase hex digits> + space + command + LF`. A fresh random ID on every request is echoed before its response. The 1,024-byte UTF-8 command budget includes `w:` but not framing. On an unknown outcome, check the phone before deciding what to do; an ACK is not proof that iOS acted.
 3. **Install Python dependencies, PipeWire HFP virtual sinks, and persistent `systemd --user` services**:
    ```bash
    uv sync --extra dev
