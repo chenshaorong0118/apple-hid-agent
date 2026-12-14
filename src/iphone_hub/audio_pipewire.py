@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 
+from . import bt_audio
 from .bt_audio import FROM_PHONE_SINK, TO_PHONE_SINK
 from .ports import AudioBridge, PipeWireAudioBridge
 from .voice_dsp import SAMPLE_RATE
@@ -16,6 +17,8 @@ class PipeWireAudioStream:
         self._bridge = audio_bridge if audio_bridge is not None else PipeWireAudioBridge()
         self._rx_proc: asyncio.subprocess.Process | None = None
         self._tx_proc: asyncio.subprocess.Process | None = None
+        self._read_lock = asyncio.Lock()
+        self._close_lock = asyncio.Lock()
 
     def _pw_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -24,8 +27,16 @@ class PipeWireAudioStream:
         return env
 
     def _resolve_pw_targets(self) -> tuple[list[str], list[str]]:
-        base_rx = ["pw-cat", "--record", "--raw", "--rate", str(SAMPLE_RATE), "--channels", "1", "--format", "s16", "--latency", "20ms"]
-        base_tx = ["pw-cat", "--playback", "--raw", "--rate", str(SAMPLE_RATE), "--channels", "1", "--format", "s16", "--latency", "20ms"]
+        # Old pw-cat treats "-" as raw PCM but rejects --raw. New pw-cat
+        # needs the option; keep it if probing fails rather than risk AU data.
+        rc, help_text = bt_audio._run(["pw-cat", "--help"], timeout=2.0)
+        options = set(help_text.split())
+        legacy = rc == 0 and {"--record", "--playback", "--format"} <= options and "--raw" not in options
+        pcm = ["--rate", str(SAMPLE_RATE), "--channels", "1", "--format", "s16", "--latency", "20ms"]
+        if not legacy:
+            pcm.insert(0, "--raw")
+        base_rx = ["pw-cat", "--record", *pcm]
+        base_tx = ["pw-cat", "--playback", *pcm]
 
         mode = self.audio_mode.lower()
         if mode == "bluetooth":
@@ -45,7 +56,7 @@ class PipeWireAudioStream:
         return rx, tx
 
     async def start(self) -> None:
-        rx_cmd, tx_cmd = self._resolve_pw_targets()
+        rx_cmd, tx_cmd = await asyncio.to_thread(self._resolve_pw_targets)
         env = self._pw_env()
         self._rx_proc = await asyncio.create_subprocess_exec(
             *rx_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env
@@ -55,24 +66,46 @@ class PipeWireAudioStream:
         )
 
     async def read_pcm(self, nbytes: int) -> bytes:
-        assert self._rx_proc is not None and self._rx_proc.stdout is not None
-        return await self._rx_proc.stdout.read(nbytes)
+        async with self._read_lock:
+            if self._rx_proc is None:
+                return b""
+            assert self._rx_proc.stdout is not None
+            return await self._rx_proc.stdout.read(nbytes)
 
     async def write_pcm(self, pcm: bytes) -> None:
         assert self._tx_proc is not None and self._tx_proc.stdin is not None
         self._tx_proc.stdin.write(pcm)
         await self._tx_proc.stdin.drain()
 
+    async def _drain(self, proc: asyncio.subprocess.Process) -> None:
+        # communicate() must not race a pending read_pcm() on the same pipe.
+        async with self._read_lock:
+            await proc.communicate()
+
     async def close(self) -> None:
-        for proc in (self._rx_proc, self._tx_proc):
-            if proc is not None and proc.returncode is None:
-                try:
-                    proc.terminate()
-                    await asyncio.wait_for(proc.wait(), timeout=1.5)
-                except Exception:
+        # Both async_stop and the voice thread's finalizer may call close.
+        async with self._close_lock:
+            rx, tx = self._rx_proc, self._tx_proc
+            self._rx_proc = self._tx_proc = None
+            if tx is not None and tx.stdin is not None and tx.returncode is None:
+                tx.stdin.close()
+            for proc in (rx, tx):
+                if proc is None:
+                    continue
+                if proc.returncode is None:
                     try:
-                        proc.kill()
-                    except Exception:
+                        proc.terminate()
+                    except ProcessLookupError:
                         pass
-        self._rx_proc = None
-        self._tx_proc = None
+                elif proc.stdout is None or proc.stdout.at_eof():
+                    continue
+                # Even an exited recorder can leave a paused, buffered pipe.
+                try:
+                    await asyncio.wait_for(self._drain(proc), timeout=1.5)
+                except asyncio.TimeoutError:
+                    if proc.returncode is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                    await self._drain(proc)

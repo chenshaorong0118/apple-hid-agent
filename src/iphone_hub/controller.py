@@ -283,6 +283,10 @@ class HubController:
             with self._job_lock:
                 self._events.append(ev)
 
+        # start_call holds _call_lock here. Call IDs have one-second granularity;
+        # bind this worker to the actual session before any slow setup.
+        dial_session = self._call if call_id else None
+
         def _worker() -> None:
             try:
                 hid = self._get_hid()
@@ -324,6 +328,8 @@ class HubController:
                     stop_event=stop_event,
                     on_event=_on_event,
                 )
+                if call_id and not self.mock:
+                    self._await_dial_ready(call_id, stop_event, owner=dial_session)
                 summary = loop.run(goal)
                 with self._job_lock:
                     self._job_state["running"] = False
@@ -359,6 +365,46 @@ class HubController:
             self._stop_event.set()
             self._events.append({"event": "stop_requested", "ts": round(time.time(), 3)})
             return {"ok": True, "message": "Stop signal sent"}
+
+    def _await_dial_ready(
+        self, call_id: str, stop: threading.Event, *, owner: VoiceCallSession | None = None,
+    ) -> None:
+        deadline = time.monotonic() + 20
+        session = owner if owner is not None else self._call
+        while not stop.is_set() and time.monotonic() < deadline:
+            with self._call_lock:
+                if session is None or self._call is not session or session.call_id != call_id:
+                    raise RuntimeError("通话已取消，未拨号")
+                state = session.snapshot()
+            if state["state"] == "connecting":
+                stop.wait(0.1)
+                continue
+            if state["state"] not in ("armed", "live") or not state["active"]:
+                break
+            if state["audio_mode"] == "bluetooth":
+                # Host and paired device only: the SCO stream can appear after dialing.
+                audio = self.audio.status()
+                phones = audio["bluetooth"]["connected_devices"]
+                if audio["bt_audio_ready"] is not True or not any(
+                    p.get("paired") is True and p.get("has_hfp") is True and p.get("connected", True) is True
+                    for p in phones
+                ):
+                    raise RuntimeError("手机免提未连接，未拨号")
+            elif state["audio_mode"] not in ("usb", "local"):
+                raise RuntimeError("未知音频模式，未拨号")
+
+            # Never hold _call_lock across a blocking probe; recheck after it.
+            with self._call_lock:
+                if self._call is not session:
+                    raise RuntimeError("通话已取消，未拨号")
+                current = session.snapshot()
+                if (
+                    current["active"] and current["state"] in ("armed", "live")
+                    and not stop.is_set() and time.monotonic() < deadline
+                ):
+                    return
+            break
+        raise RuntimeError("语音会话未就绪或已停止，未拨号")
 
     def start_call(
         self,

@@ -251,19 +251,19 @@ def ensure_hfp_routing() -> dict[str, Any]:
       - bluez_input.* (from iPhone) -> iphone_hub_from_phone (unlink host speakers)
       - iphone_hub_to_phone:monitor -> bluez_output.* (to iPhone mic, unlink host mic)
     """
-    trust_actions = trust_and_activate_hfp()
+    # An idle phone may keep RFCOMM without a PipeWire card. The periodic
+    # router must not change Bluetooth trust or reconnect paired devices.
+    actions: list[str] = []
     st = inspect_pipewire_hfp()
     if not st["pipewire_ok"]:
-        return {"ok": False, "hfp_call_active": None, "reason": "PipeWire not reachable", "actions": trust_actions}
+        return {"ok": False, "hfp_call_active": None, "reason": "PipeWire not reachable", "actions": actions}
     if not st["virtual_sinks_ready"]:
-        return {"ok": False, "reason": "Virtual sinks not loaded (install 50-iphone-hub-audio.conf and restart PipeWire)", "actions": trust_actions}
+        return {"ok": False, "reason": "Virtual sinks not loaded (install 50-iphone-hub-audio.conf and restart PipeWire)", "actions": actions}
 
     from_id = st["from_phone_sink"]["id"]
     to_id = st["to_phone_sink"]["id"]
     ports_by_node: dict[int, list[dict[str, Any]]] = st["ports_by_node"]
     links: list[dict[str, Any]] = st["links"]
-
-    actions: list[str] = list(trust_actions)
 
     from_in_ports = [p for p in ports_by_node.get(from_id, []) if p["direction"] == "in"]
     to_mon_ports = [p for p in ports_by_node.get(to_id, []) if p["direction"] == "out" and "monitor" in p["name"]]
