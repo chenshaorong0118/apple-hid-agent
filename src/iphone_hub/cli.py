@@ -144,12 +144,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--host", default="", help="Bind host (default from WEB_HOST or 127.0.0.1)")
     p_srv.add_argument("--port", type=int, default=0, help="Bind port (default from WEB_PORT or 8765)")
     p_srv.add_argument("--mock", action="store_true", help="Use MockScreen + MockHID")
+
+    p_mcp = sub.add_parser("mcp", help="Expose a running local hub via MCP (install the mcp extra)")
+    p_mcp.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     cfg = Config.load()
     args = build_parser().parse_args(argv)
+    if args.cmd == "mcp":
+        try:
+            from .mcp_server import serve_mcp
+        except ImportError:
+            print("MCP SDK unavailable. Install with uv sync --extra mcp.", file=sys.stderr)
+            return 2
+        return serve_mcp(cfg, args.transport)
     if args.cmd == "doctor":
         return cmd_doctor(args, cfg)
     if args.cmd == "status":

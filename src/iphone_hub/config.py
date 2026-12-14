@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -36,6 +36,8 @@ class Config:
     web_port: int = 8765
     web_api_token: str = ""
     web_allow_insecure_no_auth: bool = False
+    mcp_bearer_token: str = field(default="", repr=False)
+    mcp_port: int = 8766
 
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
@@ -59,6 +61,8 @@ class Config:
         if not runs_path.is_absolute() and loaded_from is not None:
             runs_path = loaded_from.parent / runs_path
 
+        # Only the HTTP MCP transport should fail on an invalid MCP port.
+        mcp_port = os.getenv("MCP_PORT", "8766").strip()
         return cls(
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
@@ -86,4 +90,6 @@ class Config:
             web_api_token=os.getenv("WEB_API_TOKEN", "").strip(),
             web_allow_insecure_no_auth=os.getenv("WEB_ALLOW_INSECURE_NO_AUTH", "").strip() == "1",
             web_port=int(os.getenv("WEB_PORT", "8765")),
+            mcp_bearer_token=os.getenv("MCP_BEARER_TOKEN", "").strip(),
+            mcp_port=int(mcp_port) if len(mcp_port) <= 5 and mcp_port.isdecimal() else 0,
         )

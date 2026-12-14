@@ -123,6 +123,17 @@ class _Sample:
     generation: str = "0"
 
 
+@dataclass(frozen=True)
+class LiveJPEG:
+    """Original JPEG and producer metadata from one verified sample, not status + a second read."""
+
+    raw: bytes
+    mtime_ns: int
+    generation: str
+    width: int
+    height: int
+
+
 class UxPlayScreen:
     """AirPlay receiver backed by UxPlay writing latest JPEG into RAM (/dev/shm) with zero disk IO."""
 
@@ -270,6 +281,20 @@ class UxPlayScreen:
                 self._had_frame = False
             sample.generation = str(self._after_ns)
         return running, connected, sample
+
+    @property
+    def observed_generation(self) -> str:
+        # Read the 1A interruption fence again after hashing without re-sampling the JPEG.
+        return str(self._after_ns)
+
+    def live_jpeg(self) -> LiveJPEG:
+        running, connected, sample = self._snapshot()
+        dims = jpeg_dimensions(sample.raw) if sample.raw else None
+        if (running is not True or connected is not True or sample.state != "live" or
+                not dims or not sample.raw or sample.mtime_ns is None or
+                sample.generation != self.observed_generation):
+            raise ScreenUnavailable("No live AirPlay frame")
+        return LiveJPEG(sample.raw, sample.mtime_ns, sample.generation, *dims)
 
     def latest_jpeg(self) -> bytes | None:
         return self._snapshot()[2].raw
@@ -436,6 +461,16 @@ class MockScreen:
         else:
             self._full = generate_synthetic_iphone_screen()
 
+    def live_jpeg(self) -> LiveJPEG:
+        mt = time.time_ns()
+        status = require_live_screen(self)
+        mt -= int(status.get("frame_age_ms", 0) * 1_000_000)
+        frame = resize_to_width(self._full.copy(), 720)
+        if frame.max() < 8:
+            raise ScreenUnavailable("Black mock frame")
+        h, w = frame.shape[:2]
+        return LiveJPEG(encode_jpeg(frame), mt, status.get("frame_generation", "0"), w, h)
+
     def latest_jpeg(self) -> bytes | None:
         return encode_jpeg(resize_to_width(self._full, 720), quality=80)
 
@@ -444,6 +479,8 @@ class MockScreen:
         black = self._full.max() < 8
         return {
             "airplay_name": "MockScreen",
+            "frame_age_ms": 0,
+            "frame_generation": "0",
             "uxplay_running": True,
             "airplay_connected": True,
             "has_frame": not black,

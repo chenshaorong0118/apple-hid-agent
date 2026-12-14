@@ -17,6 +17,7 @@ from .config import Config
 from .decisions import LunaDecisionJev
 from .hid import MockHID, SerialHID
 from .loop import AgentLoop, LoopConfig
+from .manual_control import ControlDenied, ManualControl
 from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
 from .screen import MockScreen, ScreenUnavailable, UxPlayScreen, frames_changed, require_live_screen, screen_status
 from .telemetry import RunLogger
@@ -80,6 +81,7 @@ class HubController:
         }
         self._events: deque[dict[str, Any]] = deque(maxlen=200)
 
+        self.manual = ManualControl(self)
         self._call_lock = threading.Lock()
         self._call: VoiceCallSession | None = None
         self._dial_run_id: str | None = None
@@ -124,7 +126,7 @@ class HubController:
     def get_status(self) -> dict[str, Any]:
         hid_st: dict[str, Any]
         try:
-            hid_st = self._get_hid().status_info()
+            hid_st = self.manual.hid_status()
         except Exception as exc:
             hid_st = {
                 "ok": False,
@@ -163,6 +165,9 @@ class HubController:
         return self._screen.latest_jpeg()
 
     def auto_orient_now(self) -> dict[str, Any]:
+        return self.execute_hid({"action": "auto_orient"})
+
+    def _auto_orient(self, epoch: str) -> dict[str, Any]:
         hid = self._get_hid()
         try:
             st = require_live_screen(self._screen)
@@ -173,6 +178,8 @@ class HubController:
             return {"ok": False, "error": "No active AirPlay frame to detect orientation"}
         want_landscape = int(w) > int(h)
         target = (self.cfg.landscape_orient if self.cfg.landscape_orient in (1, 3) else 1) if want_landscape else 0
+        if epoch != self.manual.epoch:
+            return {"ok": False, "error": "Control stopped"}
         res = hid.set_orient(target)
         return {
             "ok": res.ok,
@@ -185,17 +192,26 @@ class HubController:
 
     def execute_hid(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action", "")).strip().lower()
-        if action == "auto_orient":
-            return self.auto_orient_now()
-        hid = self._get_hid()
         if action == "status":
-            return hid.status_info()
+            return self.manual.hid_status()
+        try:
+            with self.manual.reserve() as (epoch, _):
+                if action == "auto_orient":
+                    return self._auto_orient(epoch)
+                return self._execute_hid(action, payload, epoch)
+        except ControlDenied as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _execute_hid(self, action: str, payload: dict[str, Any], epoch: str) -> dict[str, Any]:
+        hid = self._get_hid()
         # Manual Home can request wake without targeting anything on screen.
         if action != "home":
             try:
                 st = require_live_screen(self._screen)
             except ScreenUnavailable as exc:
                 return {"ok": False, "error": str(exc)}
+        if epoch != self.manual.epoch:
+            return {"ok": False, "error": "Control stopped"}
         if action == "tap":
             res = hid.tap(int(payload["x"]), int(payload["y"]), int(payload.get("hold_ms", 45)))
         elif action == "hold":
@@ -224,6 +240,8 @@ class HubController:
                     require_live_screen(self._screen, st.get("frame_generation", "0"))
                 except ScreenUnavailable as exc:
                     return {"ok": False, "error": f"Text sent; Enter withheld: {exc}"}
+                if epoch != self.manual.epoch:
+                    return {"ok": False, "error": "Control stopped; Enter withheld"}
                 kres = hid.key("enter")
                 return {
                     "ok": kres.ok,
@@ -261,8 +279,8 @@ class HubController:
             return {"ok": False, "error": "Goal cannot be empty"}
 
         with self._job_lock:
-            if self._job_state["running"]:
-                return {"ok": False, "error": "An agent run is already in progress"}
+            if not self.manual.admit_run_locked():
+                return {"ok": False, "error": "An agent run or manual input is already in progress"}
             stop_event = threading.Event()
             self._stop_event = stop_event
             self._events.clear()
@@ -449,9 +467,12 @@ class HubController:
                 with self._call_lock:
                     self._call_events.append(ev)
 
+            # An old asynchronous farewell must not hang up a new call or outlive manual stop.
+            call_epoch = self.manual.epoch
+
             def _on_ai_end(_summary: str) -> None:
                 if not self.mock and vcfg.audio_mode == "bluetooth":
-                    res = self.hangup_call_on_device(force=False)
+                    res = self.hangup_call_on_device(force=False, epoch=call_epoch, owner=session)
                     with self._call_lock:
                         self._call_events.append({"event": "auto_hangup", "ts": round(time.time(), 3), **res})
 
@@ -506,7 +527,9 @@ class HubController:
         }
 
     def stop_call(self, reason: str = "stopped_by_user", *, hangup_device: bool = False) -> dict[str, Any]:
+        epoch = self.manual.epoch
         with self._call_lock:
+            owner = self._call
             call_id = self._call.call_id if self._call is not None else None
             if self._call is not None:
                 if self._dial_run_id is not None:
@@ -515,12 +538,21 @@ class HubController:
                 self._call.stop(reason=reason)
                 if self.mock:
                     self._call.state = "ended"
-        hangup_res = self.hangup_call_on_device(force=True) if hangup_device else None
+        hangup_res = self.hangup_call_on_device(force=True, epoch=epoch, owner=owner) if hangup_device else None
         if call_id is None and hangup_res is None:
             return {"ok": False, "message": "No active call"}
         return {"ok": True, "call_id": call_id, "hangup": hangup_res}
 
-    def hangup_call_on_device(self, *, force: bool = True) -> dict[str, Any]:
+    def hangup_call_on_device(
+        self, *, force: bool = True, epoch: str | None = None, owner: VoiceCallSession | None = None,
+    ) -> dict[str, Any]:
+        try:
+            with self.manual.reserve(epoch) as (current, _):
+                return self._hangup(force, current, owner)
+        except ControlDenied as exc:
+            return {"ok": False, "hung_up": None, "error": str(exc), "attempts": []}
+
+    def _hangup(self, force: bool, epoch: str, owner: VoiceCallSession | None) -> dict[str, Any]:
         """
         Verified Hang-Up with visual or OCR targets:
           Stage 1: OpenCV red circular Hang Up button centroid in bottom third (works on Phone/WeChat/FaceTime)
@@ -591,6 +623,8 @@ class HubController:
                 require_live_screen(self._screen, generation)
             except Exception as exc:
                 return _stop(str(exc))
+            if epoch != self.manual.epoch or (owner is not None and owner is not self._call):
+                return _stop("Control stopped or call replaced; tap withheld")
             res = hid.tap(*spot)
             attempts.append({"stage": stage, "spot": spot, "ok": res.ok, "reply": res.reply})
             if not res.ok:

@@ -23,6 +23,7 @@ from .controller import (
     ensure_hfp_routing,
     inspect_pipewire_hfp,
 )
+from .manual_control import ControlDenied
 from .web_ui import WEB_UI_HTML
 
 
@@ -92,10 +93,88 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             raw = self.rfile.read(min(length, 1_048_576))
             return json.loads(raw.decode("utf-8"))
 
+        def _kvm_json(self) -> dict[str, Any]:
+            def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                if len(pairs) != len(dict(pairs)):
+                    raise ValueError
+                return dict(pairs)
+
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
+                    or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= 4096):
+                raise ValueError
+            raw = self.rfile.read(int(lengths[0]))
+            if len(raw) != int(lengths[0]):
+                raise ValueError
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+            if not isinstance(data, dict):
+                raise ValueError
+            return data
+
+        def _kvm(self, path: str) -> None:
+            # Keep the existing Web session/Bearer flow, but never accept a query credential
+            # or rely on the legacy insecure non-loopback opt-out. No model key is required.
+            self.close_connection = True
+            host_header = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            bound_port = self.server.server_port
+            local_hosts = {f"{h}:{bound_port}" for h in ("localhost", "127.0.0.1", "[::1]")}
+            if bound_port == 80:
+                local_hosts.update({"localhost", "127.0.0.1", "[::1]"})
+            if (self.path != path or not host_header or len(self.headers.get_all("Host", [])) != 1
+                    or len(self.headers.get_all("Origin", [])) > 1
+                    or origin not in (None, f"http://{host_header}", f"https://{host_header}")
+                    or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                    or (not token and (not loopback or host_header.lower() not in local_hosts))):
+                self._send_json({"ok": False, "error": "Invalid KVM origin or credentials"}, HTTPStatus.FORBIDDEN)
+                return
+            try:
+                if self.command == "GET" and path == "/api/kvm/frame":
+                    jpg, headers = controller.manual.frame()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+                    self.send_header("Content-Length", str(len(jpg)))
+                    for key, value in headers.items():
+                        self.send_header(key, value)
+                    self.end_headers()
+                    self.wfile.write(jpg)
+                    return
+                if self.command == "GET" and path == "/api/kvm/status":
+                    result = controller.manual.status()
+                elif self.command == "POST" and path in {"/api/kvm/input", "/api/kvm/stop"}:
+                    payload = self._kvm_json()
+                    if path == "/api/kvm/input":
+                        result = controller.manual.execute(payload)
+                    elif payload:
+                        raise ValueError
+                    else:
+                        result = controller.manual.stop()
+                else:
+                    self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
+                    return
+            except ControlDenied as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.CONFLICT)
+                return
+            except (ValueError, RecursionError):
+                self._send_json({"ok": False, "error": "Invalid KVM request"}, HTTPStatus.BAD_REQUEST)
+                return
+            except Exception:
+                self._send_json({"ok": False, "error": "KVM unavailable; do not replay"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            status = HTTPStatus.OK
+            if not result["ok"]:
+                status = HTTPStatus.SERVICE_UNAVAILABLE if result.get("outcome_unknown") else HTTPStatus.CONFLICT
+            self._send_json(result, status)
+
         def do_GET(self) -> None:
             if not self._check_request():
                 return
             path = urlparse(self.path).path
+            if path.startswith("/api/kvm/"):
+                self._kvm(path)
+                return
             if path in ("/", "/index.html"):
                 body = WEB_UI_HTML.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
@@ -174,6 +253,9 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             if not self._check_request():
                 return
             path = urlparse(self.path).path
+            if path.startswith("/api/kvm/"):
+                self._kvm(path)
+                return
             try:
                 payload = self._read_json()
             except Exception as exc:

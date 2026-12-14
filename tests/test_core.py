@@ -826,15 +826,17 @@ def test_call_claim_before_worker_and_rollback(tmp_path):
         ctrl.stop_call()
 
 
-def test_cli_parser_surface_unchanged():
+def test_cli_parser_keeps_legacy_surface_and_adds_only_mcp():
     parser = cli.build_parser()
     commands = next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     assert list(commands) == [
         "doctor", "status", "bt", "search", "call", "call-stop", "hangup", "nudge", "dtmf",
         "bench", "tree", "home", "back", "clear", "tap", "swipe", "type", "key", "orient",
-        "run", "serve",
+        "run", "serve", "mcp",
     ]
     parse = parser.parse_args
+    assert vars(parse(["mcp"])) == dict(cmd="mcp", transport="stdio")
+    assert vars(parse(["mcp", "--transport", "streamable-http"])) == dict(cmd="mcp", transport="streamable-http")
     assert vars(parse(["bt", "pair"])) == dict(cmd="bt", bt_cmd="pair", timeout=180)
     assert vars(parse(["tap", "12", "34", "--direct"])) == dict(cmd="tap", x=12, y=34, mock=False, direct=True)
     assert vars(parse(["call", "--brief", "hello", "--channel", "manual", "--no-search"])) == dict(
