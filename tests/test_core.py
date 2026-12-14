@@ -534,9 +534,20 @@ def test_pipewire_hfp_inspector_and_dial_goal():
     fake_pw = [
         {"id": 10, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": FROM_PHONE_SINK, "media.class": "Audio/Sink"}}},
         {"id": 11, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": TO_PHONE_SINK, "media.class": "Audio/Sink"}}},
-        {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "bluez_input.AA_BB_CC.0", "api.bluez5.profile": "headset-audio-gateway", "media.class": "Stream/Output/Audio"}}},
-        {"id": 21, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "bluez_output.AA_BB_CC.1", "api.bluez5.profile": "headset-audio-gateway", "media.class": "Stream/Input/Audio"}}},
+        {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "bluez_input.AA_BB_CC_DD_EE_FF.0", "api.bluez5.profile": "headset-audio-gateway", "media.class": "Stream/Output/Audio"}}},
+        {"id": 21, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "bluez_output.AA_BB_CC_DD_EE_FF.1", "api.bluez5.profile": "headset-audio-gateway", "media.class": "Stream/Input/Audio"}}},
     ]
+    assert inspect_pipewire_hfp(fake_pw)["hfp_call_active"] is False  # nodes without routes
+    for node, direction in zip(fake_pw.copy(), ("in", "out", "out", "in")):
+        node["info"]["state"] = "running"
+        fake_pw.append({"id": node["id"] + 100, "type": "PipeWire:Interface:Port", "info": {"props": {
+            "node.id": node["id"], "port.direction": direction, "port.name": "monitor" if node["id"] == 11 else "data",
+        }}})
+    for a, b in ((20, 10), (11, 21)):
+        fake_pw.append({"type": "PipeWire:Interface:Link", "info": {
+            "state": "active", "output-node-id": a, "input-node-id": b,
+            "output-port-id": a + 100, "input-port-id": b + 100,
+        }})
     st = inspect_pipewire_hfp(fake_pw)
     assert st["virtual_sinks_ready"] is True
     assert st["hfp_call_active"] is True
@@ -919,6 +930,7 @@ def test_unexpected_pw_cat_failure(tmp_path):
     tx.stdin.write.side_effect = BrokenPipeError()
     with patch("iphone_hub.voice.asyncio.create_subprocess_exec", side_effect=[rx, tx]):
         asyncio.run(stream.start())
+    session.hfp_active = session.hfp_link_ready = True  # Exercise a running route, not the idle gate.
     session._tx_queue = asyncio.Queue()
     session._tx_queue.put_nowait(b"\0\0")
     with TestCase().assertRaisesRegex(RuntimeError, "RX"):
@@ -1025,7 +1037,7 @@ def test_ports_protocol_conformance_and_injection(tmp_path):
             return {"ok": True, "timeout": timeout_s}
 
         def inspect_hfp(self):
-            return {"pipewire_ok": True, "hfp_call_active": False}
+            return {"pipewire_ok": True, "hfp_call_active": False, "native_call_active": False}
 
     screen, hid, audio = MockScreen(), MockHID(), MockAudioBridge()
     assert ScreenBackend is ScreenSource and HIDBackend is HIDActuator
@@ -1227,7 +1239,7 @@ def test_device_hangup_only_taps_detected_targets(tmp_path, stage):
     if stage == "still_active":
         audio.inspect_hfp.return_value = active
     else:
-        audio.inspect_hfp.side_effect = [active, active, {**active, "hfp_call_active": False}]
+        audio.inspect_hfp.side_effect = [active, active, {**active, "hfp_call_active": False, "native_call_active": False}]
     with patch("iphone_hub.server.find_red_hangup_button", return_value=red), \
          patch("iphone_hub.controller.time") as clock:
         clock.perf_counter.side_effect = [0, 2] * 3  # expire each verification window instantly
@@ -1238,3 +1250,24 @@ def test_device_hangup_only_taps_detected_targets(tmp_path, stage):
     else:
         assert result["ok"] and result["hung_up"] is True
         assert hid.history == (["tap 600 700 45"] if red else ["tap 420 745 45"])
+
+def test_audio_and_hangup_rest_contract_on_hfp_loss(tmp_path):
+    audio, hid = Mock(), MockHID()
+    audio.status.return_value = {
+        "bt_audio_ready": True, "hfp_link_ready": False,
+        "pipewire": {"from_phone_ready": False, "to_phone_ready": False, "hfp_call_active": False},
+    }
+    audio.inspect_hfp.return_value = {"pipewire_ok": True, "hfp_link_ready": False, "hfp_call_active": False}
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=MockScreen(), hid=hid, audio=audio)
+    with patch.object(ThreadingHTTPServer, "server_bind"), patch.object(ThreadingHTTPServer, "server_activate"):
+        server = create_server(ctrl, port=0)
+    with server:
+        status = json.loads(_http(server, "/api/audio/status").split("\r\n\r\n", 1)[1])
+        assert status["call"]["state"] == "idle" and status["call"]["transcript"] == []
+        assert status["bt_audio_ready"] and status["hfp_link_ready"] is False
+        assert status["pipewire"]["hfp_call_active"] is False
+        body = _http(server, "/api/call/hangup", "Content-Type: application/json\r\n", "POST")
+        result = json.loads(body.split("\r\n\r\n", 1)[1])
+        assert result["ok"] and "call_id" in result
+        assert not result["hangup"]["ok"] and result["hangup"]["hung_up"] is None
+        assert not hid.history

@@ -67,6 +67,7 @@ class VoiceCallSession:
         self.state: str = "idle"  # idle | connecting | armed | live | ended | error
         self.gate_state: str = "armed" if cfg.wait_for_answer else "live"
         self.hfp_active: bool | None = None
+        self.hfp_link_ready: bool | None = None
         self.caller_rms: float = 0.0
         self.ai_rms: float = 0.0
         self.started_at: float = time.time()
@@ -87,7 +88,7 @@ class VoiceCallSession:
         self._farewell_started = False
         self._goodbye_done_ev: asyncio.Event | None = None
         # Resolve legacy voice.* routing overrides at call time.
-        self._audio_bridge = audio_bridge if audio_bridge is not None else PipeWireAudioBridge(globals().__getitem__)
+        self._audio_bridge = audio_bridge if audio_bridge is not None else PipeWireAudioBridge(globals().__getitem__).for_call()
         self._audio_stream = audio_stream
         self._audio_stream_factory = audio_stream_factory
         self._ai_delta_buf: str = ""
@@ -120,6 +121,7 @@ class VoiceCallSession:
                 "search_model": self.cfg.search_model,
                 "audio_mode": self.cfg.audio_mode,
                 "hfp_active": self.hfp_active,
+                "hfp_link_ready": self.hfp_link_ready,
                 "caller_rms": round(self.caller_rms, 1),
                 "ai_rms": round(self.ai_rms, 1),
                 "started_at": self.started_at,
@@ -150,6 +152,9 @@ class VoiceCallSession:
             self._stop_req.set()
             if not self.end_reason:
                 self.end_reason = reason
+        self._signal_worker()
+
+    def _signal_worker(self) -> None:
         loop = self._loop
         if loop and loop.is_running():
             try:
@@ -165,21 +170,21 @@ class VoiceCallSession:
             self._stop_target.cancel()
 
     def open_gate_now(self, reason: str = "manual") -> bool:
-        if self._loop and self._loop.is_running():
+        if self._route_ready() and self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._activate_live(reason), self._loop)
             return True
         return False
 
     def nudge(self, text: str) -> bool:
         text = text.strip()
-        if not text or not (self._loop and self._loop.is_running()):
+        if not text or not self._route_ready() or not (self._loop and self._loop.is_running()):
             return False
         asyncio.run_coroutine_threadsafe(self._async_nudge(text), self._loop)
         return True
 
     def send_dtmf(self, digits: str) -> bool:
         digits = digits.strip()
-        if not digits or not (self._loop and self._loop.is_running()):
+        if not digits or not self._route_ready() or not (self._loop and self._loop.is_running()):
             return False
         asyncio.run_coroutine_threadsafe(self._async_dtmf(digits), self._loop)
         return True
@@ -204,6 +209,7 @@ class VoiceCallSession:
         finally:
             # The worker is the sole closer, even on partial start or setup failure.
             self._stop_target = None
+            self._clear_audio()
             if self._audio_stream is not None:
                 try:
                     loop.run_until_complete(self._audio_stream.close())
@@ -317,8 +323,7 @@ class VoiceCallSession:
 
         if self.cfg.audio_mode == "bluetooth":
             r = await asyncio.to_thread(self._audio_bridge.ensure_route)
-            self.hfp_active = r.get("hfp_call_active")
-            self._emit("bt_route", **r)
+            self._observe_route(r)
 
         if self._stop_req.is_set():
             raise asyncio.CancelledError
@@ -352,11 +357,13 @@ class VoiceCallSession:
                     break
 
             with self._lock:
-                self.state = "armed" if self.cfg.wait_for_answer else "live"
+                if self._stop_req.is_set():
+                    raise asyncio.CancelledError
+                self.state = "armed" if self.cfg.wait_for_answer or not self._route_ready() else "live"
                 self.gate_state = self.state
             self._emit("voice_status", state=self.state, model=self.cfg.model, web_search=self.cfg.web_search_enabled)
 
-            if not self.cfg.wait_for_answer and self.cfg.ai_speak_first:
+            if self.state == "live" and self.cfg.ai_speak_first:
                 await self._async_nudge("通话已经接通，请立刻自然地开口说你的第一句开场白。")
 
             core_tasks = [
@@ -390,19 +397,73 @@ class VoiceCallSession:
                 self.ended_at = time.time()
         self._emit("voice_ended", reason=self.end_reason, summary=self.summary_text)
 
+    def _route_ready(self) -> bool:
+        if self._stop_req.is_set():
+            return False
+        if self.cfg.audio_mode != "bluetooth":
+            return True
+        bridge = self._audio_bridge
+        return self.hfp_active is True and not (isinstance(bridge, PipeWireAudioBridge) and bridge.disconnected)
+
+    def _clear_audio(self) -> None:
+        with self._lock:
+            self.hfp_active = self.hfp_link_ready = None
+            self.caller_rms = self.ai_rms = 0.0
+            self.gate_state = "closed"
+        self._gate.reset()
+        self._flush_tx_queue()
+
+    def disconnect_hfp(self) -> None:
+        """Terminal for this call only. No device hangup and no resume after reconnect."""
+        with self._lock:
+            if self._stop_req.is_set() or self.end_reason == "hfp_disconnected":
+                return
+            self._stop_req.set()
+            self.end_reason = "hfp_disconnected"
+            self.hfp_active = self.hfp_link_ready = None
+            self.caller_rms = self.ai_rms = 0.0
+            self.gate_state = "closed"
+        self._signal_worker()
+        self._emit("hfp_disconnected")
+
+    def _observe_route(self, res: dict[str, Any]) -> None:
+        active = res.get("hfp_call_active")
+        link = res.get("hfp_link_ready")
+        if "hfp_link_ready" not in res and not isinstance(self._audio_bridge, PipeWireAudioBridge):
+            # Older explicitly injected stream providers have one duplex flag.
+            link = active
+        elif res.get("from_phone_ready") is not True or res.get("to_phone_ready") is not True:
+            active = None if active is None else False
+        with self._lock:
+            if self._stop_req.is_set():
+                return
+            previous = self.hfp_active
+            lost = link is not True or (previous is True and active is not True)
+            if not lost:
+                self.hfp_link_ready, self.hfp_active = True, active
+        if lost:
+            self.disconnect_hfp()
+            self._clear_audio()
+            return
+        if previous != active or res.get("actions"):
+            self._emit("bt_route", **res)
+
     async def _bt_router_loop(self) -> None:
         while not self._stop_req.is_set():
-            res = await asyncio.to_thread(self._audio_bridge.ensure_route)
-            active = res.get("hfp_call_active")
-            if active != self.hfp_active or res.get("actions"):
-                self.hfp_active = active
-                self._emit("bt_route", **res)
+            try:
+                res = await asyncio.to_thread(self._audio_bridge.ensure_route)
+                self._observe_route(res)
+            except Exception:
+                self.disconnect_hfp()
+                return
+            if self._route_ready() and not self.cfg.wait_for_answer and self.gate_state == "armed":
+                await self._activate_live("wait_for_answer_disabled")
             await asyncio.sleep(0.75)
 
     async def _ui_answer_loop(self) -> None:
         """Fast (<35ms) top-center call timer detector (00:00 / 00:01) to open gate immediately on pickup."""
         while not self._stop_req.is_set() and self.gate_state == "armed":
-            if self.hfp_active or self.cfg.audio_mode != "bluetooth":
+            if self._route_ready():
                 try:
                     reason = await asyncio.to_thread(self.check_ui_answered)  # type: ignore[arg-type]
                     if reason and self.gate_state == "armed":
@@ -414,7 +475,7 @@ class VoiceCallSession:
 
     async def _activate_live(self, reason: str, preroll: bytes = b"") -> None:
         with self._lock:
-            if self.gate_state == "live":
+            if not self._route_ready() or self.gate_state != "armed":
                 return
             self.gate_state = "live"
             self.state = "live"
@@ -436,7 +497,10 @@ class VoiceCallSession:
                 if self._stop_req.is_set():
                     return
                 raise RuntimeError("pw-cat RX: unexpected EOF")
-            self.caller_rms = pcm16_rms(chunk)
+            with self._lock:
+                if not self._route_ready():
+                    continue
+                self.caller_rms = pcm16_rms(chunk)
             if self.gate_state == "armed":
                 reason = self._gate.feed(chunk)
                 if reason:
@@ -452,9 +516,10 @@ class VoiceCallSession:
         assert self._audio_stream is not None and self._tx_queue is not None
         while not self._stop_req.is_set():
             pcm = await self._tx_queue.get()
-            if not pcm:
-                continue
-            self.ai_rms = pcm16_rms(pcm)
+            with self._lock:
+                if not pcm or not self._route_ready():
+                    continue
+                self.ai_rms = pcm16_rms(pcm)
             try:
                 await self._audio_stream.write_pcm(pcm)
             except OSError as exc:
@@ -472,7 +537,7 @@ class VoiceCallSession:
                 break
 
     async def _enqueue_audio(self, pcm: bytes) -> None:
-        if self._tx_queue is None or not pcm:
+        if self._tx_queue is None or not pcm or not self._route_ready():
             return
         try:
             self._tx_queue.put_nowait(pcm)
@@ -552,7 +617,11 @@ class VoiceCallSession:
         await asyncio.gather(*pending, return_exceptions=True)
         # Closing the WebSocket wakes the receiver before device hangup completes.
         if self._end_call_task is not None:
-            await self._end_call_task
+            if self.end_reason == "hfp_disconnected":
+                self._end_call_task.cancel()
+                await asyncio.gather(self._end_call_task, return_exceptions=True)
+            else:
+                await self._end_call_task
 
     async def _handle_tool_call(self, msg: dict[str, Any]) -> None:
         call_id = msg.get("call_id", "")
@@ -594,10 +663,12 @@ class VoiceCallSession:
             result = {"ok": True, "digits": digits}
 
         elif name == "end_call":
-            if self._ending_call:
+            if self._ending_call or self._stop_req.is_set():
                 return
             summary = str(args.get("summary", "")).strip()
             with self._lock:
+                if self._stop_req.is_set():
+                    return
                 self.summary_text = summary
                 self.end_reason = "ai_completed"
             self._ending_call = True
@@ -626,6 +697,8 @@ class VoiceCallSession:
             while self._tx_queue is not None and not self._tx_queue.empty() and time.perf_counter() < drain_deadline:
                 await asyncio.sleep(0.05)
             await asyncio.sleep(0.85)
+            if self._stop_req.is_set():
+                return
             await self._async_stop("ai_completed")
             if self.on_end_call is not None:
                 try:
@@ -650,7 +723,7 @@ class VoiceCallSession:
             await self._send_ws({"type": "response.create"})
 
     async def _async_nudge(self, text: str) -> None:
-        if self._ws is None:
+        if self._ws is None or not self._route_ready():
             return
         self._emit("nudge", text=text)
         with self._lock:

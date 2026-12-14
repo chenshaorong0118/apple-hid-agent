@@ -79,6 +79,7 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
             "pw_cat": bool(cli._cmd_exists("pw-cat")),
             "pw_link": bool(cli._cmd_exists("pw-link")),
             "bluetoothctl": bool(cli._cmd_exists("bluetoothctl")),
+            "busctl": bool(cli._cmd_exists("busctl")),
         },
         "video_decode": {
             "vaapi_h264": va_h264,
@@ -118,6 +119,15 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     }
 
 
+def _audio_summary(audio: dict[str, Any]) -> str:
+    def flag(value: Any) -> str:
+        return "YES" if value is True else "NO" if value is False else "UNKNOWN"
+
+    pw = audio.get("pipewire") or {}
+    return (f"host={flag(audio.get('bt_audio_ready'))} HFP-link={flag(audio.get('hfp_link_ready'))} "
+            f"from-phone={flag(pw.get('from_phone_ready'))} to-phone={flag(pw.get('to_phone_ready'))}")
+
+
 def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
 
@@ -133,7 +143,7 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
     h = data["host"]
     print(f"Host       : {h['logical_cpus']} vCPU | RAM {h['ram_avail_gb']}/{h['ram_total_gb']} GB | Wi-Fi: {h['wifi_channel']}")
     t = data["tools"]
-    print(f"Tools      : uxplay={mark(t['uxplay'])} ffmpeg={mark(t['ffmpeg'])} pw-cat={mark(t['pw_cat'])} pw-link={mark(t['pw_link'])} btctl={mark(t['bluetoothctl'])}")
+    print(f"Tools      : uxplay={mark(t['uxplay'])} ffmpeg={mark(t['ffmpeg'])} pw-cat={mark(t['pw_cat'])} pw-link={mark(t['pw_link'])} btctl={mark(t['bluetoothctl'])} busctl={mark(t.get('busctl'))}")
     s = data["services"]
     print(
         f"Services   : avahi={mark(s['avahi_daemon'])} bt={mark(s['bluetooth'])} pipewire={mark(s['pipewire'])} "
@@ -144,7 +154,7 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
     pw = au["pipewire"]
     print(
         f"BT Audio   : ctrl={ctrl.get('name')} hfp_hf={mark(bool(ctrl.get('hfp_hf_supported')))} "
-        f"virtual_sinks={mark(bool(pw.get('virtual_sinks_ready')))} connected={[d['name'] for d in au['bluetooth']['connected_devices']]}"
+        f"virtual_sinks={mark(bool(pw.get('virtual_sinks_ready')))} {_audio_summary(au)}"
     )
     p = data["permissions"]
     print(f"Groups     : dialout={mark(p['dialout'])} video={mark(p['video'])} render={mark(p['render'])}")
@@ -166,7 +176,6 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
     md = st["models"]
     au = st.get("audio") or {}
     pw = au.get("pipewire") or {}
-    bt_devs = (au.get("bluetooth") or {}).get("connected_devices") or []
     call = au.get("call") or {}
     suffix = " (via daemon)" if via_daemon else ""
     print(f"=== iPhone Hub Live Status{suffix} ===")
@@ -186,8 +195,7 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
         print(f"ESP32-S3   : ERROR ({hd.get('error', 'unavailable')})")
     print(
         f"BT Audio   : sinks={'OK' if pw.get('virtual_sinks_ready') else 'MISS'} | "
-        f"HFP={'ACTIVE' if pw.get('hfp_call_active') else 'IDLE'} | "
-        f"connected={[d.get('name') for d in bt_devs]} | call={call.get('state', 'idle')}"
+        f"{_audio_summary(au)} | call={call.get('state', 'idle')}"
     )
     print(
         f"Models     : Jev={'ON (' + md['decisions_model'] + ')' if md['decisions_enabled'] else 'OFF'} | "

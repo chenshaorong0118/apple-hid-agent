@@ -12,14 +12,19 @@ import numpy as np
 
 from .brain import OpenAIBrain
 from .bt_audio import collect_audio_status, enable_bt_pairing, ensure_hfp_routing, inspect_pipewire_hfp
-from .call_detection import _HANGUP_LABELS, build_dial_goal, detect_call_timer_on_screen, find_red_hangup_button
+from .call_detection import (
+    _CALL_TIMER_RE, _HANGUP_LABELS, build_dial_goal, detect_call_timer_on_screen, find_red_hangup_button,
+)
 from .config import Config
 from .decisions import LunaDecisionJev
 from .hid import MockHID, SerialHID
 from .loop import AgentLoop, LoopConfig
 from .manual_control import ControlDenied, ManualControl
 from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
-from .screen import MockScreen, ScreenUnavailable, UxPlayScreen, frames_changed, require_live_screen, screen_status
+from .screen import (
+    MAX_FRAME_AGE_S, MockScreen, ScreenUnavailable, UxPlayScreen, frames_changed, require_live_screen,
+    resize_to_width, screen_status,
+)
 from .telemetry import RunLogger
 from .uitree import UITreeBuilder
 from .voice import AudioStreamFactory, VoiceCallConfig, VoiceCallSession, perform_web_search
@@ -56,6 +61,7 @@ class HubController:
         self.cfg = cfg
         self.mock = mock
         self.audio: AudioBridge = audio if audio is not None else PipeWireAudioBridge(_dependency)
+        self._idle_audio = self.audio
         self._audio_stream_factory = audio_stream_factory
         self._mock_audio = mock and audio is None
         self._hid: HIDActuator | None = hid
@@ -105,12 +111,28 @@ class HubController:
         if self._mock_audio:
             base: dict[str, Any] = {
                 "bluetooth": {"controller": {"ok": True, "name": "mock", "powered": True, "hfp_hf_supported": True}, "devices": [], "connected_devices": []},
-                "pipewire": {"ok": True, "virtual_sinks_ready": True, "hfp_call_active": False},
+                "pipewire": {"ok": True, "virtual_sinks_ready": True, "hfp_call_active": False,
+                             "from_phone_ready": False, "to_phone_ready": False},
+                "hfp_link_ready": False,
                 "bt_audio_ready": True,
             }
         else:
-            base = self.audio.status()
+            with self._call_lock:
+                owner = self._call
+                active = owner is not None and owner.snapshot()["active"]
+                bridge = self.audio if active else self._idle_audio
+            base = bridge.status()
+            if active and isinstance(bridge, PipeWireAudioBridge) and bridge.disconnected:
+                owner.disconnect_hfp()
         with self._call_lock:
+            if not self._mock_audio and owner is not self._call:
+                # A delayed poll belongs to a different call. Keep the host
+                # diagnostics, never attribute its phone/route to the new owner.
+                base = {**base, "hfp_link_ready": None,
+                        "bluetooth": {**(base.get("bluetooth") or {}), "selected_address": None},
+                        "pipewire": {**(base.get("pipewire") or {}), "hfp_call_active": None,
+                                     "from_phone_ready": None, "to_phone_ready": None,
+                                     "hfp_inputs": [], "hfp_outputs": []}}
             call_snap = self._call.snapshot() if self._call is not None else {"active": False, "state": "idle", "transcript": [], "searches": []}
             call_evs = list(self._call_events)[-40:]
         base["voice_config"] = {
@@ -402,13 +424,16 @@ class HubController:
             if state["state"] not in ("armed", "live") or not state["active"]:
                 break
             if state["audio_mode"] == "bluetooth":
-                # Host and paired device only: the SCO stream can appear after dialing.
-                audio = self.audio.status()
-                phones = audio["bluetooth"]["connected_devices"]
-                if audio["bt_audio_ready"] is not True or not any(
-                    p.get("paired") is True and p.get("has_hfp") is True and p.get("connected", True) is True
-                    for p in phones
-                ):
+                # Require a selected signaling connection, not SCO (often opens after dialing).
+                bridge = self.audio
+                audio = bridge.status()
+                bt = audio.get("bluetooth") or {}
+                phones = [p.get("mac") for p in bt.get("connected_devices", [])
+                          if p.get("paired") is True and p.get("hfp_ag") is True and p.get("connected") is True]
+                if (audio.get("bt_audio_ready") is not True or audio.get("hfp_link_ready") is not True
+                        or (isinstance(bridge, PipeWireAudioBridge) and bridge.disconnected)
+                        or (audio.get("pipewire") or {}).get("route_conflict")
+                        or not bt.get("selected_address") or phones != [bt["selected_address"]]):
                     raise RuntimeError("手机免提未连接，未拨号")
             elif state["audio_mode"] not in ("usb", "local"):
                 raise RuntimeError("未知音频模式，未拨号")
@@ -420,6 +445,7 @@ class HubController:
                 current = session.snapshot()
                 if (
                     current["active"] and current["state"] in ("armed", "live")
+                    and current.get("end_reason") != "hfp_disconnected"
                     and not stop.is_set() and time.monotonic() < deadline
                 ):
                     return
@@ -467,16 +493,20 @@ class HubController:
 
             def _on_call_ev(ev: dict[str, Any]) -> None:
                 with self._call_lock:
+                    if self._call is not session:
+                        return
+                    if ev.get("event") == "hfp_disconnected" and self._dial_run_id is not None:
+                        self.stop_run(owner=(session.call_id, self._dial_run_id))
+                        self._dial_run_id = None
                     self._call_events.append(ev)
 
             # An old asynchronous farewell must not hang up a new call or outlive manual stop.
             call_epoch = self.manual.epoch
 
             def _on_ai_end(_summary: str) -> None:
-                if not self.mock and vcfg.audio_mode == "bluetooth":
+                if not self.mock and vcfg.audio_mode == "bluetooth" and session.end_reason != "hfp_disconnected":
                     res = self.hangup_call_on_device(force=False, epoch=call_epoch, owner=session)
-                    with self._call_lock:
-                        self._call_events.append({"event": "auto_hangup", "ts": round(time.time(), 3), **res})
+                    _on_call_ev({"event": "auto_hangup", "ts": round(time.time(), 3), **res})
 
             def _check_ui_answered() -> str | None:
                 if self.mock:
@@ -490,6 +520,9 @@ class HubController:
                     return None
                 return _dependency("detect_call_timer_on_screen")(bgr, self._get_tree_builder())
 
+            if isinstance(self._idle_audio, PipeWireAudioBridge):
+                self.audio = (self._idle_audio.for_call() if not self.mock and vcfg.audio_mode == "bluetooth"
+                              else self._idle_audio)
             session = _dependency("VoiceCallSession")(
                 vcfg,
                 on_event=_on_call_ev,
@@ -562,23 +595,48 @@ class HubController:
           Stage 1: OpenCV red circular Hang Up button centroid in bottom third (works on Phone/WeChat/FaceTime)
           Stage 2: OCR label ("挂断" / "Hang Up" / "End Call") fallback tap above label
           Mock only: canonical bottom-center (500, 840) fallback tap
-        Each stage re-checks PipeWire HFP SCO state to confirm the call actually ended.
+        SCO loss alone never confirms the native phone has hung up.
         """
-        def _still_in_call() -> bool | None:
-            if self.mock:
-                return False
+        audio = self.audio
+        selected_address = None
+        if owner is None:
+            owner = self._call
+
+        def _current() -> bool:
+            return epoch == self.manual.epoch and owner is self._call and audio is self.audio
+
+        def _call_state(*, confirming: bool = False) -> str | None:
+            nonlocal selected_address
             try:
-                pw = self.audio.inspect_hfp()
-                active = pw.get("hfp_call_active")
-                return active if pw.get("pipewire_ok") is True and isinstance(active, bool) else None
+                pw = audio.inspect_hfp()
+                if (not _current() or pw.get("pipewire_ok") is not True
+                        or pw.get("hfp_link_ready", True) is not True or pw.get("route_conflict")):
+                    return None
+                if selected_address is not None and selected_address != pw.get("selected_address"):
+                    return None
+                selected_address = pw.get("selected_address")
+                if pw.get("native_call_active") is False:
+                    return "ended"
+                if pw.get("hfp_call_active") is True:
+                    return "routed"
+                if pw.get("hfp_call_active") is False:
+                    # Absent duplex does not imply SCO release (e.g. a one-way route).
+                    if confirming and (pw.get("native_call_active") is True or
+                                       pw.get("transport_state", "idle") != "idle" or
+                                       pw.get("from_phone_ready", False) is not False or
+                                       pw.get("to_phone_ready", False) is not False or
+                                       pw.get("hfp_inputs") or pw.get("hfp_outputs")):
+                        return None
+                    return "no_duplex"
             except Exception:
-                return None
+                pass
+            return None
 
         if not self.mock:
-            active = _still_in_call()
-            if active is None:
+            initial = _call_state()
+            if initial is None:
                 return {"ok": False, "hung_up": None, "error": "PipeWire call state unknown", "attempts": []}
-            if active is False and not force:
+            if initial == "ended" and not force:
                 return {"ok": True, "already_ended": True, "attempts": []}
 
         attempts: list[dict[str, Any]] = []
@@ -587,17 +645,59 @@ class HubController:
         except Exception as exc:
             return {"ok": False, "error": f"HID unavailable for hangup tap: {exc}", "attempts": attempts}
 
-        def _wait_hangup(max_s: float = 1.4) -> bool | None:
+        def _visual_release(after_ns: int, deadline: float) -> bool | None:
+            # The phone may redraw before the HID ACK arrives. Only after success,
+            # accept a producer timestamp newer than dispatch, never a cached VFR frame.
+            try:
+                while True:
+                    sample = self._screen.live_jpeg()
+                    if (not _current() or sample.generation != generation or
+                            not 0 <= time.time_ns() - sample.mtime_ns <= MAX_FRAME_AGE_S * 1e9):
+                        return None
+                    if sample.mtime_ns > after_ns:
+                        break
+                    if time.perf_counter() >= deadline:
+                        return None
+                    time.sleep(0.05)
+                bgr = cv2.imdecode(np.frombuffer(sample.raw, np.uint8), cv2.IMREAD_COLOR)
+                if bgr is None or bgr.max() < 8:
+                    return None
+                bgr = resize_to_width(bgr, self.cfg.screen_width)
+                if frame.bgr.shape != bgr.shape or _dependency("find_red_hangup_button")(bgr) is not None:
+                    return None
+                # The pickup detector requires a red button. Check its timer ROI
+                # independently, and do not reuse a cached tree from before the tap.
+                h, w = bgr.shape[:2]
+                builder = self._get_tree_builder()
+                crop = bgr[int(h * 0.05):int(h * 0.15), int(w * 0.30):int(w * 0.70)]
+                timer = builder.build(crop, use_cache=False)
+                if any(_CALL_TIMER_RE.search(e.label) for e in timer.elements):
+                    return None
+                controls = builder.build(bgr[int(h * 0.65):], use_cache=False)
+                if any(controls.find_text_elements(label)[1] for label in _HANGUP_LABELS):
+                    return None
+                require_live_screen(self._screen, generation)
+                if _current() and 0 <= time.time_ns() - sample.mtime_ns <= MAX_FRAME_AGE_S * 1e9:
+                    return True
+            except Exception:
+                pass  # Unknown OCR, probe, or frame identity cannot prove absence.
+            return None
+
+        def _wait_hangup(after_ns: int, max_s: float = 1.4) -> bool | None:
             if self.mock:
                 return True
             deadline = time.perf_counter() + max_s
-            while time.perf_counter() < deadline:
-                active = _still_in_call()
-                if active is not True:
-                    return True if active is False else None
+            while True:
+                state = _call_state(confirming=True)
+                if state is None:
+                    return None
+                if state == "ended":
+                    return True
+                if state == "no_duplex":
+                    return _visual_release(after_ns, deadline)
+                if time.perf_counter() >= deadline:
+                    return False
                 time.sleep(0.20)
-            active = _still_in_call()
-            return None if active is None else not active
 
         def _stop(error: str) -> dict[str, Any]:
             return {"ok": False, "hung_up": None, "error": error, "attempts": attempts}
@@ -615,27 +715,41 @@ class HubController:
             # an unavailable screen, a different call UI, or after an ambiguous tap.
             try:
                 if not self.mock:
-                    now_active = _still_in_call()
-                    if now_active is None:
+                    state = _call_state()
+                    if state is None or (attempts and state == "no_duplex"):
                         return _stop("PipeWire call state unknown")
-                    if active and not now_active:
+                    if initial != "ended" and state == "ended":
                         return {"ok": True, "hung_up": True, "already_ended": True, "attempts": attempts}
                 current = self._screen.grab(target_width=self.cfg.screen_width)
                 if (frame.bgr.shape != current.bgr.shape or
                         frames_changed(frame.bgr, current.bgr, threshold=12)[0]):
                     return _stop("Call screen changed; hangup not confirmed")
+                if not self.mock and state == "no_duplex":
+                    # Global MAD alone can miss a vanished button on an otherwise static UI.
+                    if stage == "red_button":
+                        target = _dependency("find_red_hangup_button")(current.bgr)
+                    else:
+                        tree = self._get_tree_builder().build(current.bgr, use_cache=False)
+                        _, pairs = tree.find_text_elements(stage.removeprefix("ocr:"))
+                        target = next(((e.cx, max(660, e.cy - 55)) for e, _ in pairs if e.cy >= 650), None)
+                    if target is None or any(abs(a - b) > 10 for a, b in zip(target, spot)):
+                        return _stop("Hangup target disappeared or moved; tap withheld")
                 require_live_screen(self._screen, generation)
             except Exception as exc:
                 return _stop(str(exc))
-            if epoch != self.manual.epoch or (owner is not None and owner is not self._call):
+            if not _current():
                 return _stop("Control stopped or call replaced; tap withheld")
-            res = hid.tap(*spot)
-            attempts.append({"stage": stage, "spot": spot, "ok": res.ok, "reply": res.reply})
-            if not res.ok:
+            try:
+                after_ns = max(int(time.time_ns()), int(current.captured_at * 1e9))
+                res = hid.tap(*spot)
+            except Exception:
                 return _stop("Hangup tap not confirmed; no further taps")
-            ended = _wait_hangup()
-            if ended is None:
-                return _stop("PipeWire call state unknown")
+            attempts.append({"stage": stage, "spot": spot, "ok": res.ok, "reply": res.reply})
+            if res.ok is not True or res.outcome_unknown is not False:
+                return _stop("Hangup tap not confirmed; no further taps")
+            ended = _wait_hangup(after_ns)
+            if ended is None or not _current():
+                return _stop("Hangup not confirmed; no further taps")
             return {"ok": ended, "hung_up": ended, "stage": stage, "attempts": attempts}
 
         result = None

@@ -464,3 +464,27 @@ test('a confirmed negative dispatch is not a timeout; malformed or ambiguous rep
     await p.click('toggle');
   }
 });
+
+test('HFP shows host, selected link and each route independently; stale audio labels clear', async () => {
+  const p = await page();
+  const audio = {
+    bt_audio_ready: true, hfp_link_ready: null,
+    bluetooth: {connected_devices: [{name: 'unrelated-headset'}]},
+    pipewire: {virtual_sinks_ready: true, hfp_call_active: false},
+  };
+  const probe = () => p.poll({ok: true, json: async () => ({screen: live, ready: true, audio})});
+  await probe();
+  assert.match(p.get('b-bt').textContent, /主机就绪 · 手机链路未知/);
+  assert.doesNotMatch(p.get('b-bt').textContent, /unrelated/);
+  audio.hfp_link_ready = true;
+  Object.assign(audio.pipewire, {from_phone_ready: true, to_phone_ready: false});
+  await probe();
+  assert.match(p.get('bt-detail').textContent, /手机→主机:就绪 · 主机→手机:未就绪/);
+  assert.notEqual(p.get('b-bt').className, 'badge ok');
+  Object.assign(audio.pipewire, {to_phone_ready: true, hfp_call_active: true});
+  await probe();
+  assert.equal(p.get('b-bt').className, 'badge ok');
+  assert.doesNotMatch(p.get('b-bt').textContent, /接听/);
+  await p.poll({ok: false});
+  for (const id of ['b-bt', 'bt-detail', 'call-badge']) assert.match(p.get(id).textContent, /未知/);
+});

@@ -102,7 +102,10 @@ def _pw_object(kind, oid, **props):
     return {"type": f"PipeWire:Interface:{kind}", "id": oid, "info": {"props": props}}
 
 
-def test_periodic_route_never_trusts_or_reconnects_even_when_idle():
+def test_periodic_route_never_trusts_or_reconnects_even_when_idle(monkeypatch):
+    monkeypatch.setattr(bt, "get_controller_status", lambda: {})
+    monkeypatch.setattr(bt, "list_bt_devices", lambda: [])
+    monkeypatch.setattr(bt, "_connected_gateway", lambda: ("", "", "idle"))
     sinks = [_pw_object("Node", i, **{"node.name": name})
              for i, name in enumerate((bt.FROM_PHONE_SINK, bt.TO_PHONE_SINK), 1)]
     with patch.object(bt, "_run", return_value=(0, json.dumps(sinks))) as run:
@@ -116,9 +119,16 @@ def test_periodic_route_never_trusts_or_reconnects_even_when_idle():
         run.assert_called_once_with(["pw-dump"], timeout=4.0)
 
 
-def test_route_preserves_direction_and_existing_links():
+def test_route_preserves_direction_and_existing_links(monkeypatch):
+    mac = "02:00:00:00:00:01"
+    monkeypatch.setattr(bt, "get_controller_status", lambda: {"powered": True, "address": "adapter"})
+    monkeypatch.setattr(bt, "list_bt_devices", lambda: [
+        bt.BluetoothDeviceInfo(mac, "phone", connected=True, paired=True, hfp_ag=True)])
+    monkeypatch.setattr(bt, "_connected_gateway", lambda: (mac, "gateway", "active"))
     names = (bt.FROM_PHONE_SINK, bt.TO_PHONE_SINK, "bluez_input.sco", "bluez_output.sco")
     graph = [_pw_object("Node", i, **{"node.name": name}) for i, name in enumerate(names, 1)]
+    for node in graph[2:]:
+        node["info"]["props"].update({"api.bluez5.address": mac, "api.bluez5.profile": "headset-audio-gateway"})
     for i, direction in enumerate(("in", "out", "out", "in"), 1):
         graph.append(_pw_object("Port", i * 10, **{
             "node.id": i, "port.direction": direction, "port.name": "monitor" if i == 2 else "data",
@@ -142,7 +152,9 @@ def _controller(tmp_path, *, state="armed", mode="bluetooth"):
     ctrl._call.snapshot.return_value = {"state": state, "active": True, "audio_mode": mode}
     ctrl.audio.status.return_value = {
         "bt_audio_ready": True, "pipewire": {"hfp_call_active": False},
-        "bluetooth": {"connected_devices": [{"paired": True, "has_hfp": True}]},
+        "hfp_link_ready": True,
+        "bluetooth": {"selected_address": "phone", "connected_devices": [
+            {"mac": "phone", "paired": True, "has_hfp": True, "hfp_ag": True, "connected": True}]},
     }
     return ctrl
 
@@ -242,3 +254,10 @@ def test_dial_timeout_and_terminal_state_never_probe_audio(tmp_path):
     with pytest.raises(RuntimeError, match="未拨号"):
         ctrl._await_dial_ready("dial", stop)
     ctrl.audio.status.assert_not_called()
+
+@pytest.mark.parametrize("link", [None, False, 1])
+def test_dial_never_uses_sco_or_uuid_instead_of_live_signaling(tmp_path, link):
+    ctrl = _controller(tmp_path)
+    ctrl.audio.status.return_value.update(hfp_link_ready=link, pipewire={"hfp_call_active": True})
+    with pytest.raises(RuntimeError, match="未拨号"):
+        ctrl._await_dial_ready("dial", threading.Event())

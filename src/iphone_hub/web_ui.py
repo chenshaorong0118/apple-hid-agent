@@ -751,7 +751,6 @@ async function pollStatus() {
     const hid = d.hid || {};
     const audio = d.audio || {};
     const bt = (audio.bluetooth || {}).controller || {};
-    const btDevs = (audio.bluetooth || {}).connected_devices || [];
     const pw = audio.pipewire || {};
 
     document.getElementById('ap-name').textContent = ap.airplay_name || 'iPhoneHub';
@@ -769,20 +768,13 @@ async function pollStatus() {
     }
 
     const bBt = document.getElementById('b-bt');
-    if (pw.hfp_call_active) {
-      bBt.className = 'badge ok';
-      bBt.textContent = `BT HFP: 通话透传中 (${btDevs.map(x=>x.name).join(',') || 'SCO'})`;
-    } else if (btDevs.length && pw.virtual_sinks_ready) {
-      bBt.className = 'badge ok';
-      bBt.textContent = `BT HFP: 已连 ${btDevs[0].name}`;
-    } else if (audio.bt_audio_ready) {
-      bBt.className = 'badge warn';
-      bBt.textContent = bt.discoverable ? `BT HFP: 可发现配对中 (${bt.name})` : `BT HFP: 就绪·待手机连接`;
-    } else {
-      bBt.className = 'badge err';
-      bBt.textContent = 'BT HFP: PipeWire 未就绪';
-    }
-    document.getElementById('bt-detail').textContent = `PipeWire虚拟汇:${pw.virtual_sinks_ready ? 'OK' : 'MISS'} · 已连:${btDevs.map(x=>x.name).join(',') || '无'}`;
+    const flag = x => x === true ? '就绪' : x === false ? '未就绪' : '未知';
+    const duplex = audio.hfp_link_ready === true && pw.hfp_call_active === true;
+    bBt.className = 'badge ' + (duplex ? 'ok' : 'warn');
+    bBt.textContent = `BT HFP: 主机${flag(audio.bt_audio_ready)} · 手机链路${flag(audio.hfp_link_ready)}`;
+    document.getElementById('bt-detail').textContent =
+      `手机→主机:${flag(pw.from_phone_ready)} · 主机→手机:${flag(pw.to_phone_ready)}` +
+      (bt.discoverable ? ' · 可发现配对中' : '');
 
     const m = d.models || {};
     document.getElementById('b-model').textContent = `${m.decisions_model} Jev + ${m.plan_model} + ${m.voice_model}`;
@@ -817,7 +809,14 @@ async function pollStatus() {
       lastCallLineCount = tr.length;
     }
   } catch (e) {
-    if (!kvm && current === img) retirePreview('状态检查失败，正在重试');
+    if (!kvm) {
+      for (const id of ['b-bt', 'bt-detail', 'call-badge']) {
+        document.getElementById(id).className = 'badge warn';
+        document.getElementById(id).textContent = '音频状态未知';
+      }
+      document.getElementById('btn-call-gate').disabled = true;
+      if (current === img) retirePreview('状态检查失败，正在重试');
+    }
   } finally {
     polling = false;
   }
