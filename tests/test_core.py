@@ -15,7 +15,7 @@ import pytest
 
 from iphone_hub import cli
 from iphone_hub.brain import BrainReply, ParsedAction, is_high_risk, parse_do_line, parse_reply
-from iphone_hub.cache import ActionCache
+from iphone_hub.cache import ActionCache, TapStep
 from iphone_hub.config import Config
 from iphone_hub.hid import MockHID, _to10k
 from iphone_hub.loop import AgentLoop, LoopConfig
@@ -62,10 +62,10 @@ def test_action_cache_learns_after_two_repeats():
     cache = ActionCache()
     for _ in range(2):
         cache.add("更多", 900, 300)
-        cache.add("删除", 500, 700)
+        cache.add("详情", 500, 700)
         cache.add("确定", 650, 550)
     cache.add("更多", 900, 300)
-    assert cache.tail("更多") == ["删除", "确定"]
+    assert cache.tail("更多") == ["详情", "确定"]
     assert ActionCache.has_payment_words(["首页", "立即支付 ¥19.9"])
     assert not ActionCache.has_payment_words(["首页", "订单", "消息"])
 
@@ -666,40 +666,54 @@ def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
     assert "loginctl enable-linger tester" in calls
 
 
-def _cached_loop(*labels):
-    loop = AgentLoop(Mock(), Mock(), Mock(), Mock(), Mock(counters={"cache_hits": 0}))
-    loop.screen.status.return_value = {"airplay_connected": True, "has_frame": True}
-    screen = MockScreen()
-    loop.screen.grab.return_value = screen.grab()
-    loop.screen.wait_settled.return_value = screen.grab()
-    loop.cache.trail = ["menu", *labels] * 2 + ["menu"]
-    loop.tree_builder.build.return_value = UITree(500, 900, [
-        UIElement(i, "text", label, (10, 10, 90, 40), 100, 50)
-        for i, label in enumerate(labels, 1)
-    ])
+def _cached_loop(tmp_path, *labels):
+    # Seed only the candidate generator; actual admission, dispatch and settle still run.
+    screen, hid, brain, builder = MockScreen(), MockHID(), Mock(), Mock()
+    screen._full = screen._full[:200, :100].copy()
+    screen._full[:] = 80
+    brain.decide.side_effect = [
+        BrainReply("mock", "", "", None, [parse_do_line("tap 300 500")], 1),
+        BrainReply("mock", "", "", None, [parse_do_line("done ok")], 1),
+    ]
+    builder.build.return_value = UITree(100, 200)
+    scan = builder.fresh_action_scan.return_value
+    scan.labels = ("menu", *[label for label in labels if label != "删除"])
+    scan.label_at.return_value = "menu"
+    scan.find_target.side_effect = lambda label, x, y: (x, y)
+    loop = AgentLoop(screen, hid, brain, builder, RunLogger(tmp_path, run_id=labels[-1], goal="test"),
+                     LoopConfig(action_cache_enabled=True, safety_confirm=False))
+    loop.cache.steps = Mock(return_value=tuple(TapStep(label, 600, 500) for label in labels))
+    original = hid.tap
+
+    def tap(x, y):
+        result = original(x, y)
+        if len(hid.history) == 3:
+            result.ok = False
+        else:
+            screen._full[:] += 50
+        return result
+
+    hid.tap = tap
     return loop
 
 
-def test_cached_tail_respects_safety_confirm():
-    loop = _cached_loop("删除")
-    frame = Mock()
-    assert loop._try_cached_tail("menu", frame, []) is frame
-    loop.hid.tap.assert_not_called()
-    assert loop.cache.trail[-1] == ""
+@pytest.mark.parametrize("target", ["删除", "Call", "發送"])
+def test_cached_tail_respects_safety_confirm(tmp_path, target):
+    loop = _cached_loop(tmp_path, target)
+    assert loop.run("test")["counters"]["cache_hits"] == 0
+    assert loop.hid.history == ["tap 300 500 45"]
+    assert not loop.cache.trail
 
 
-def test_cached_tail_returns_latest_frame():
-    loop = _cached_loop("next", "more", "finish")
-    loop.hid.tap.side_effect = [Mock(ok=True), Mock(ok=False)]
-    history = []
-    frame = loop.screen.grab.return_value
-    assert loop._try_cached_tail("menu", frame, history) is loop.screen.wait_settled.return_value
-    assert loop.hid.tap.call_count == 2
-    assert len(history) == loop.logger.counters["cache_hits"] == 1
-    loop.screen.wait_settled.assert_called_once()
-    loop = _cached_loop("next")
-    frame = loop.screen.grab.return_value
-    assert loop._try_cached_tail("menu", frame, []) is loop.screen.wait_settled.return_value
+@pytest.mark.parametrize("labels, attempts", [(("next", "more", "finish"), 2), (("next",), 1)])
+def test_cached_tail_returns_latest_frame(tmp_path, labels, attempts):
+    loop = _cached_loop(tmp_path, *labels)
+    result = loop.run("test")
+    assert len(loop.hid.history) == 1 + attempts
+    assert result["counters"]["cache_hits"] == 1
+    # After either a failed second dispatch or a completed tail, the planner
+    # receives the newest image, not the pre-tail anchor frame.
+    assert loop.brain.decide.call_args.kwargs["jpeg_bytes"] == loop.screen.grab().jpeg
 
 
 def test_voice_audio_stream_protocol_injection(tmp_path):
@@ -1187,15 +1201,17 @@ def test_screen_guard_at_start_decision_and_between_actions(tmp_path, event):
         brain.decide.assert_not_called()
 
 
-def test_no_cached_coordinate_after_screen_change():
-    loop = _cached_loop("next")
-    reference = loop.screen.grab.return_value
-    current = MockScreen()
-    current._full[:] = 75
-    loop.screen.grab.return_value = current.grab()
-    with pytest.raises(RuntimeError, match="画面已改变"):
-        loop._try_cached_tail("menu", reference, [])
-    loop.hid.tap.assert_not_called()
+def test_no_cached_coordinate_after_screen_change(tmp_path):
+    loop = _cached_loop(tmp_path, "next")
+
+    def redirect(event):
+        if event.get("model") == "local-action-cache":
+            loop.screen._full[:] = 75
+
+    loop.on_event = redirect
+    assert loop.run("test")["counters"]["cache_hits"] == 0
+    assert loop.hid.history == ["tap 300 500 45"]
+    assert loop.brain.decide.call_args.kwargs["jpeg_bytes"] == loop.screen.grab().jpeg
 
 
 def test_hangup_probe_fails_during_ocr(tmp_path):

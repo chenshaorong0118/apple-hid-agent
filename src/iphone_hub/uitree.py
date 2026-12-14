@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
@@ -8,6 +9,9 @@ from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+
+from .cache import MAX_TARGET_DISTANCE, has_payment_words, normalized_label
+from .screen import MAX_FRAME_AGE_S, ScreenUnavailable
 
 
 @dataclass
@@ -130,6 +134,81 @@ def _frame_signature(bgr: np.ndarray, status_bar_ratio: float = 0.05) -> np.ndar
     return cv2.resize(gray, (64, 140), interpolation=cv2.INTER_AREA).astype(np.float32)
 
 
+@dataclass(frozen=True, repr=False)
+class _ActionText:
+    label: str
+    confidence: float
+    box: tuple[int, int, int, int]  # normalized 0..1000
+
+    @property
+    def center(self) -> tuple[int, int]:
+        x1, y1, x2, y2 = self.box
+        return round((x1 + x2) / 2), round((y1 + y2) / 2)
+
+    def contains(self, x: int, y: int) -> bool:
+        x1, y1, x2, y2 = self.box
+        return x1 <= x <= x2 and y1 <= y <= y2
+
+
+@dataclass(frozen=True, repr=False)
+class ActionScan:
+    """One uncached full-frame OCR observation. Never logged or put in the UI tree LRU."""
+
+    _lines: tuple[_ActionText, ...]
+
+    @property
+    def labels(self) -> tuple[str, ...]:
+        # Include currency symbols and weak readings, even if unusable as a target.
+        return tuple(line.label for line in self._lines)
+
+    def label_at(self, x: int, y: int) -> str | None:
+        """Only learn an actual hit, not the nearest icon, substring, or guessed label."""
+        hits = [line for line in self._lines if line.contains(x, y)]
+        if len(hits) != 1 or self.find_target(hits[0].label, x, y) != hits[0].center:
+            return None
+        return hits[0].label
+
+    def find_target(self, label: str, x: int, y: int) -> tuple[int, int] | None:
+        """The old coordinates bound a search; only return a fresh, unambiguous center."""
+        if any(type(v) is not int or not 0 <= v <= 1000 for v in (x, y)):
+            return None
+        key = normalized_label(label)
+        if not key or has_payment_words(self.labels) or any(line.confidence < 0.5 for line in self._lines):
+            return None
+        hits = [
+            line for line in self._lines
+            if normalized_label(line.label) == key
+            and (line.center[0] - x) ** 2 + (line.center[1] - y) ** 2 <= MAX_TARGET_DISTANCE ** 2
+        ]
+        if len(hits) != 1 or hits[0].confidence < 0.8:
+            return None
+        spot = hits[0].center
+        if any(line is not hits[0] and line.contains(*spot) for line in self._lines):
+            return None
+        return spot
+
+
+def _action_scan(rows, width: int, height: int) -> ActionScan | None:
+    lines = []
+    for points, text, score in rows or ():
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if isinstance(score, bool) or not isinstance(score, (float, int, np.floating)) or not 0 <= score <= 1:
+            return None
+        quad = np.asarray(points, dtype=np.float32)
+        if quad.shape != (4, 2) or not np.isfinite(quad).all() or not cv2.isContourConvex(quad):
+            return None
+        if (quad < 0).any() or (quad > (width, height)).any():
+            return None
+        coords = np.rint(quad * (1000 / width, 1000 / height)).astype(int)
+        x1, y1 = coords.min(axis=0)
+        x2, y2 = coords.max(axis=0)
+        if x1 >= x2 or y1 >= y2:
+            return None
+        lines.append(_ActionText(text, float(score), (int(x1), int(y1), int(x2), int(y2))))
+    return ActionScan(tuple(lines)) if lines else None
+
+
 class UITreeBuilder:
     """Fast CPU-only pseudo-UI tree builder: RapidOCR + OpenCV icon/button contour detection."""
 
@@ -145,6 +224,8 @@ class UITreeBuilder:
         self._status_bar_ratio = float(status_bar_ratio)
         self._lru: list[tuple[tuple[int, int], np.ndarray, UITree]] = []
         self._lock = threading.Lock()
+        self._ocr_lock = threading.Lock()
+        self._scan_worker: threading.Thread | None = None
         self.cache_hits = 0
         self.cache_misses = 0
 
@@ -154,6 +235,53 @@ class UITreeBuilder:
 
             self._ocr = RapidOCR(use_cls=False, intra_op_num_threads=4, inter_op_num_threads=1)
         return self._ocr
+
+    def fresh_action_scan(self, bgr: np.ndarray, *, deadline: float) -> ActionScan | None:
+        """Use an absolute monotonic deadline. No cached/coarse/partial OCR fallback."""
+        now = time.monotonic()
+        if not math.isfinite(deadline) or now >= deadline or not self._ocr_lock.acquire(blocking=False):
+            return None
+        deadline = min(deadline, now + MAX_FRAME_AGE_S)
+        result = None
+
+        def read() -> None:
+            nonlocal result
+            try:
+                h, w, channels = bgr.shape
+                if not w or not h or channels != 3:
+                    return
+                ocr = self._ensure_ocr()
+                if time.monotonic() >= deadline:
+                    return
+                # RapidOCR 1.4 filters recognition scores internally. Its per-call kwargs
+                # also persistently change detector settings. Only relax text_score here.
+                score = getattr(ocr, "text_score", None)
+                try:
+                    if score is not None:
+                        ocr.text_score = 0.0
+                    rows, _ = ocr(bgr)
+                finally:
+                    if score is not None:
+                        ocr.text_score = score
+                result = _action_scan(rows, w, h)
+            except Exception:
+                return  # unreadable/malformed data or unavailable OCR: hand back, never guess
+
+        try:
+            # At most one outstanding call, even after a timeout. A late worker has no
+            # access to HID, the LRU, or any other scan's result.
+            if self._scan_worker is not None and self._scan_worker.is_alive():
+                return None
+            worker = threading.Thread(target=read, daemon=True, name="action-ocr")
+            try:
+                worker.start()
+            except RuntimeError:
+                return None  # no worker available
+            self._scan_worker = worker
+            worker.join(max(0.0, deadline - time.monotonic()))
+            return result if not worker.is_alive() and time.monotonic() < deadline else None
+        finally:
+            self._ocr_lock.release()
 
     def build(self, bgr: np.ndarray, *, use_cache: bool = True) -> UITree:
         t_start = time.perf_counter()
@@ -186,8 +314,10 @@ class UITreeBuilder:
 
         # 1. RapidOCR text lines
         t_ocr0 = time.perf_counter()
-        ocr = self._ensure_ocr()
-        ocr_res, _ = ocr(bgr)
+        with self._ocr_lock:
+            if self._scan_worker is not None and self._scan_worker.is_alive():
+                raise ScreenUnavailable("本地识别已超时，已停止操作。")
+            ocr_res, _ = self._ensure_ocr()(bgr)
         ocr_ms = (time.perf_counter() - t_ocr0) * 1000.0
 
         text_boxes: list[tuple[int, int, int, int]] = []

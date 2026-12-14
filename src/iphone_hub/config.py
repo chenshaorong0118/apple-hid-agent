@@ -40,6 +40,7 @@ class Config:
     mcp_port: int = 8766
     memory_enabled: bool = False
     memory_device: str = "default"
+    action_cache_enabled: bool = False
 
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
@@ -96,4 +97,5 @@ class Config:
             mcp_port=int(mcp_port) if len(mcp_port) <= 5 and mcp_port.isdecimal() else 0,
             memory_enabled=os.getenv("IPHONE_HUB_MEMORY_ENABLED", "").strip().lower() in {"1", "true"},
             memory_device=os.getenv("IPHONE_HUB_MEMORY_DEVICE", "default").strip(),
+            action_cache_enabled=os.getenv("IPHONE_HUB_ACTION_CACHE_ENABLED") == "1",
         )

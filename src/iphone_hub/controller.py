@@ -382,6 +382,7 @@ class HubController:
                         safety_confirm=self.cfg.safety_confirm if safety_confirm is None else bool(safety_confirm),
                         auto_orient=self.cfg.auto_orient,
                         landscape_orient=self.cfg.landscape_orient,
+                        action_cache_enabled=call_id is None and self.cfg.action_cache_enabled is True,
                     ),
                     jev=use_jev_obj,
                     stop_event=stop_event,

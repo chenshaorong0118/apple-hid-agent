@@ -116,6 +116,7 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
                 safety_confirm=False if args.auto_confirm else cfg.safety_confirm,
                 auto_orient=cfg.auto_orient,
                 landscape_orient=cfg.landscape_orient,
+                action_cache_enabled=cfg.action_cache_enabled is True,
             ),
             jev=jev,
         )
