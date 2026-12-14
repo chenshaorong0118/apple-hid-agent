@@ -5,7 +5,9 @@ import base64
 import json
 import threading
 import time
+from collections import deque
 from typing import Any, Callable
+from uuid import uuid4
 
 import websockets
 
@@ -24,6 +26,8 @@ from .voice_dsp import (
     pcm16_rms,
 )
 from .voice_prompts import VoiceCallConfig, build_call_instructions, perform_web_search
+
+_RETRY_DELAY_S = 5.0
 
 # The worker owns the returned stream; the bridge may be shared across calls.
 AudioStreamFactory = Callable[[str, AudioBridge], AudioStream]
@@ -80,12 +84,24 @@ class VoiceCallSession:
         self._ws: Any = None
         self._tx_queue: asyncio.Queue[bytes] | None = None
         self._gate = SmartAnswerGate()
+        self._core_tasks: list[asyncio.Task[None]] = []
+        self._tx_epoch = 0
+        self._tx_inflight = False
         self._response_active = False
+        self._response_id = ""
+        self._discard_response = False
+        # IDs are scoped to this one-shot session, not the wall-clock call label.
+        self._committed: set[str] = set()
+        self._responses: deque[str] = deque(maxlen=64)
+        self._transcribed: deque[str] = deque(maxlen=64)
+        self._pending_turn = ""
+        self._turn_retry: asyncio.Task[None] | None = None
         self._tool_tasks: set[asyncio.Task[None]] = set()
         self._end_call_task: asyncio.Task[None] | None = None
         self._ending_call = False
-        self._waiting_farewell_start = False
-        self._farewell_started = False
+        self._farewell_tag = ""
+        self._farewell_id: str | None = None
+        self._farewell_complete = False
         self._goodbye_done_ev: asyncio.Event | None = None
         # Resolve legacy voice.* routing overrides at call time.
         self._audio_bridge = audio_bridge if audio_bridge is not None else PipeWireAudioBridge(globals().__getitem__).for_call()
@@ -209,7 +225,14 @@ class VoiceCallSession:
         finally:
             # The worker is the sole closer, even on partial start or setup failure.
             self._stop_target = None
+            self._stop_req.set()
             self._clear_audio()
+            # This worker owns its loop. Include child tasks left by failed setup.
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             if self._audio_stream is not None:
                 try:
                     loop.run_until_complete(self._audio_stream.close())
@@ -220,7 +243,10 @@ class VoiceCallSession:
                 summary_path.write_text(json.dumps(self.snapshot(), ensure_ascii=False, indent=2), encoding="utf-8")
             except Exception:
                 pass
-            loop.close()
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                loop.close()
 
     def _build_session_update(self) -> dict[str, Any]:
         tools: list[dict[str, Any]] = [
@@ -307,8 +333,13 @@ class VoiceCallSession:
             ws_base = ws_base + "/realtime"
         return f"{ws_base}?model={self.cfg.model}"
 
+    def _transport_open(self) -> bool:
+        # A deadline can fire after EOF/failure but before FIRST_COMPLETED wakes.
+        return (self._ws is not None and not self._stop_req.is_set()
+                and not any(task.done() for task in self._core_tasks))
+
     async def _send_ws(self, payload: dict[str, Any]) -> None:
-        if self._ws is not None:
+        if self._transport_open():
             await self._ws.send(json.dumps(payload))
 
     async def _main(self) -> None:
@@ -366,19 +397,24 @@ class VoiceCallSession:
             if self.state == "live" and self.cfg.ai_speak_first:
                 await self._async_nudge("通话已经接通，请立刻自然地开口说你的第一句开场白。")
 
-            core_tasks = [
+            self._core_tasks = [
                 asyncio.create_task(self._ws_recv_loop(), name="ws-recv"),
                 asyncio.create_task(self._rx_audio_loop(), name="pw-rx"),
                 asyncio.create_task(self._tx_audio_loop(), name="pw-tx"),
             ]
-            self._stop_target = core_tasks[0]  # WS receiver; let _main unwind the other tasks.
+            self._stop_target = self._core_tasks[0]  # WS receiver; let _main unwind the other tasks.
             helper_tasks: list[asyncio.Task[None]] = []
             if self.cfg.audio_mode == "bluetooth":
                 helper_tasks.append(asyncio.create_task(self._bt_router_loop(), name="bt-route"))
             if self.check_ui_answered is not None and self.cfg.wait_for_answer:
                 helper_tasks.append(asyncio.create_task(self._ui_answer_loop(), name="ui-answer"))
 
-            done, pending = await asyncio.wait(core_tasks, return_when=asyncio.FIRST_COMPLETED)
+            done, pending = await asyncio.wait(self._core_tasks, return_when=asyncio.FIRST_COMPLETED)
+            self._clear_pending_turn()
+            if (self._tx_inflight or any(t.cancelled() or t.exception() for t in done)
+                    or (self.cfg.audio_mode == "bluetooth" and not self._stop_req.is_set())):
+                # Unexpected transport EOF is not permission to hang up the phone.
+                self._farewell_complete = False
             for t in list(pending) + helper_tasks:
                 t.cancel()
             await asyncio.gather(*pending, *helper_tasks, return_exceptions=True)
@@ -520,14 +556,29 @@ class VoiceCallSession:
                 if not pcm or not self._route_ready():
                     continue
                 self.ai_rms = pcm16_rms(pcm)
+            epoch = self._tx_epoch
+            self._tx_inflight = True
             try:
-                await self._audio_stream.write_pcm(pcm)
+                # A write may complete synchronously; yield between 20 ms slices.
+                # A barge-in cannot recall audio already handed to the driver.
+                for offset in range(0, len(pcm), FRAME_BYTES):
+                    if epoch != self._tx_epoch or not self._route_ready():
+                        break
+                    chunk = pcm[offset:offset + FRAME_BYTES]
+                    deadline = time.monotonic() + len(chunk) / (2 * SAMPLE_RATE)
+                    await self._audio_stream.write_pcm(chunk)
+                    await asyncio.sleep(max(0.0, deadline - time.monotonic()))
             except OSError as exc:
                 if self._stop_req.is_set():
                     return
                 raise RuntimeError(f"pw-cat TX: stream failed: {exc}") from exc
+            finally:
+                self._tx_inflight = False
 
     def _flush_tx_queue(self) -> None:
+        # An interruption, lost route or overrun also retires the old reply timer.
+        self._clear_pending_turn()
+        self._tx_epoch += 1
         if self._tx_queue is None:
             return
         while not self._tx_queue.empty():
@@ -545,6 +596,34 @@ class VoiceCallSession:
             self._flush_tx_queue()
             self._tx_queue.put_nowait(pcm)
 
+    def _clear_pending_turn(self) -> None:
+        self._pending_turn = ""
+        if self._turn_retry is not None:
+            self._turn_retry.cancel()
+            self._turn_retry = None
+
+    def _can_retry(self) -> bool:
+        return (self._transport_open() and self.gate_state == "live" and self._route_ready()
+                and not self._tool_tasks and not self._end_call_task and not self._ending_call)
+
+    async def _retry_unanswered(self, item_id: str, delay: float | None = None) -> None:
+        await asyncio.sleep(_RETRY_DELAY_S if delay is None else delay)
+        if (not item_id or self._pending_turn != item_id or self._turn_retry is not asyncio.current_task()
+                or not self._can_retry() or self._response_active):
+            return
+        # Consume before yielding. Never replay input, re-dial, or hang up on silence.
+        self._pending_turn = ""
+        self._emit("turn", phase="retry_unanswered")
+        await self._send_ws({"type": "response.create"})
+
+    def _is_farewell(self, response: dict[str, Any]) -> bool:
+        if not self._farewell_tag:
+            # Legacy local (no phone) callbacks may use event-only acknowledgements.
+            return self.cfg.audio_mode == "local" and not response
+        metadata = response.get("metadata")
+        return (bool(response.get("id")) and isinstance(metadata, dict)
+                and metadata.get("farewell") == self._farewell_tag)
+
     async def _ws_recv_loop(self) -> None:
         assert self._ws is not None
         async for raw in self._ws:
@@ -553,24 +632,65 @@ class VoiceCallSession:
             msg = json.loads(raw)
             etype = msg.get("type", "")
 
-            if etype == "response.created":
+            if etype == "input_audio_buffer.committed":
+                item_id = msg.get("item_id")
+                if isinstance(item_id, str) and item_id in self._committed:
+                    continue
+                self._clear_pending_turn()
+                # Bound memory without ever re-arming a duplicate after eviction.
+                # Beyond the cap, normal automatic VAD continues without retries.
+                if isinstance(item_id, str) and 0 < len(item_id) <= 256 and len(self._committed) < 4096:
+                    self._committed.add(item_id)
+                    if self._can_retry() and (not self._response_active or self._discard_response):
+                        self._pending_turn = item_id
+            elif etype == "response.created":
+                # Transcription is asynchronous and may finish AFTER the normal response.
+                response = msg.get("response") or {}
+                response_id = response.get("id", "")
+                if response_id and response_id in self._responses:
+                    continue
+                if response_id:
+                    self._responses.append(response_id)
+                self._clear_pending_turn()
+                if self._ending_call:
+                    # A VAD/tool reply can race the explicitly requested farewell.
+                    if self._farewell_id is not None or not self._is_farewell(response):
+                        continue
+                    self._farewell_id = response_id
                 self._response_active = True
-                if self._waiting_farewell_start:
-                    self._waiting_farewell_start = False
-                    self._farewell_started = True
+                self._response_id = response_id
+                self._discard_response = False
+                self._ai_delta_buf = ""
             elif etype == "response.done":
+                response = msg.get("response") or {}
+                if not self._response_active:
+                    # A final without a matching start cannot prove a missing reply.
+                    if response.get("id") not in self._responses:
+                        self._clear_pending_turn()
+                    continue
+                if response.get("id", "") != self._response_id:
+                    continue  # Late cancellation of an earlier reply.
                 self._response_active = False
-                if self._ending_call and self._farewell_started and self._goodbye_done_ev is not None:
+                self._discard_response = True
+                if (self._response_id == self._farewell_id and self._goodbye_done_ev is not None
+                        and not self._goodbye_done_ev.is_set()):
+                    self._farewell_complete = self._is_farewell(response) and (
+                        not response or response.get("status") == "completed"
+                    )
                     self._goodbye_done_ev.set()
             elif etype == "input_audio_buffer.speech_started":
                 if self._ending_call:
                     continue
-                # Caller barge-in: immediately clear playback queue and cancel ongoing AI speech
+                # VAD owns interrupt_response; a second cancel may hit the next turn.
+                self._discard_response = True
                 self._flush_tx_queue()
-                if self._response_active:
-                    await self._send_ws({"type": "response.cancel"})
-                    self._response_active = False
+            elif etype.startswith("response.") and (
+                self._discard_response or msg.get("response_id", "") != self._response_id
+            ):
+                continue  # No late audio, transcript or device action from a retired response.
             elif etype in ("response.audio.delta", "response.output_audio.delta"):
+                # Also suppress retries for legacy id-less audio without a start event.
+                self._clear_pending_turn()
                 b64 = msg.get("delta", "")
                 if b64:
                     await self._enqueue_audio(base64.b64decode(b64))
@@ -587,11 +707,21 @@ class VoiceCallSession:
             elif etype == "conversation.item.input_audio_transcription.completed":
                 text = (msg.get("transcript") or "").strip()
                 if text:
+                    item_id = msg.get("item_id")
+                    if isinstance(item_id, str) and item_id:
+                        if item_id in self._transcribed:
+                            continue
+                        self._transcribed.append(item_id)
+                    if (self._pending_turn and self._pending_turn == item_id
+                            and self._turn_retry is None and self._can_retry()):
+                        self._turn_retry = asyncio.create_task(self._retry_unanswered(self._pending_turn))
+                        self._turn_retry.add_done_callback(self._tool_done)
                     item = {"role": "caller", "text": text, "ts": round(time.time(), 2)}
                     with self._lock:
                         self.transcript.append(item)
                     self._emit("transcript", **item)
             elif etype == "response.function_call_arguments.done":
+                self._clear_pending_turn()
                 if msg.get("name") == "end_call":
                     if self._end_call_task is None:
                         self._end_call_task = asyncio.create_task(self._handle_tool_call(msg))
@@ -603,6 +733,7 @@ class VoiceCallSession:
                 err = msg.get("error") or {}
                 if err.get("code") == "response_cancel_not_active":
                     continue
+                self._clear_pending_turn()
                 self._emit("voice_error", error=str(err))
 
     def _tool_done(self, task: asyncio.Task[None]) -> None:
@@ -611,13 +742,16 @@ class VoiceCallSession:
             self._emit("tool_error", error=str(exc))
 
     async def _finish_tools(self) -> None:
+        self._clear_pending_turn()
         pending = list(self._tool_tasks)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
         # Closing the WebSocket wakes the receiver before device hangup completes.
         if self._end_call_task is not None:
-            if self.end_reason == "hfp_disconnected":
+            if self.end_reason == "hfp_disconnected" or not self._farewell_complete:
+                # EOF, stop or worker error before a matching successful farewell:
+                # never let a timer turn this into a native hang-up.
                 self._end_call_task.cancel()
                 await asyncio.gather(self._end_call_task, return_exceptions=True)
             else:
@@ -670,10 +804,7 @@ class VoiceCallSession:
                 if self._stop_req.is_set():
                     return
                 self.summary_text = summary
-                self.end_reason = "ai_completed"
             self._ending_call = True
-            self._waiting_farewell_start = True
-            self._farewell_started = False
             self._goodbye_done_ev = asyncio.Event()
             self._emit("ai_end_call", summary=summary)
             result = {
@@ -687,17 +818,31 @@ class VoiceCallSession:
                         "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result, ensure_ascii=False)},
                     }
                 )
-                await self._send_ws({"type": "response.create"})
+                self._farewell_tag = uuid4().hex
+                await self._send_ws({
+                    "type": "response.create", "response": {"metadata": {"farewell": self._farewell_tag}},
+                })
             # Wait for the NEW farewell response to start and complete, then drain Bluetooth SCO audio
             try:
                 await asyncio.wait_for(self._goodbye_done_ev.wait(), timeout=8.0)
             except asyncio.TimeoutError:
                 pass
             drain_deadline = time.perf_counter() + 5.0
-            while self._tx_queue is not None and not self._tx_queue.empty() and time.perf_counter() < drain_deadline:
+            while self._tx_inflight or (self._tx_queue is not None and not self._tx_queue.empty()):
+                if self._stop_req.is_set():
+                    return
+                if time.perf_counter() >= drain_deadline:
+                    self._farewell_complete = False
+                    break
                 await asyncio.sleep(0.05)
+            if not self._farewell_complete:
+                await self._async_stop("farewell_unconfirmed")
+                return
             await asyncio.sleep(0.85)
             if self._stop_req.is_set():
+                return
+            if not self._route_ready():
+                await self._async_stop("farewell_unconfirmed")
                 return
             await self._async_stop("ai_completed")
             if self.on_end_call is not None:
@@ -723,14 +868,16 @@ class VoiceCallSession:
             await self._send_ws({"type": "response.create"})
 
     async def _async_nudge(self, text: str) -> None:
-        if self._ws is None or not self._route_ready():
+        if self._ws is None or not self._route_ready() or self._ending_call:
             return
+        self._clear_pending_turn()
         self._emit("nudge", text=text)
         with self._lock:
             self.transcript.append({"role": "nudge", "text": text, "ts": round(time.time(), 2)})
-        if self._response_active:
-            await self._send_ws({"type": "response.cancel"})
+        if self._response_active and not self._discard_response:
+            self._discard_response = True
             self._flush_tx_queue()
+            await self._send_ws({"type": "response.cancel"})
         await self._send_ws(
             {
                 "type": "conversation.item.create",
@@ -752,6 +899,7 @@ class VoiceCallSession:
             self._emit("dtmf", digits=digits)
 
     async def _async_stop(self, reason: str) -> None:
+        self._clear_pending_turn()
         self._stop_req.set()
         with self._lock:
             if not self.end_reason:
