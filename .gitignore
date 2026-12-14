@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 runs/
+device-memory/
 *.log
 .DS_Store
 firmware/**/build/

@@ -32,9 +32,11 @@ def create_mcp(cfg: Config) -> Server:
 
     async def call_tool(ctx, params):
         # Do not block the event loop (notably phone_stop) waiting on daemon I/O.
-        result, jpeg = await anyio.to_thread.run_sync(invoke, cfg, daemon, params.name, params.arguments or {})
+        result, images = await anyio.to_thread.run_sync(invoke, cfg, daemon, params.name, params.arguments or {})
         content = [types.TextContent(text=json.dumps(result, ensure_ascii=False))]
-        if jpeg is not None:
+        if isinstance(images, bytes):
+            images = [images]
+        for jpeg in images or ():
             content.append(types.ImageContent(data=base64.b64encode(jpeg).decode("ascii"), mime_type="image/jpeg"))
         return types.CallToolResult(content=content, structured_content=result, is_error=not result["ok"])
 

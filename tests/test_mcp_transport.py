@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -53,6 +54,36 @@ def hub(tmp_path):
             worker.join(2)
 
 
+async def _check_step_a(client):
+    async def call(name, **args):
+        response = await client.call_tool(name, args)
+        assert not response.is_error, response.structured_content
+        return response
+
+    def ids(frame):
+        return {k: frame[k] for k in ("control_epoch", "frame_id")}
+
+    first = (await call("phone_screen")).structured_content
+    action = await call("phone_tap", **ids(first), x=10, y=20, return_screen=True)
+    assert action.content[1].mime_type == "image/jpeg"
+    fresh = action.structured_content["screen"]
+    assert fresh["status"] == "ready" and fresh["frame_id"] != first["frame_id"]
+    lease = (await call("phone_lease", operation="acquire", control_epoch=fresh["control_epoch"],
+                        allow_list=True)).structured_content
+    current = (await call("phone_screen")).structured_content
+    batch = await call("phone_read_list", **ids(current), max_pages=2, lease_id=lease["lease_id"])
+    assert batch.content[1].mime_type == "image/jpeg"
+    assert batch.structured_content["reason"] == "unchanged" and batch.structured_content["swipes"] == 1
+    await call("phone_lease", operation="release", control_epoch=lease["control_epoch"], lease_id=lease["lease_id"])
+    for name, payload in [
+        ("phone_memory_list", {}),
+        ("phone_memory_read", {"page": "about-you"}),
+        ("phone_memory_write", {"page": "about-you", "revision": "new", "summary": "offline"}),
+    ]:
+        response = await client.call_tool(name, payload)
+        assert response.is_error and response.structured_content == {"ok": False, "error": "disabled"}
+
+
 def test_stdio_cli_to_mock_daemon_without_model_key(hub, tmp_path):
     cfg, ctrl, hid = hub
 
@@ -60,7 +91,7 @@ def test_stdio_cli_to_mock_daemon_without_model_key(hub, tmp_path):
         child = StdioServerParameters(command=sys.executable, args=CMD, cwd=tmp_path,
                                       env=_environment(tmp_path, WEB_PORT=str(cfg.web_port)))
         async with Client(child, read_timeout_seconds=20) as client:
-            assert len((await client.list_tools()).tools) == 12
+            assert len((await client.list_tools()).tools) == 17
             result = await client.call_tool("phone_screen")
             assert result.content[1].mime_type == "image/jpeg"
             ids = {k: result.structured_content[k] for k in ("frame_id", "control_epoch")}
@@ -74,6 +105,8 @@ def test_stdio_cli_to_mock_daemon_without_model_key(hub, tmp_path):
             assert not (await client.call_tool("phone_stop")).is_error
             assert (await client.call_tool("phone_home", home)).is_error
             assert hid.history == ["w:你好🍎", "home"]
+            ctrl._screen._full.fill(140)
+            await _check_step_a(client)
 
     asyncio.run(check())
 
@@ -90,10 +123,11 @@ def test_streamable_http_cli_real_client(hub, tmp_path):
         headers = {"Authorization": f"Bearer {TOKEN}", "Origin": f"http://127.0.0.1:{port}"}
         async with httpx2.AsyncClient(headers=headers, trust_env=False) as http:
             async with Client(streamable_http_client(url, http_client=http), read_timeout_seconds=10) as client:
-                assert len((await client.list_tools()).tools) == 12
+                assert len((await client.list_tools()).tools) == 17
                 status = await client.call_tool("phone_status")
                 assert status.structured_content["ready"] is True
                 assert (await client.call_tool("phone_call_status", {"include_transcript": "true"})).is_error
+                await _check_step_a(client)
 
     with subprocess.Popen([sys.executable, *CMD, "--transport", "streamable-http"], env=env, cwd=tmp_path,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
@@ -144,7 +178,8 @@ def test_fail_closed_configuration_and_endpoint_allowlist():
             create_mcp(Config(web_host=host))
     client = MCPDaemon(Config())
     for path, data in (("/api/run", {}), ("/api/hid", {}), ("/api/kvm/input", None),
-                       ("/api/kvm/status", {}), ("http://example.org", None)):
+                       ("/api/kvm/status", {}), ("/api/kvm/memory/owner", {}), ("/api/kvm/lease", None),
+                       ("/api/kvm/memory/read?token=x", {}), ("http://example.org", None)):
         with pytest.raises(ValueError):
             client.request(path, data)
 
@@ -216,3 +251,52 @@ def test_mock_voice_session_transcript_is_opt_in_before_and_after_stop(hub):
             assert not hid.history
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("web_token", ["", WEB])
+def test_memory_owner_requires_configured_explicit_web_bearer(web_token, monkeypatch):
+    # The owner operation is not on MCPDaemon's allowlist. Browser credentials
+    # and query-string tokens must also fail, even on an otherwise trusted host.
+    calls = []
+    def record(*args, **kwargs):
+        calls.append(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr("iphone_hub.server.DeviceMemory.handle", record)
+    ctrl = HubController(Config(web_api_token=web_token), mock=True, hid=MockHID())
+    with create_server(ctrl, port=0) as server:
+        worker = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
+        worker.start()
+        path = "/api/kvm/memory/owner"
+        auth = {"Authorization": "Bearer " + WEB}
+
+        def request(path, **headers):
+            conn = HTTPConnection(*server.server_address, timeout=3)
+            try:
+                if path == "/":
+                    conn.request("GET", path, headers=headers)
+                else:
+                    conn.request("POST", path, b"{}", {"Content-Type": "application/json", **headers})
+                res = conn.getresponse()
+                res.read()
+                return res.status, res.getheader("Set-Cookie")
+            finally:
+                conn.close()
+
+        try:
+            assert request(path)[0] in (401, 403)
+            assert request(path + "?token=" + WEB)[0] == 403
+            assert request(path, Host="other.invalid", **auth)[0] == 403
+            assert request(path, Origin="https://other.invalid", **auth)[0] == 403
+            assert request(path, **{"Sec-Fetch-Site": "cross-site", **auth})[0] == 403
+            if web_token:
+                cookie = request("/", **auth)[1].split(";")[0]
+                assert request(path, Cookie=cookie)[0] == 403
+                assert request(path, Cookie=cookie, **auth)[0] == 403
+            assert not calls
+            assert request(path, **auth)[0] == (200 if web_token else 403)
+            assert calls == ([{"owner": True}] if web_token else [])
+        finally:
+            server.shutdown()
+            worker.join(2)
+            ctrl.close()

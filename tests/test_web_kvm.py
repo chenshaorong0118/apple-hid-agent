@@ -447,3 +447,41 @@ def test_observed_generation_fence_after_same_sample_before_write(hub, tmp_path)
     with patch.object(screen, "live_jpeg", another_reader_observed_disconnect), pytest.raises(ControlDenied):
         hub.manual.execute(command)
     assert not hub._hid.history
+
+
+def test_read_only_lease_blocks_legacy_routes_and_unrestricted_input(hub):
+    with serving(hub) as request:
+        epoch = request("/api/kvm/status")[2]["control_epoch"]
+        code, _, lease = request("/api/kvm/lease", {
+            "operation": "acquire", "control_epoch": epoch, "label": "检查菜单", "allow_list": True,
+        })
+        assert code == 200
+        for route in ("/api/status", "/api/kvm/status"):
+            code, _, data = request(route)
+            assert code == 200 and data["lease"] == {"read_only": True, "label": "检查菜单"}
+            assert lease["lease_id"] not in str(data)
+        assert request("/api/hid", {"action": "status"})[2]["ok"]
+        code, headers, _ = request("/api/kvm/frame")
+        assert code == 200
+        for action in [
+            dict(action="tap", x=100, y=500), dict(action="type", text="input"),
+            dict(action="swipe", x1=500, y1=750, x2=500, y2=250),
+            dict(action="pinch", cx=500, cy=500, r1=20, r2=200),
+        ]:
+            assert request("/api/kvm/input", {**action, **ticket(headers)})[0] == 409
+        assert request("/api/kvm/input", {"action": "home", "control_epoch": lease["control_epoch"]})[0] == 409
+        assert request("/api/hid", {"action": "home"})[2]["ok"] is False
+        assert request("/api/hid", {"action": "auto_orient"})[2]["ok"] is False
+        assert request("/api/run", {"goal": "blocked"})[0] == 409
+        with patch.object(hub, "audio") as audio, patch.object(hub, "test_web_search") as search:
+            for endpoint in ("bt-pair", "bt-route", "search-test"):
+                assert request("/api/audio/" + endpoint, {})[0] == 409
+            audio.enable_pairing.assert_not_called()
+            audio.ensure_route.assert_not_called()
+            search.assert_not_called()
+        for endpoint in ("start", "nudge", "dtmf", "open-gate", "stop", "hangup"):
+            result = request("/api/call/" + endpoint, {"brief": "blocked", "hangup_device": True})[2]
+            assert not result["ok"] and result["read_only"] is True
+        assert not hub._hid.history
+        assert request("/api/kvm/stop", {})[2]["device_hangup_requested"] is False
+        assert "lease" not in request("/api/status")[2]

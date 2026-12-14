@@ -8,7 +8,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -132,6 +132,44 @@ class LiveJPEG:
     generation: str
     width: int
     height: int
+
+
+def wait_settled_jpeg(
+    read: Callable[[], LiveJPEG], *, after_ns: int, generation: str, dimensions: tuple[int, int] | None,
+    deadline: float, stable_ms: int = 320,
+) -> LiveJPEG:
+    """Wait for a *producer* sample after dispatch, never a re-encoded preview.
+
+    One new VFR sample is sufficient if it remains live throughout the quiet
+    window. Unlike wait_settled(), never return an animation at the deadline.
+    The caller's read guard also checks cancellation and lease ownership.
+    """
+    reference = None
+    stable_at = deadline
+    newest_ns = 0
+    while time.perf_counter() < deadline:
+        frame = read()
+        dims = (frame.width, frame.height)
+        if dimensions is None:
+            dimensions = dims  # Home can wake a display without a preceding ticket.
+        if (frame.generation != generation or dims != dimensions or frame.mtime_ns < newest_ns
+                or not 0 <= time.time_ns() - frame.mtime_ns <= MAX_FRAME_AGE_S * 1e9):
+            raise ScreenUnavailable("Display changed or expired")
+        newest_ns = frame.mtime_ns
+        if newest_ns > after_ns:
+            # Keep the actual JPEG and its original timestamp. Compare against
+            # the last transition, not the last poll (slow drags accumulate).
+            bgr = cv2.imdecode(np.frombuffer(frame.raw, np.uint8), cv2.IMREAD_REDUCED_COLOR_4)
+            if bgr is None or bgr.max() < 8:
+                raise ScreenUnavailable("Invalid frame")
+            if reference is None or frames_changed(reference, bgr)[0]:
+                reference = bgr
+                stable_at = time.perf_counter() + stable_ms / 1000
+            now = time.perf_counter()
+            if stable_at <= now < deadline and 0 <= time.time_ns() - newest_ns <= MAX_FRAME_AGE_S * 1e9:
+                return frame
+        time.sleep(max(0.0, min(0.1, min(stable_at, deadline) - time.perf_counter())))
+    raise FrameTimeout("No new settled frame")
 
 
 class UxPlayScreen:
@@ -288,7 +326,10 @@ class UxPlayScreen:
         return str(self._after_ns)
 
     def live_jpeg(self) -> LiveJPEG:
-        running, connected, sample = self._snapshot()
+        return self.live_jpeg_before(None)
+
+    def live_jpeg_before(self, deadline: float | None) -> LiveJPEG:
+        running, connected, sample = self._snapshot(deadline)
         dims = jpeg_dimensions(sample.raw) if sample.raw else None
         if (running is not True or connected is not True or sample.state != "live" or
                 not dims or not sample.raw or sample.mtime_ns is None or

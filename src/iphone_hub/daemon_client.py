@@ -50,7 +50,11 @@ class MCPDaemon:
     """One local attempt per request. Never follow redirects, use proxies or fall back to HID."""
 
     _GET = {"/api/kvm/status", "/api/kvm/frame", "/api/audio/status"}
-    _POST = {"/api/kvm/input", "/api/kvm/stop", "/api/call/start", "/api/call/nudge", "/api/call/hangup"}
+    _POST = {
+        "/api/kvm/input", "/api/kvm/stop", "/api/call/start", "/api/call/nudge", "/api/call/hangup",
+        "/api/kvm/read-list", "/api/kvm/lease",
+        "/api/kvm/memory/list", "/api/kvm/memory/read", "/api/kvm/memory/write",
+    }
 
     def __init__(self, cfg: Config) -> None:
         if cfg.web_host not in {"127.0.0.1", "localhost"} or not 1 <= cfg.web_port <= 65535:
@@ -69,7 +73,7 @@ class MCPDaemon:
         conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=10)
         try:
             conn.request("GET" if payload is None else "POST", path,
-                         body=None if payload is None else json.dumps(payload).encode(), headers=headers)
+                         body=None if payload is None else json.dumps(payload, ensure_ascii=False).encode(), headers=headers)
             response = conn.getresponse()
             if response.status != 200 and not 400 <= response.status < 500:
                 raise ValueError("Unexpected daemon status")
@@ -91,6 +95,8 @@ class MCPDaemon:
             if not isinstance(result, dict):
                 raise ValueError("Expected daemon object")
             if response.status != 200:
+                if path.startswith("/api/kvm/memory/"):
+                    return {"ok": False, "error": result.get("error")}  # Filtered by MCP output schema.
                 return {"ok": False, "outcome_unknown": result.get("outcome_unknown") is True}
             return result
         finally:

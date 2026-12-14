@@ -5,7 +5,8 @@ import sys
 import threading
 import time
 from collections import deque
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -25,6 +26,7 @@ from .screen import (
     MAX_FRAME_AGE_S, MockScreen, ScreenUnavailable, UxPlayScreen, frames_changed, require_live_screen,
     resize_to_width, screen_status,
 )
+from .task_lease import LeaseDenied, TaskLease
 from .telemetry import RunLogger
 from .uitree import UITreeBuilder
 from .voice import AudioStreamFactory, VoiceCallConfig, VoiceCallSession, perform_web_search
@@ -43,6 +45,18 @@ def _dependency(name: str) -> Any:
     server = sys.modules.get(f"{__package__}.server")
     legacy = getattr(server, name, _DEFAULTS[name])
     return globals()[name] if legacy is _DEFAULTS[name] else legacy
+
+
+def _voice_write(method: Callable) -> Callable:
+    """Check before any voice side effects, not only the eventual device tap."""
+    @wraps(method)
+    def guarded(self: HubController, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            with self.lease.mutation():
+                return method(self, *args, **kwargs)
+        except LeaseDenied as exc:
+            return {"ok": False, "read_only": True, "error": str(exc)}
+    return guarded
 
 
 class HubController:
@@ -90,6 +104,7 @@ class HubController:
         self._events: deque[dict[str, Any]] = deque(maxlen=200)
 
         self.manual = ManualControl(self)
+        self.lease = TaskLease(self)
         self._call_lock = threading.Lock()
         self._call: VoiceCallSession | None = None
         self._dial_run_id: str | None = None
@@ -161,11 +176,13 @@ class HubController:
                 "error": str(exc),
             }
         with self._job_lock:
+            lease = self.lease.status_locked()
             job = dict(self._job_state)
             events = list(self._events)[-40:]
         audio = self.get_audio_status()
         screen_st = screen_status(self._screen)
         return {
+            **({"lease": lease} if lease else {}),
             "screen": screen_st,
             "hid": hid_st,
             "ready": bool(screen_st.get("airplay_connected") is True and screen_st.get("has_frame") is True
@@ -452,6 +469,7 @@ class HubController:
             break
         raise RuntimeError("语音会话未就绪或已停止，未拨号")
 
+    @_voice_write
     def start_call(
         self,
         *,
@@ -563,6 +581,7 @@ class HubController:
             "dial": dial_result,
         }
 
+    @_voice_write
     def stop_call(self, reason: str = "stopped_by_user", *, hangup_device: bool = False) -> dict[str, Any]:
         epoch = self.manual.epoch
         with self._call_lock:
@@ -778,6 +797,7 @@ class HubController:
             return {**result, "error": "Call still active; no blind fallback"}
         return _stop("No hangup control detected; hangup not confirmed")
 
+    @_voice_write
     def open_call_gate(self) -> dict[str, Any]:
         with self._call_lock:
             if self._call is None:
@@ -785,6 +805,7 @@ class HubController:
             ok = self._call.open_gate_now("manual")
             return {"ok": ok, "call_id": self._call.call_id}
 
+    @_voice_write
     def nudge_call(self, text: str) -> dict[str, Any]:
         with self._call_lock:
             if self._call is None:
@@ -792,6 +813,7 @@ class HubController:
             ok = self._call.nudge(text)
             return {"ok": ok, "call_id": self._call.call_id}
 
+    @_voice_write
     def dtmf_call(self, digits: str) -> dict[str, Any]:
         with self._call_lock:
             if self._call is None:

@@ -38,6 +38,8 @@ class Config:
     web_allow_insecure_no_auth: bool = False
     mcp_bearer_token: str = field(default="", repr=False)
     mcp_port: int = 8766
+    memory_enabled: bool = False
+    memory_device: str = "default"
 
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
@@ -92,4 +94,6 @@ class Config:
             web_port=int(os.getenv("WEB_PORT", "8765")),
             mcp_bearer_token=os.getenv("MCP_BEARER_TOKEN", "").strip(),
             mcp_port=int(mcp_port) if len(mcp_port) <= 5 and mcp_port.isdecimal() else 0,
+            memory_enabled=os.getenv("IPHONE_HUB_MEMORY_ENABLED", "").strip().lower() in {"1", "true"},
+            memory_device=os.getenv("IPHONE_HUB_MEMORY_DEVICE", "default").strip(),
         )

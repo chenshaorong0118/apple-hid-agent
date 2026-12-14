@@ -1,9 +1,12 @@
 """Strict MCP schemas, dispatch, privacy and uncertain device outcomes, entirely offline."""
 
 import asyncio
+import base64
 import json
+import time
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 pytest.importorskip("mcp")
@@ -13,6 +16,7 @@ from mcp import Client
 from iphone_hub.config import Config
 from iphone_hub.mcp_server import create_mcp
 from iphone_hub.mcp_tools import invoke
+from iphone_hub.screen import encode_jpeg
 
 IDS = {"frame_id": "a" * 32, "control_epoch": "1" * 32}
 
@@ -21,13 +25,21 @@ def test_sdk_registry_closed_schemas_and_safe_errors():
     async def exercise():
         async with Client(create_mcp(Config())) as client:
             tools = (await client.list_tools()).tools
-            assert len(tools) == 12
+            assert len(tools) == 17
             schemas = {t.name: t.input_schema for t in tools}
             assert set(schemas) == {
                 "phone_screen", "phone_status", "phone_tap", "phone_swipe", "phone_multitouch",
                 "phone_type", "phone_home", "phone_call_start", "phone_call_nudge",
                 "phone_call_status", "phone_call_hangup", "phone_stop",
+                "phone_read_list", "phone_lease", "phone_memory_list", "phone_memory_read", "phone_memory_write",
             }
+            for name, schema in schemas.items():
+                flag = schema["properties"].get("return_screen")
+                if name in {"phone_tap", "phone_swipe", "phone_multitouch", "phone_type", "phone_home"}:
+                    assert flag["default"] is False and flag["type"] == "boolean"
+                    assert "return_screen" not in schema["required"]
+                else:
+                    assert flag is None
             for schema in schemas.values():
                 assert schema["type"] == "object" and schema["additionalProperties"] is False
             opt = schemas["phone_call_status"]["properties"]["include_transcript"]
@@ -63,6 +75,20 @@ def test_sdk_registry_closed_schemas_and_safe_errors():
     ("phone_status", {"include_transcript": True}),
     ("phone_stop", {"path": "/api/run"}),
     ("phone_memory", {}),
+    ("phone_home", {"control_epoch": IDS["control_epoch"], "return_screen": 1}),
+    ("phone_swipe", {**IDS, "x1": 0, "x2": 1, "y1": 2, "y2": 3, "return_screen": "true"}),
+    ("phone_read_list", {**IDS, "direction": "right"}),
+    ("phone_read_list", {**IDS, "max_pages": True}),
+    ("phone_read_list", {**IDS, "max_pages": 5}),
+    ("phone_read_list", {**IDS, "allow_list": True}),
+    ("phone_read_list", {**IDS, "x": 10}),
+    ("phone_lease", {"operation": "acquire", "control_epoch": IDS["control_epoch"], "allow_list": 1}),
+    ("phone_lease", {"operation": "release", "control_epoch": IDS["control_epoch"]}),
+    ("phone_memory_read", {"page": "wechat", "query": "same"}),
+    ("phone_memory_read", {"page": "../wechat"}),
+    ("phone_memory_write", {"page": "wechat", "revision": "new", "locked": False}),
+    ("phone_memory_write", {"page": "wechat", "revision": "new", "lines": [{"text": "x", "locked": True}]}),
+    ("phone_memory_write", {"page": "wechat", "revision": "new", "lines": [{"text": "x", "author": "owner"}]}),
 ])
 def test_invalid_arguments_never_reach_daemon(name, args):
     daemon = Mock()
@@ -150,3 +176,97 @@ def test_ambiguous_input_never_echoed_or_replayed(uncertain):
     result, _ = invoke(Config(), daemon, "phone_type", {**IDS, "text": "private"})
     assert not result["ok"] and result["outcome_unknown"] and "private" not in str(result)
     assert daemon.request.call_count == 1
+
+
+def _page(color, age=0):
+    jpg = encode_jpeg(np.full((50, 30, 3), color, dtype=np.uint8))
+    return {"width": 30, "height": 50, "generation": "10", "age_ms": 1, "cmd": "private",
+            "jpeg_base64": base64.b64encode(jpg).decode(), "captured_ns": time.time_ns() - age * 10**9}
+
+
+def test_return_screen_is_opt_in_and_observation_failure_cannot_undo_ack():
+    endpoint = Mock()
+    cfg = Config()
+    ids = {"control_epoch": IDS["control_epoch"], "frame_id": "c" * 32}
+    screen = {"status": "ready", **_page(80), **ids}
+    ack = {"ok": True, "outcome_unknown": False, "action": "tap", "screen": screen}
+    endpoint.request.return_value = ack
+    args = {**IDS, "x": 30, "y": 40}
+    assert invoke(cfg, endpoint, "phone_tap", {**args, "return_screen": False}) == ({"ok": True}, None)
+    endpoint.request.assert_called_once_with("/api/kvm/input", {**args, "action": "tap", "hold_ms": 45})
+    args["return_screen"] = True
+    endpoint.request.side_effect = lambda *_: {**ack, "screen": {**screen, "captured_ns": time.time_ns()}}
+    result, image = invoke(cfg, endpoint, "phone_tap", args)
+    assert result["ok"] and result["screen"]["frame_id"] == ids["frame_id"]
+    assert image == base64.b64decode(screen["jpeg_base64"]) and "private" not in str(result)
+    for corrupted in ({"captured_ns": 1}, {"width": 1}, {"jpeg_base64": "bad"}, {"status": "private"},
+                      {"frame_id": IDS["frame_id"]}, {"control_epoch": "b" * 32}):
+        endpoint.request.side_effect = lambda *_: {**ack, "screen": {**screen, "captured_ns": time.time_ns(), **corrupted}}
+        result, image = invoke(cfg, endpoint, "phone_tap", args)
+        assert result == {"ok": True, "screen": {"status": "unavailable"}} and image is None
+    endpoint.request.side_effect = None
+    endpoint.request.return_value = {**ack, "outcome_unknown": True}
+    endpoint.request.reset_mock()
+    result, image = invoke(cfg, endpoint, "phone_tap", args)
+    assert result["outcome_unknown"] and result["screen"]["status"] == "unavailable" and image is None
+    endpoint.request.assert_called_once()
+
+
+def test_multi_image_result_and_expiring_only_the_terminal_ticket(monkeypatch):
+    first, second = _page(20, 5), _page(200)
+    ticket = {**IDS, "frame_id": "b" * 32, "index": 1, **second}
+    result = {"ok": True, "frames": [first, second], "final": ticket,
+              "reason": "max_pages", "outcome_unknown": False, "pages": 2, "swipes": 1}
+    endpoint = Mock()
+    endpoint.request.return_value = result
+    monkeypatch.setattr("iphone_hub.mcp_server.MCPDaemon", lambda cfg: endpoint)
+
+    async def check():
+        async with Client(create_mcp(Config())) as client:
+            reply = await client.call_tool("phone_read_list", {**IDS, "max_pages": 2})
+            assert not reply.is_error and len(reply.content) == 3
+            assert [i.data for i in reply.content[1:]] == [first["jpeg_base64"], second["jpeg_base64"]]
+            assert reply.structured_content["final"]["frame_id"] == ticket["frame_id"]
+            assert "private" not in reply.content[0].text and "jpeg_base64" not in reply.content[0].text
+
+    asyncio.run(check())
+    result["final"] = {**ticket, "index": 0}
+    reply, images = invoke(Config(), endpoint, "phone_read_list", IDS)
+    assert not reply["ok"] and reply["final"] is None and len(images) == 2
+    result.update(ok=False, outcome_unknown=True, reason="unknown", final=ticket)
+    reply, images = invoke(Config(), endpoint, "phone_read_list", IDS)
+    assert reply["outcome_unknown"] and reply["final"] is None and len(images) == 2
+    endpoint.request.side_effect = TimeoutError("private")
+    endpoint.request.reset_mock()
+    reply, images = invoke(Config(), endpoint, "phone_read_list", IDS)
+    assert reply["outcome_unknown"] and reply["final"] is None and images is None
+    assert "private" not in str(reply)
+    endpoint.request.assert_called_once()
+
+
+def test_memory_api_keeps_errors_and_index_minimal():
+    endpoint = Mock()
+    endpoint.request.return_value = {"ok": False, "error": "private", "text": "private"}
+    assert invoke(Config(), endpoint, "phone_memory_list", {}) == ({"ok": False, "error": "refused"}, None)
+    endpoint.request.return_value = {"ok": True, "pages": [{"page": "app", "summary": "layout"}],
+                                     "lines": ["private"], "authorization": "private"}
+    result, _ = invoke(Config(), endpoint, "phone_memory_list", {})
+    assert result == {"ok": True, "pages": [{"page": "app", "summary": "layout"}]}
+
+
+def test_mcp_only_secrets_not_reflected_through_labels_or_notes():
+    cfg = Config(mcp_bearer_token="private-synthetic")
+    daemon = Mock()
+    requests = [
+        ("phone_lease", {"operation": "acquire", "control_epoch": IDS["control_epoch"],
+                         "label": cfg.mcp_bearer_token}),
+        ("phone_memory_write", {"page": "about-you", "revision": "new",
+                                "lines": [{"text": cfg.mcp_bearer_token}]}),
+    ]
+    for name, args in requests:
+        result, _ = invoke(cfg, daemon, name, args)
+        assert result["ok"] is False and cfg.mcp_bearer_token not in str(result)
+    daemon.request.assert_not_called()
+    daemon.request.return_value = {"ok": False, "read_only": True, "error": "private"}
+    result, _ = invoke(cfg, daemon, "phone_call_hangup", {})
+    assert result == {"ok": False, "hung_up": None, "outcome_unknown": False, "error": "read_only"}

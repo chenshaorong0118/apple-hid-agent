@@ -27,3 +27,19 @@ jobs:
         run: node --test tests/*.cjs
       - name: Syntax check
         run: uv run --no-sync python -m compileall -q src tests
+
+  mcp-no-ocr:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Isolate the new MCP paths without OCR or the second cv2 provider
+        run: |
+          uv sync --locked --extra dev --extra mcp --python 3.12 --no-install-project \
+            --no-install-package rapidocr-onnxruntime --no-install-package onnxruntime \
+            --no-install-package opencv-python
+          .venv/bin/python -c "import cv2, mcp, importlib.util as u; assert not any(u.find_spec(x) for x in ('rapidocr_onnxruntime', 'onnxruntime'))"
+      - name: Exercise the real MCP and daemon interfaces, synthetic devices only
+        run: .venv/bin/python -m pytest -q tests/test_mcp_*.py tests/test_web_kvm.py tests/test_device_memory.py tests/test_task_lease.py

@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
+import base64
 import secrets
 import threading
 import time
 import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 import cv2
 import numpy as np
 
-from .screen import MAX_FRAME_AGE_S, LiveJPEG, screen_status
+from .screen import MAX_FRAME_AGE_S, FrameTimeout, LiveJPEG, screen_status, wait_settled_jpeg
 
 if TYPE_CHECKING:
     from .controller import HubController
+    from .ports import HIDActuator
 
 MAX_TEXT_UNITS = 128
 HOLD_MIN_MS, HOLD_MAX_MS = 10, 1000
@@ -25,6 +27,9 @@ _MAX_AGE_NS = int(MAX_FRAME_AGE_S * 1e9)
 _TICKET_TTL_NS = 15_000_000_000
 _VISUAL_MAD_THRESHOLD = 12.0
 _MAX_TICKETS = 64
+_MAX_RAW_BYTES = 1400 * 1024  # Includes all pages; leave JSON + base64 overhead below 2 MiB.
+_LIST_BUDGET_S = 8.0
+_SETTLE_TIMEOUT_S = 1.8
 
 
 class ControlDenied(RuntimeError):
@@ -72,7 +77,7 @@ def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
         args = ()
     else:
         raise ValueError
-    if payload.keys() - expected:
+    if type(payload.get("return_screen", False)) is not bool or payload.keys() - expected - {"return_screen"}:
         raise ValueError
     return action, args
 
@@ -152,12 +157,20 @@ class ManualControl:
         """Called inside start_run's existing job lock, before publishing a new run."""
         if self._busy():
             return False
+        try:
+            self._hub.lease.check_locked()
+        except ControlDenied:
+            return False
         self._retire()
         return True
 
     @contextmanager
-    def reserve(self, epoch: str | None = None, frame_id: str | None = None) -> Iterator[tuple[str, _Ticket | None]]:
+    def reserve(
+        self, epoch: str | None = None, frame_id: str | None = None, *,
+        list_request: bool = False, lease_id: str | None = None,
+    ) -> Iterator[tuple[str, _Ticket | None]]:
         with self._lock:
+            self._hub.lease.check_locked(list_request=list_request, lease_id=lease_id)
             if self._busy():
                 raise ControlDenied("Controller busy; input not queued")
             if epoch is not None and epoch != self._epoch:
@@ -179,12 +192,21 @@ class ManualControl:
                 self._writing = False
 
     def hid_status(self) -> dict[str, Any]:
-        with self._serial:
+        # A list holds admission across all pages. Status must not queue behind it.
+        if not self._serial.acquire(blocking=False):
+            return {"ok": False, "busy": True, "ble_connected": None}
+        try:
             return self._hub._get_hid().status_info()
+        finally:
+            self._serial.release()
 
     def status(self) -> dict[str, Any]:
+        with self._lock:
+            revision = self._revision
+        probing_busy = False
         try:
             st = self.hid_status()
+            probing_busy = st.get("busy") is True
             ble = st.get("ok") is True and st.get("ble_connected") is True
         except Exception:
             ble = False
@@ -194,22 +216,26 @@ class ManualControl:
         age = screen.get("frame_age_ms")
         age = round(age) if type(age) in (int, float) and 0 <= age < 1e12 else None
         with self._lock:
-            busy = self._busy()
+            lease = self._hub.lease.status_locked()
+            busy = self._busy() or probing_busy
             live = (connected and screen.get("has_frame") is True and age is not None
                     and age <= MAX_FRAME_AGE_S * 1000 and time.time_ns() - age * 1_000_000 > self._after_unknown_ns)
-            if not live or not ble:
+            if revision == self._revision and (not live or (not ble and not probing_busy)):
                 self._retire()
             return {
+                **({"lease": lease} if lease else {}),
                 "ok": True, "control_epoch": self._epoch, "busy": busy, "ble_connected": ble,
                 "ready": live and ble and not busy,
                 "screen": {"ready": live, "connected": connected, "age_ms": age,
                            "generation": generation if isinstance(generation, str) and generation.isdecimal() else None},
             }
 
-    def _read_frame(self) -> LiveJPEG:
+    def _read_frame(self, deadline: float | None = None) -> LiveJPEG:
         # Backends without atomic sampling cannot authorize manual control.
         try:
-            frame = self._hub._screen.live_jpeg()
+            screen = self._hub._screen
+            bounded = getattr(screen, "live_jpeg_before", None)
+            frame = bounded(deadline) if deadline is not None and bounded else screen.live_jpeg()
             if (frame.mtime_ns > self._after_unknown_ns and frame.generation.isascii()
                     and frame.generation.isdecimal() and 0 < frame.width and 0 < frame.height):
                 return frame
@@ -224,6 +250,7 @@ class ManualControl:
 
     def frame(self) -> tuple[bytes, dict[str, str]]:
         with self._lock:
+            self._hub.lease.status_locked()
             if self._busy():
                 raise ControlDenied("Controller busy")
             revision = self._revision
@@ -231,6 +258,7 @@ class ManualControl:
         ticket = _Ticket.observe(frame)
         frame_id = secrets.token_hex(16)
         with self._lock:
+            self._hub.lease.status_locked()
             age = time.time_ns() - ticket.mtime_ns
             if self._revision != revision or not self._current(ticket) or not 0 <= age <= _MAX_AGE_NS:
                 raise ControlDenied("Observation invalidated; observe again")
@@ -243,44 +271,229 @@ class ManualControl:
                 "X-Frame-Width": str(ticket.width), "X-Frame-Height": str(ticket.height),
             }
 
+    def _prepare(
+        self, action: str, ticket: _Ticket | None, deadline: float | None = None,
+    ) -> tuple[HIDActuator, LiveJPEG | None]:
+        # No status polling can slip a second serial probe between this check and the write.
+        try:
+            hid = self._hub._get_hid()
+            st = hid.status_info()
+            if st.get("ok") is not True or st.get("ble_connected") is not True:
+                raise ValueError
+        except Exception:
+            raise ControlDenied("BLE unavailable") from None
+        frame = None
+        if ticket is not None:
+            orient = st.get("orient")
+            if action != "type" and (type(orient) is not int or not 0 <= orient <= 3 or
+                                     (orient in (1, 3)) != (ticket.width > ticket.height)):
+                raise ControlDenied("HID orientation mismatch; align and observe again")
+            frame = self._read_frame(deadline)
+            if not ticket.matches(frame) or not self._current(ticket):
+                raise ControlDenied("Frame expired or changed; observe again")
+        return hid, frame
+
+    def _dispatch(self, hid: HIDActuator, action: str, args: tuple) -> dict[str, Any]:
+        # Admission is committed at the caller's last check. Stop cannot recall an in-flight write.
+        try:
+            result = getattr(hid, "type_text" if action == "type" else action)(*args)
+            unknown = result.outcome_unknown is not False
+            ok = result.ok is True and not unknown
+        except Exception:
+            ok, unknown = False, True
+        reply = {"ok": ok, "action": action, "outcome_unknown": unknown}
+        if unknown:
+            self._after_unknown_ns = time.time_ns()
+            reply["error"] = "Outcome unknown; do not replay. Observe a newer frame"
+        elif not ok:
+            reply["error"] = "HID command rejected; observe again"
+        return reply
+
+    def _settled(
+        self, after_ns: int, generation: str, ticket: _Ticket | None,
+        deadline: float, guard: Callable[[], None],
+    ) -> LiveJPEG:
+        def read() -> LiveJPEG:
+            guard()
+            return self._read_frame(deadline)
+
+        return wait_settled_jpeg(
+            read, after_ns=after_ns, generation=generation, deadline=deadline,
+            dimensions=(ticket.width, ticket.height) if ticket else None,
+        )
+
+    @staticmethod
+    def _image(frame: LiveJPEG) -> dict[str, Any]:
+        return {
+            "jpeg_base64": base64.b64encode(frame.raw).decode("ascii"),
+            "width": frame.width, "height": frame.height, "generation": frame.generation,
+            "captured_ns": frame.mtime_ns, "age_ms": (time.time_ns() - frame.mtime_ns + 999999) // 1000000,
+        }
+
+    def _issue(
+        self, frame: LiveJPEG, epoch: str, *, list_request: bool = False, lease_id: str | None = None,
+        deadline: float | None = None, guard: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        # Only the terminal sample is actionable. Never re-read live_jpeg()
+        # after encoding: pixels, ticket and producer metadata must be atomic.
+        ticket = _Ticket.observe(frame)
+        if guard:
+            guard()
+        with self._lock:
+            self._hub.lease.check_locked(list_request=list_request, lease_id=lease_id)
+            if deadline is not None and time.perf_counter() >= deadline:
+                raise TimeoutError
+            if epoch != self._epoch or not self._current(ticket) or not ticket._within_limits(frame):
+                raise ControlDenied("Observation invalidated; observe again")
+            frame_id = secrets.token_hex(16)
+            self._tickets[frame_id] = ticket  # reserve() already retired all old tickets
+            return {
+                "control_epoch": epoch, "frame_id": frame_id, "width": frame.width, "height": frame.height,
+                "generation": frame.generation, "captured_ns": frame.mtime_ns,
+                "age_ms": (time.time_ns() - frame.mtime_ns + 999999) // 1000000,
+            }
+
     def execute(self, payload: dict[str, Any]) -> dict[str, Any]:
         action, args = _command(payload)
         with self.reserve(payload["control_epoch"], payload.get("frame_id")) as (epoch, ticket):
-            # No status polling can slip a second serial probe between this final check and the write.
+            hid, sample = self._prepare(action, ticket)
+            observe = payload.get("return_screen", False)
+            # Do not require a live screen to send Home, including a wake attempt.
+            generation = ticket.generation if ticket else "0"
+            if observe and ticket is None:
+                generation = getattr(self._hub._screen, "observed_generation", "0")
+
+            def guard() -> None:
+                if epoch != self.epoch:
+                    raise ControlDenied("Control stopped; command withheld")
+
+            guard()
+            if ticket and sample and (not self._current(ticket) or not ticket._within_limits(sample)):
+                raise ControlDenied("Frame expired or changed; observe again")
+            after_ns = time.time_ns()
+            reply = self._dispatch(hid, action, args)
+            if not observe:
+                return reply
+            if not reply["ok"]:
+                return {**reply, "screen": {"status": "not_attempted"}}
+            # The action is already acknowledged. Observation failure must not
+            # be turned into a failed/ambiguous action or a reason to retry it.
             try:
-                hid = self._hub._get_hid()
-                st = hid.status_info()
-                if st.get("ok") is not True or st.get("ble_connected") is not True:
-                    raise ValueError
+                frame = self._settled(after_ns, generation, ticket, time.perf_counter() + _SETTLE_TIMEOUT_S, guard)
+                if len(frame.raw) > _MAX_RAW_BYTES:
+                    screen = {"status": "byte_limit"}
+                else:
+                    screen = {"status": "ready", **self._image(frame), **self._issue(frame, epoch)}
+            except FrameTimeout:
+                screen = {"status": "timeout"}
+            except ControlDenied:
+                screen = {"status": "interrupted"}
             except Exception:
-                raise ControlDenied("BLE unavailable") from None
-            if ticket is not None:
-                orient = st.get("orient")
-                if action != "type" and (type(orient) is not int or not 0 <= orient <= 3 or
-                                         (orient in (1, 3)) != (ticket.width > ticket.height)):
-                    raise ControlDenied("HID orientation mismatch; align and observe again")
-                if not ticket.matches(self._read_frame()) or not self._current(ticket):
-                    raise ControlDenied("Frame expired or changed; observe again")
-            if epoch != self.epoch:
-                raise ControlDenied("Control stopped; command withheld")
-            # Admission is committed at this last check. A stop cannot recall an in-flight command.
+                screen = {"status": "unavailable"}
+            return {**reply, "screen": screen}
+
+    def read_list(
+        self, payload: dict[str, Any], *, cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """At most three fixed 0x0D swipes, each fenced like a fresh manual input."""
+        maximum = payload.get("max_pages", 4)
+        direction = payload.get("direction", "up")
+        lease_id = payload.get("lease_id")
+        if (payload.keys() - {"control_epoch", "frame_id", "lease_id", "max_pages", "direction"}
+                or not all(isinstance(payload.get(k), str) and payload[k] for k in ("control_epoch", "frame_id"))
+                or ("lease_id" in payload and (not isinstance(lease_id, str) or not lease_id))
+                or type(maximum) is not int or not 1 <= maximum <= 4 or direction not in ("up", "down")):
+            raise ValueError
+        swipe = (500, 750, 500, 250, 260) if direction == "up" else (500, 250, 500, 750, 260)
+        deadline = time.perf_counter() + _LIST_BUDGET_S
+        frames: list[dict[str, Any]] = []
+        seen: list[_Ticket] = []
+        sizes: list[int] = []
+        swipes = 0
+
+        def finish(reason: str, final: dict[str, Any] | None = None) -> dict[str, Any]:
+            return {"ok": final is not None, "reason": reason, "pages": len(frames), "swipes": swipes,
+                    "outcome_unknown": reason == "unknown", "frames": frames, "final": final}
+
+        with self.reserve(payload["control_epoch"], payload["frame_id"],
+                          list_request=True, lease_id=lease_id) as (epoch, initial):
+            assert initial is not None
+
+            def guard() -> None:
+                if cancelled is not None and cancelled():
+                    raise ControlDenied("List cancelled")
+                with self._lock:
+                    self._hub.lease.check_locked(list_request=True, lease_id=lease_id)
+                    if self._epoch != epoch:
+                        raise ControlDenied("List interrupted")
+                if time.perf_counter() >= deadline:
+                    raise TimeoutError
+
             try:
-                result = getattr(hid, "type_text" if action == "type" else action)(*args)
-                unknown = result.outcome_unknown is not False
-                ok = result.ok is True and not unknown
+                guard()
+                frame = self._read_frame(deadline)
+                if not initial.matches(frame) or not self._current(initial):
+                    raise ControlDenied("Frame no longer matches")
+                while True:
+                    guard()
+                    current = _Ticket.observe(frame)
+                    same = next((i for i, page in enumerate(seen)
+                                 if cv2.mean(cv2.absdiff(page.thumbnail, current.thumbnail))[0]
+                                 < _VISUAL_MAD_THRESHOLD), None)
+                    index = len(seen) if same is None else same
+                    total = sum(sizes) + len(frame.raw) - (sizes[index] if same is not None else 0)
+                    if total > _MAX_RAW_BYTES:
+                        return finish("byte_limit")
+                    # Replace a duplicate in place: retain order while returning the exact
+                    # current JPEG and pointing the final ticket at that image only.
+                    if same is not None:
+                        frames[index] = self._image(frame)
+                        reason = "unchanged" if index == len(seen) - 1 else "duplicate"
+                    else:
+                        seen.append(current)
+                        frames.append(self._image(frame))
+                        sizes.append(len(frame.raw))
+                        reason = "max_pages"
+                    if same is not None or len(seen) >= maximum:
+                        guard()
+                        final = self._issue(frame, epoch, list_request=True, lease_id=lease_id,
+                                            deadline=deadline, guard=guard)
+                        return finish(reason, {"index": index, **final})
+                    if total >= _MAX_RAW_BYTES:
+                        return finish("byte_limit")
+                    guard()
+                    hid, sample = self._prepare("swipe", current, deadline)
+                    assert sample is not None
+                    if not swipes and not initial.matches(sample):
+                        return finish("interrupted")
+                    guard()
+                    if time.perf_counter() + _SETTLE_TIMEOUT_S + 0.26 >= deadline:
+                        return finish("deadline")
+                    # A concurrent status probe can observe a generation jump
+                    # while the last lease/cancellation check is in progress.
+                    if (not self._current(current) or not current._within_limits(sample)
+                            or (not swipes and not initial._within_limits(sample))):
+                        return finish("interrupted")
+                    after_ns = time.time_ns()
+                    ack = self._dispatch(hid, "swipe", swipe)
+                    if not ack["ok"]:
+                        return finish("unknown" if ack["outcome_unknown"] else "rejected")
+                    swipes += 1
+                    frame = self._settled(after_ns, current.generation, current,
+                                          min(deadline, time.perf_counter() + _SETTLE_TIMEOUT_S), guard)
+            except FrameTimeout:
+                return finish("deadline" if time.perf_counter() >= deadline else "timeout")
+            except TimeoutError:
+                return finish("deadline")
+            except ControlDenied:
+                return finish("interrupted")
             except Exception:
-                ok, unknown = False, True
-            reply = {"ok": ok, "action": action, "outcome_unknown": unknown}
-            if unknown:
-                self._after_unknown_ns = time.time_ns()
-                reply["error"] = "Outcome unknown; do not replay. Observe a newer frame"
-            elif not ok:
-                reply["error"] = "HID command rejected; observe again"
-            return reply
+                return finish("unavailable")
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
             self._stopping += 1
+            self._hub.lease.revoke_locked()
             self._epoch = secrets.token_hex(16)
             self._retire()
         try:

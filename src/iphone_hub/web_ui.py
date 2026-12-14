@@ -56,6 +56,7 @@ WEB_UI_HTML = """<!doctype html>
 <header>
   <h1>iPhone Hub · 零 App 硬件控屏 + 传统蓝牙 HFP AI 电话</h1>
   <div class="badges">
+    <span id="b-lease" class="badge warn" role="status" hidden></span>
     <span id="b-airplay" class="badge">AirPlay: 检查中…</span>
     <span id="b-ble" class="badge">BLE HID: 检查中…</span>
     <span id="b-bt" class="badge">BT HFP: 检查中…</span>
@@ -290,6 +291,20 @@ const kvmSend = byId('kvm-send'), kvmText = byId('kvm-text'), kvmNote = byId('kv
 const validToken = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 let kvm = null, framePending = false, composing = false, statusExpiry;
 
+let readOnly = false;
+function showLease(lease) {
+  const badge = byId('b-lease');
+  readOnly = lease?.read_only === true;
+  badge.textContent = readOnly ? '只读任务：' + lease.label : '';
+  badge.hidden = !readOnly;
+  if (readOnly) {
+    downInfo = null;
+    if (kvm && !kvm.paused) kvmNote.textContent = '只读任务进行中，手动输入已暂停。';
+  }
+  for (const id of ['legacy-keys', 'legacy-text']) byId(id).inert = readOnly;
+  kvmText.disabled = readOnly || !!kvm?.paused;
+}
+
 function switchKvm(next, reason) {
   clearTimeout(statusExpiry);
   retirePreview(reason);
@@ -298,7 +313,7 @@ function switchKvm(next, reason) {
   kvmText.value = '';
   kvmNote.textContent = kvm?.paused ? reason : '点按或拖拽画面进行操作。';
   kvmHome.disabled = kvmSend.disabled = true;
-  kvmText.disabled = !!kvm?.paused;
+  kvmText.disabled = readOnly || !!kvm?.paused;
   kvmToggle.disabled = false;
   kvmToggle.textContent = !kvm ? '手动 KVM · 无需模型 Key' : kvm.paused ? '恢复手动 KVM' : '返回普通控制台';
   byId('screen-label').textContent = kvm ? '手动 KVM · 点按 / 拖拽 (0x0D)' : '实时屏幕（点击 = Tap · 拖拽 = Swipe · 长按 = Hold）';
@@ -321,9 +336,13 @@ function pauseKvm(reason) {
   switchKvm({paused: true, revision: 0}, reason);
 }
 
-function canHome() {
+function canObserve() {
   return kvm && !kvm.paused && !kvm.writing && !document.hidden &&
     validToken(kvm.epoch) && performance.now() < kvm.bleUntil;
+}
+
+function canHome() {
+  return !readOnly && canObserve();
 }
 
 function canInput(frame) {
@@ -366,6 +385,7 @@ async function pollKvmStatus() {
     const d = await r.json(), ap = d.screen;
     if (kvm !== s || s.revision !== revision) return;
     if (!r.ok || d.ok !== true || !validToken(d.control_epoch) || performance.now() >= started + 3000) throw Error();
+    showLease(d.lease);
     if (s.epoch && s.epoch !== d.control_epoch) return pauseKvm('控制会话已变更，请确认后恢复');
     clearTimeout(statusExpiry);
     statusExpiry = setTimeout(() => clearKvmStatus('状态已过期'), started + 3000 - performance.now());
@@ -374,11 +394,11 @@ async function pollKvmStatus() {
     kvmHome.disabled = !canHome();
     const ble = byId('b-ble');
     ble.textContent = 'BLE HID: ' + (d.ble_connected !== true ? '未连手机' : d.busy ? '忙碌' : '已连');
-    ble.className = 'badge ' + (canHome() ? 'ok' : 'warn');
-    s.ready = canHome() && d.ready === true && ap?.ready === true && ap.connected === true &&
+    ble.className = 'badge ' + (canObserve() ? 'ok' : 'warn');
+    s.ready = canObserve() && d.ready === true && ap?.ready === true && ap.connected === true &&
       typeof ap.generation === 'string' && !!ap.generation && Number.isInteger(ap.age_ms) &&
       ap.age_ms >= 0 && performance.now() < started + 3000 - ap.age_ms;
-    if (!s.ready) return retirePreview(canHome() ? '无有效画面，请检查镜像或锁屏' : '等待 BLE HID 连接并空闲');
+    if (!s.ready) return retirePreview(canObserve() ? '无有效画面，请检查镜像或锁屏' : '等待 BLE HID 连接并空闲');
     if (s.generation !== ap.generation) retirePreview('等待新会话画面');
     s.generation = ap.generation;
     if (!s.frame) pollKvmFrame();
@@ -391,7 +411,7 @@ async function pollKvmStatus() {
 
 async function pollKvmFrame() {
   const s = kvm;
-  if (!s?.ready || framePending || !canHome()) return;
+  if (!s?.ready || framePending || !canObserve()) return;
   const started = performance.now(), revision = s.revision;
   const current = () => kvm === s && revision === s.revision;
   let url, timeout;
@@ -418,7 +438,7 @@ async function pollKvmFrame() {
       timeout = setTimeout(reject, Math.max(0, deadline - performance.now()));
     })]);
     if (!current()) return;
-    if (!canHome() || performance.now() >= deadline || node.naturalWidth !== width || node.naturalHeight !== height) throw Error();
+    if (!canObserve() || performance.now() >= deadline || node.naturalWidth !== width || node.naturalHeight !== height) throw Error();
     if (downInfo && width === s.frame.width && height === s.frame.height) return;
     downInfo = null;
     clearTimeout(previewExpiry);
@@ -431,7 +451,7 @@ async function pollKvmFrame() {
     offline.style.display = 'none';
     bAp.textContent = 'AirPlay: ' + width + '×' + height;
     bAp.className = 'badge ok';
-    kvmSend.disabled = false;
+    kvmSend.disabled = readOnly;
     gestureUntil = deadline;
     previewExpiry = setTimeout(() => {
       if (img === node) retirePreview('画面已过期');
@@ -476,6 +496,7 @@ byId('kvm-stop').addEventListener('click', async () => {
     confirmed = d.ok && validToken(d.control_epoch);
   } catch {}
   if (kvm === paused) {
+    if (confirmed) showLease(null);
     kvmNote.textContent = confirmed ? '已急停，请检查手机后再恢复' : '本页已暂停，无法确认设备急停，请检查手机';
     kvmToggle.disabled = false;
   }
@@ -585,7 +606,7 @@ stage.addEventListener('pointerup', async (ev) => {
 });
 
 async function hidAct(payload) {
-  if (kvm) return;
+  if (kvm || readOnly) return;
   try {
     const r = await fetch('/api/hid', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
     const d = await r.json();
@@ -596,7 +617,7 @@ async function hidAct(payload) {
 }
 
 async function sendText(enter) {
-  if (kvm) return;
+  if (kvm || readOnly) return;
   const inp = document.getElementById('type-input');
   const text = inp.value;
   if (!text) return;
@@ -756,7 +777,8 @@ async function pollStatus() {
     document.getElementById('ap-name').textContent = ap.airplay_name || 'iPhoneHub';
     document.getElementById('bt-name').textContent = bt.name || 'your-linux-host';
 
-    if (current === img) updatePreview(ap, d.ready, started);
+    showLease(d.lease);
+    if (current === img) updatePreview(ap, !readOnly && d.ready, started);
 
     const bBle = document.getElementById('b-ble');
     if (hid.ok && hid.ble_connected) {
@@ -783,7 +805,7 @@ async function pollStatus() {
     const jb = document.getElementById('job-badge');
     jb.textContent = job.status || 'idle';
     jb.className = 'badge ' + (job.running ? 'info' : (job.status === 'done' ? 'ok' : (job.status === 'error' ? 'err' : '')));
-    document.getElementById('btn-run').disabled = !!job.running;
+    document.getElementById('btn-run').disabled = readOnly || !!job.running;
     document.getElementById('btn-stop').disabled = !job.running;
 
     if (d.events && d.events.length && (job.running || d.events.length !== lastEventCount)) {
@@ -797,7 +819,7 @@ async function pollStatus() {
     const cb = document.getElementById('call-badge');
     cb.textContent = call.active ? `${call.state} (gate:${call.gate_state} rms:${call.caller_rms||0})` : (call.state || 'idle');
     cb.className = 'badge ' + (call.state === 'live' ? 'ok' : (call.active ? 'warn' : (call.state === 'error' ? 'err' : '')));
-    document.getElementById('btn-call-start').disabled = !!call.active;
+    document.getElementById('btn-call-start').disabled = readOnly || !!call.active;
     document.getElementById('btn-call-stop').disabled = !call.active;
     document.getElementById('btn-call-gate').disabled = !(call.active && call.gate_state === 'armed');
 

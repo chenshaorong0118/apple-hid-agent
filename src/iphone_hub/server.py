@@ -23,6 +23,7 @@ from .controller import (
     ensure_hfp_routing,
     inspect_pipewire_hfp,
 )
+from .device_memory import DeviceMemory
 from .manual_control import ControlDenied
 from .web_ui import WEB_UI_HTML
 
@@ -34,6 +35,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
         raise ValueError("WEB_API_TOKEN is required for non-loopback binds")
     session_key = secrets.token_urlsafe(32)
     stopping = threading.Event()
+    memory = DeviceMemory(controller.cfg)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -93,7 +95,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             raw = self.rfile.read(min(length, 1_048_576))
             return json.loads(raw.decode("utf-8"))
 
-        def _kvm_json(self) -> dict[str, Any]:
+        def _kvm_json(self, limit: int = 4096) -> dict[str, Any]:
             def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
                 if len(pairs) != len(dict(pairs)):
                     raise ValueError
@@ -101,7 +103,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
 
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
-                    or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= 4096):
+                    or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= limit):
                 raise ValueError
             raw = self.rfile.read(int(lengths[0]))
             if len(raw) != int(lengths[0]):
@@ -110,6 +112,31 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             if not isinstance(data, dict):
                 raise ValueError
             return data
+
+        def _list_cancelled(self) -> bool:
+            # KVM closes after one request: EOF or unexpected extra input is a veto,
+            # not proof that the external MCP transport is still connected.
+            try:
+                return stopping.is_set() or bool(select.select([self.connection], [], [], 0)[0])
+            except (OSError, ValueError):
+                return True
+
+        def _memory(self, op: str, local_hosts: set[str]) -> None:
+            owner = op == "owner"
+            auth = self.headers.get_all("Authorization", [])
+            if (not loopback or self.client_address[0] not in {"127.0.0.1", "::1"}
+                    or self.headers["Host"].lower() not in local_hosts
+                    or (owner and (not token or len(auth) != 1 or "Cookie" in self.headers
+                                   or not hmac.compare_digest(auth[0].encode(), ("Bearer " + token).encode())))):
+                self._send_json({"ok": False, "error": "Forbidden"}, HTTPStatus.FORBIDDEN)
+                return
+            payload = self._kvm_json(limit=64 * 1024)
+            if op in {"write", "owner"}:
+                with controller.lease.mutation():
+                    result = memory.handle("write", payload, owner=owner)
+            else:
+                result = memory.handle(op, payload)
+            self._send_json(result, HTTPStatus.OK if result["ok"] else HTTPStatus.CONFLICT)
 
         def _kvm(self, path: str) -> None:
             # Keep the existing Web session/Bearer flow, but never accept a query credential
@@ -143,6 +170,20 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                     return
                 if self.command == "GET" and path == "/api/kvm/status":
                     result = controller.manual.status()
+                elif self.command == "POST" and path in {
+                    "/api/kvm/memory/list", "/api/kvm/memory/read", "/api/kvm/memory/write", "/api/kvm/memory/owner",
+                }:
+                    self._memory(path.rsplit("/", 1)[-1], local_hosts)
+                    return
+                elif self.command == "POST" and path == "/api/kvm/lease":
+                    result = controller.lease.update(self._kvm_json())
+                elif self.command == "POST" and path == "/api/kvm/read-list":
+                    result = controller.manual.read_list(self._kvm_json(), cancelled=self._list_cancelled)
+                    # An admitted list is an observation batch, possibly partial.
+                    # Keep the acknowledged swipe count and any earlier safe images.
+                    if not self._list_cancelled():
+                        self._send_json(result)
+                    return
                 elif self.command == "POST" and path in {"/api/kvm/input", "/api/kvm/stop"}:
                     payload = self._kvm_json()
                     if path == "/api/kvm/input":
@@ -284,21 +325,23 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 self._send_json(controller.stop_run())
                 return
 
-            if path == "/api/audio/bt-pair":
-                res = controller.audio.enable_pairing(int(payload.get("timeout_s", 180)))
-                self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
-
-            if path == "/api/audio/bt-route":
-                self._send_json(controller.audio.ensure_route())
-                return
-
-            if path == "/api/audio/search-test":
+            if path in {"/api/audio/bt-pair", "/api/audio/bt-route", "/api/audio/search-test"}:
                 try:
-                    res = controller.test_web_search(str(payload.get("query", "")))
-                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
-                except Exception as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                    with controller.lease.mutation():
+                        if path == "/api/audio/bt-pair":
+                            res = controller.audio.enable_pairing(int(payload.get("timeout_s", 180)))
+                            status = HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR
+                        elif path == "/api/audio/bt-route":
+                            res = controller.audio.ensure_route()
+                            status = HTTPStatus.OK
+                        else:
+                            res = controller.test_web_search(str(payload.get("query", "")))
+                            status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+                except ControlDenied:
+                    res, status = {"ok": False, "error": "Read-only lease"}, HTTPStatus.CONFLICT
+                except Exception:
+                    res, status = {"ok": False, "error": "Audio unavailable"}, HTTPStatus.INTERNAL_SERVER_ERROR
+                self._send_json(res, status)
                 return
 
             if path == "/api/call/start":

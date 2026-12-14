@@ -488,3 +488,33 @@ test('HFP shows host, selected link and each route independently; stale audio la
   await p.poll({ok: false});
   for (const id of ['b-bt', 'bt-detail', 'call-badge']) assert.match(p.get(id).textContent, /未知/);
 });
+
+test('read-only task label uses text and permits viewing but not HID or stale pointer-up', async () => {
+  const lease = {read_only:true, label:'资料 <img onerror=1>'};
+  const p = await page(), badge = p.get('b-lease');
+  p.img().emit('load'); p.img().emit('pointerdown');
+  await p.poll(json({ready:true, screen:live, lease}));
+  assert.equal(badge.textContent, '只读任务：' + lease.label);
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.innerHTML, undefined);
+  assert.equal(p.get('btn-run').disabled, true);
+  await p.ctx.hidAct({action:'home'});
+  await p.poll();
+  assert.equal(badge.hidden, true);
+  p.img().emit('pointerup');
+  assert.deepEqual(p.posts, []);
+
+  const k = await manual(false);
+  k.api.status.lease = lease;
+  await k.click('toggle');
+  assert.equal(k.get('b-lease').textContent, '只读任务：' + lease.label);
+  assert.equal(k.img().style.display, 'block');
+  assert.match(k.get('kvm-note').textContent, /只读/);
+  for (const id of ['kvm-send', 'kvm-text', 'kvm-home']) assert.equal(k.get(id).disabled, true);
+  k.img().emit('pointerdown'); k.img().emit('pointerup');
+  await k.click('home');
+  assert.deepEqual(k.api.inputs, []);
+  await k.click('stop');
+  assert.deepEqual(k.api.stops, [{}]);
+  assert.equal(k.get('b-lease').hidden, true);
+});
