@@ -22,7 +22,7 @@ from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
 from .screen import MockScreen, ScreenUnavailable, UxPlayScreen, frames_changed, require_live_screen, screen_status
 from .telemetry import RunLogger
 from .uitree import UITreeBuilder
-from .voice import VoiceCallConfig, VoiceCallSession, perform_web_search
+from .voice import AudioStreamFactory, VoiceCallConfig, VoiceCallSession, perform_web_search
 
 # Keep legacy server overrides live even when applied after construction.
 _DEFAULTS = {
@@ -50,11 +50,13 @@ class HubController:
         hid: HIDActuator | None = None,
         screen: ScreenSource | None = None,
         audio: AudioBridge | None = None,
+        audio_stream_factory: AudioStreamFactory | None = None,
         mock: bool = False,
     ) -> None:
         self.cfg = cfg
         self.mock = mock
         self.audio: AudioBridge = audio if audio is not None else PipeWireAudioBridge(_dependency)
+        self._audio_stream_factory = audio_stream_factory
         self._mock_audio = mock and audio is None
         self._hid: HIDActuator | None = hid
         self._hid_lock = threading.Lock()
@@ -491,6 +493,8 @@ class HubController:
             session = _dependency("VoiceCallSession")(
                 vcfg,
                 on_event=_on_call_ev,
+                audio_bridge=self.audio,
+                audio_stream_factory=self._audio_stream_factory,
                 on_end_call=_on_ai_end,
                 check_ui_answered=_check_ui_answered if not self.mock else None,
             )

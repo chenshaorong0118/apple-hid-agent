@@ -25,6 +25,9 @@ from .voice_dsp import (
 )
 from .voice_prompts import VoiceCallConfig, build_call_instructions, perform_web_search
 
+# The worker owns the returned stream; the bridge may be shared across calls.
+AudioStreamFactory = Callable[[str, AudioBridge], AudioStream]
+
 
 class VoiceCallSession:
     """
@@ -40,9 +43,12 @@ class VoiceCallSession:
         on_event: Callable[[dict[str, Any]], None] | None = None,
         on_end_call: Callable[[str], None] | None = None,
         audio_stream: AudioStream | None = None,
+        audio_stream_factory: AudioStreamFactory | None = None,
         audio_bridge: AudioBridge | None = None,
         check_ui_answered: Callable[[], str | None] | None = None,
     ) -> None:
+        if audio_stream is not None and audio_stream_factory is not None:
+            raise ValueError("Specify either audio_stream or audio_stream_factory, not both")
         self.cfg = cfg
         self.on_event = on_event
         self.on_end_call = on_end_call
@@ -55,6 +61,7 @@ class VoiceCallSession:
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_req = threading.Event()
+        self._stop_target: asyncio.Task[None] | None = None
         self._lock = threading.Lock()
 
         self.state: str = "idle"  # idle | connecting | armed | live | ended | error
@@ -81,9 +88,8 @@ class VoiceCallSession:
         self._goodbye_done_ev: asyncio.Event | None = None
         # Resolve legacy voice.* routing overrides at call time.
         self._audio_bridge = audio_bridge if audio_bridge is not None else PipeWireAudioBridge(globals().__getitem__)
-        self._audio_stream = audio_stream if audio_stream is not None else PipeWireAudioStream(
-            cfg.audio_mode, self._audio_bridge
-        )
+        self._audio_stream = audio_stream
+        self._audio_stream_factory = audio_stream_factory
         self._ai_delta_buf: str = ""
 
     def _emit(self, kind: str, **data: Any) -> None:
@@ -138,9 +144,25 @@ class VoiceCallSession:
                 raise
 
     def stop(self, reason: str = "stopped_by_user") -> None:
-        self._stop_req.set()
-        if self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._async_stop(reason), self._loop)
+        with self._lock:
+            if self._stop_req.is_set():
+                return
+            self._stop_req.set()
+            if not self.end_reason:
+                self.end_reason = reason
+        loop = self._loop
+        if loop and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(self._wake_worker)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
+
+    def _wake_worker(self) -> None:
+        # Cancel startup or wake FIRST_COMPLETED. Never close an injected
+        # stream concurrently with its start/read/write methods.
+        if self._stop_target is not None:
+            self._stop_target.cancel()
 
     def open_gate_now(self, reason: str = "manual") -> bool:
         if self._loop and self._loop.is_running():
@@ -167,7 +189,12 @@ class VoiceCallSession:
         self._loop = loop
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(self._main())
+            self._stop_target = loop.create_task(self._main())
+            loop.run_until_complete(self._stop_target)
+        except asyncio.CancelledError:
+            with self._lock:
+                self.state = "ended" if self._stop_req.is_set() else "error"
+                self.ended_at = time.time()
         except Exception as exc:
             with self._lock:
                 self.state = "error"
@@ -175,10 +202,13 @@ class VoiceCallSession:
                 self.ended_at = time.time()
             self._emit("voice_error", error=str(exc))
         finally:
-            try:
-                loop.run_until_complete(self._audio_stream.close())
-            except Exception:
-                pass
+            # The worker is the sole closer, even on partial start or setup failure.
+            self._stop_target = None
+            if self._audio_stream is not None:
+                try:
+                    loop.run_until_complete(self._audio_stream.close())
+                except Exception:
+                    self._emit("voice_error", error="Audio stream close failed")
             summary_path = self.run_dir / "call_summary.json"
             try:
                 summary_path.write_text(json.dumps(self.snapshot(), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -290,7 +320,18 @@ class VoiceCallSession:
             self.hfp_active = r.get("hfp_call_active")
             self._emit("bt_route", **r)
 
+        if self._stop_req.is_set():
+            raise asyncio.CancelledError
+        if self._audio_stream is None:
+            factory = self._audio_stream_factory
+            if factory is None:
+                factory = PipeWireAudioStream
+            self._audio_stream = factory(self.cfg.audio_mode, self._audio_bridge)
+            if self._audio_stream is None:
+                raise RuntimeError("Audio stream factory returned no stream")
         await self._audio_stream.start()
+        if self._stop_req.is_set():
+            raise asyncio.CancelledError
 
         url = self._ws_url()
         async with websockets.connect(
@@ -323,6 +364,7 @@ class VoiceCallSession:
                 asyncio.create_task(self._rx_audio_loop(), name="pw-rx"),
                 asyncio.create_task(self._tx_audio_loop(), name="pw-tx"),
             ]
+            self._stop_target = core_tasks[0]  # WS receiver; let _main unwind the other tasks.
             helper_tasks: list[asyncio.Task[None]] = []
             if self.cfg.audio_mode == "bluetooth":
                 helper_tasks.append(asyncio.create_task(self._bt_router_loop(), name="bt-route"))
@@ -387,6 +429,7 @@ class VoiceCallSession:
             await self._async_nudge("电话刚刚接通，对方已经拿起电话，请立刻自然简短地打招呼并直接推进通话任务。")
 
     async def _rx_audio_loop(self) -> None:
+        assert self._audio_stream is not None
         while not self._stop_req.is_set():
             chunk = await self._audio_stream.read_pcm(FRAME_BYTES)
             if not chunk:
@@ -406,7 +449,7 @@ class VoiceCallSession:
                 )
 
     async def _tx_audio_loop(self) -> None:
-        assert self._tx_queue is not None
+        assert self._audio_stream is not None and self._tx_queue is not None
         while not self._stop_req.is_set():
             pcm = await self._tx_queue.get()
             if not pcm:
@@ -645,4 +688,3 @@ class VoiceCallSession:
                 await self._ws.close()
             except Exception:
                 pass
-        await self._audio_stream.close()
