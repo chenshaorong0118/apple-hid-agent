@@ -54,6 +54,11 @@ _CALL_HAN = re.compile(
     r"(?:[语語]音|[视視][频頻讯訊])(?:聊天|[电電][话話]|邀[请請])"
 )
 _END_BUTTON = re.compile(r"(?<!\S)(?:e *n *d|[结結] *束)(?!\S)")
+_END_LABEL = r"(?:e[\W_]*n[\W_]*d|[结結][\W_]*束)"
+_ELAPSED = r"[0-9]{1,2}(?:[:∶][0-5][0-9]){1,2}"
+_END_WITH_TIMER = re.compile(
+    rf"[\W_]*(?:{_END_LABEL}[\W_]*{_ELAPSED}|{_ELAPSED}[\W_]*{_END_LABEL})[\W_]*"
+)
 _CALL_CONTROLS = (
     (_call_words("mute unmute"), ("静音", "靜音")),
     (_call_words("speaker speakerphone handsfree"), ("免提", "扬声器", "揚聲器")),
@@ -75,6 +80,11 @@ def has_call_risk(labels: Iterable[str] | str, *, target: bool = False) -> bool:
     # Standalone, possibly split "End" is ambiguous. Keep OCR row boundaries
     # so ordinary calendar labels "End date" and "結束日期" do not trip this.
     if _END_BUTTON.search(" ".join(re.sub(r"[\W_]+", "", line) for line in lines)):
+        return True
+
+    # OCR can merge a button and its duration ("End 00:12"). Match one
+    # complete row, keeping colons and excluding extra words and time ranges.
+    if any(_END_WITH_TIMER.fullmatch(re.sub(r"[ \u200b]", "", line)) for line in lines):
         return True
 
     # An unrelated Phone title or clock alone is not a call. Multiple controls,

@@ -63,10 +63,19 @@ class _Context(_Task):
         return rows, None
 
 
+# One OCR box can cover both a control and its timer, in either order.
+_END_AND_TIMER = [
+    ("End 00:12",), ("00:12 结束",), ("00:12 結束",),
+    ("End00:12",), ("00:12 — eNd!",), ("Ｅｎｄ：００：１２",),
+    ("（結 束） 00：12",), ("结束 · 01:02:03",), ("01:02:03 — End",),
+]
+
+
 @pytest.mark.parametrize("labels", [
     ("来电",), ("來電",), ("通話中",), ("Incoming Call",), ("Decline",),
     ("Face", "Time", "Audio"), ("语", "音", "聊", "天"), ("接", "聽"),
     ("A", "n", "swer"), ("結", "束", "通", "話"), ("Mute", "Speaker", "Keypad"),
+    *_END_AND_TIMER,
 ])
 def test_call_context_arriving_after_first_cached_tap_hands_back_fresh_frame(tmp_path, labels):
     # "详情" is accepted, then a call banner appears. The next target "返回"
@@ -84,12 +93,25 @@ def test_call_context_arriving_after_first_cached_tap_hands_back_fresh_frame(tmp
     assert old.cached and all(f'"{w}"' not in old.listing() for w in labels)
 
 
-def test_call_context_during_learning_breaks_an_otherwise_identical_chain(tmp_path):
+@pytest.mark.parametrize("labels", [("Face", "Time"), *_END_AND_TIMER])
+def test_call_context_during_learning_breaks_an_otherwise_identical_chain(tmp_path, labels):
     # Only the second training pass has a banner; the third pass is visually safe.
-    task = _Context(tmp_path, ("Face", "Time"), at=4)
+    task = _Context(tmp_path, labels, at=4)
     result = task.run()
-    assert result["counters"]["cache_hits"] == 0
+    assert result["status"] == "done" and result["counters"]["cache_hits"] == 0
     assert task.hid.history == _expected(task, 7)
+
+
+@pytest.mark.parametrize("at", [4, 8], ids=["learning", "replay"])
+@pytest.mark.parametrize("label", [
+    "End date 12:30", "结束日期 12:30", "結束日期 12:30", "Weekend 00:12",
+    "00:12", "End 08:00–10:00", "2026-12-14 12:30",
+])
+def test_clock_or_calendar_row_does_not_stop_normal_replay(tmp_path, label, at):
+    task = _Context(tmp_path, (label,), at=at)
+    result = task.run()
+    assert result["status"] == "done" and result["counters"]["cache_hits"] == 2
+    assert task.hid.history == _expected(task, 9)
 
 
 def test_transient_call_before_first_candidate_discards_entire_tail(tmp_path):
