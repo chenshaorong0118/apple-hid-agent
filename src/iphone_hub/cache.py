@@ -35,6 +35,69 @@ def has_payment_words(labels: Iterable[str] | str) -> bool:
     return any(word in compact for word in _PAY_KEYWORDS) or bool(_PRICE.search(compact))
 
 
+def _call_words(words: str) -> re.Pattern[str]:
+    # For the veto only, tolerate punctuation and OCR splitting a word into
+    # several rows. Keep Latin word boundaries: "End" is risky, "Weekend" isn't.
+    alternatives = "|".join(" *".join(word) for word in words.split())
+    return re.compile(r"(?<![a-z])(?:" + alternatives + r")(?![a-z])")
+
+
+_CALL_WORDS = _call_words(
+    "call calls calling callback callwaiting callinprogress activecall ongoingcall incall "
+    "incoming incomingcall outgoing outgoingcall ringing ringback dial dialing dialling redial "
+    "answer accept decline reject pickup hangup endcall voicecall videocall audiocall "
+    "phonecall facetime facetimeaudio facetimevideo voicechat videochat"
+)
+_CALL_HAN = re.compile(
+    r"[来來去回][电電]|[拨撥][打号號出回]|[重回][拨撥]|[打接挂掛拨撥][电電][话話]|呼叫|"
+    r"通[话話]|接[听聽通起]|拒[接听聽绝絕]|[挂掛][断斷掉]|"
+    r"(?:[语語]音|[视視][频頻讯訊])(?:聊天|[电電][话話]|邀[请請])"
+)
+_END_BUTTON = re.compile(r"(?<!\S)(?:e *n *d|[结結] *束)(?!\S)")
+_CALL_CONTROLS = (
+    (_call_words("mute unmute"), ("静音", "靜音")),
+    (_call_words("speaker speakerphone handsfree"), ("免提", "扬声器", "揚聲器")),
+    (_call_words("keypad dialpad"), ("键盘", "鍵盤")),
+    (_call_words("hold unhold"), ("保留通話", "保持通话")),
+)
+_SEND = _call_words("send")
+
+
+def has_call_risk(labels: Iterable[str] | str, *, target: bool = False) -> bool:
+    """Conservative OCR veto, not a claim about the phone's actual call state."""
+    lines = [normalized_label(label) for label in ((labels,) if isinstance(labels, str) else labels)]
+    text = " ".join(lines)
+    words = re.sub(r"[\W_]+", " ", text).strip()
+    compact = words.replace(" ", "")
+    if _CALL_WORDS.search(words) or _CALL_HAN.search(compact) or any(c in text for c in "☎☏📞📲"):
+        return True
+
+    # Standalone, possibly split "End" is ambiguous. Keep OCR row boundaries
+    # so ordinary calendar labels "End date" and "結束日期" do not trip this.
+    if _END_BUTTON.search(" ".join(re.sub(r"[\W_]+", "", line) for line in lines)):
+        return True
+
+    # An unrelated Phone title or clock alone is not a call. Multiple controls,
+    # or a timer with one control, are ambiguous enough to stop the entire tail.
+    controls = sum(
+        bool(pattern.search(words) or any(token in compact for token in names))
+        for pattern, names in _CALL_CONTROLS
+    )
+    if controls >= 2 or (controls and re.search(r"\d{1,2}\s*:\s*\d{2}", text)):
+        return True
+    return target and bool(controls or compact in {"电话", "電話", "phone", "接", "挂", "掛"})
+
+
+def cache_veto(labels: tuple[str, ...] | str, *, target: bool = False) -> bool:
+    """Share the same target and full-frame rules at learning and replay."""
+    if has_payment_words(labels) or has_call_risk(labels, target=target):
+        return True
+    if target and isinstance(labels, str):
+        words = re.sub(r"[\W_]+", " ", normalized_label(labels))
+        return bool(_SEND.search(words) or re.search(r"发送|發送|傳送", words.replace(" ", "")))
+    return False
+
+
 @dataclass(frozen=True)
 class TapStep:
     """An OCR search hint. Its coordinates must never be used directly for HID."""
@@ -60,7 +123,7 @@ class ActionCache:
     def add(self, label: str, x: int, y: int) -> None:
         key = normalized_label(label) if isinstance(label, str) else ""
         if (
-            not key or len(key) > 128 or has_payment_words(key)
+            not key or len(key) > 128 or cache_veto(key, target=True)
             or any(type(v) is not int or not 0 <= v <= 1000 for v in (x, y))
         ):
             self.gap()

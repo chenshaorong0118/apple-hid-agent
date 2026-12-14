@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .cache import MAX_TARGET_DISTANCE, has_payment_words, normalized_label
+from .cache import MAX_TARGET_DISTANCE, cache_veto, normalized_label
 from .screen import MAX_FRAME_AGE_S, ScreenUnavailable
 
 
@@ -173,7 +173,8 @@ class ActionScan:
         if any(type(v) is not int or not 0 <= v <= 1000 for v in (x, y)):
             return None
         key = normalized_label(label)
-        if not key or has_payment_words(self.labels) or any(line.confidence < 0.5 for line in self._lines):
+        if (not key or cache_veto(key, target=True) or cache_veto(self.labels)
+                or any(line.confidence < 0.5 for line in self._lines)):
             return None
         hits = [
             line for line in self._lines

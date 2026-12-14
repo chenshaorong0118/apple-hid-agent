@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import sys
 import threading
 import time
@@ -12,7 +11,7 @@ import cv2
 import numpy as np
 
 from .brain import OpenAIBrain, BrainReply, ParsedAction, is_high_risk
-from .cache import ActionCache, TapStep, has_payment_words, normalized_label
+from .cache import ActionCache, TapStep, cache_veto, normalized_label
 from .decisions import LunaDecisionJev
 from .hid import HIDBackend
 from .screen import (
@@ -42,15 +41,7 @@ class _ObservedTap:
 
 
 def _ineligible_target(label: str) -> bool:
-    # A normal phone UI can contain unrelated labels like "Phone". This veto
-    # is for the intended target only, in addition to the whole-screen scan.
-    key = normalized_label(label)
-    return bool(
-        has_payment_words(key) or is_high_risk(ParsedAction("tap", "tap"), key)
-        or re.search(r"\b(?:call|dial|redial|hang[ -]?up|end[ -]?call|send)\b", key)
-        or re.search(r"拨打|撥打|拨号|撥號|打电话|打電話|呼叫|通话|通話|挂断|掛斷|接听|接聽|发送|發送|傳送",
-                     key.replace(" ", ""))
-    )
+    return cache_veto(label, target=True) or is_high_risk(ParsedAction("tap", "tap"), normalized_label(label))
 
 
 def _same_sig(a: tuple | None, b: tuple | None) -> bool:
@@ -408,7 +399,7 @@ class AgentLoop:
         deadline = time.monotonic() + 1.5
         try:
             scan = self.tree_builder.fresh_action_scan(pixels, deadline=deadline)
-            if scan is None or time.monotonic() >= deadline or has_payment_words(scan.labels):
+            if scan is None or time.monotonic() >= deadline or not scan.labels or cache_veto(scan.labels):
                 return None
             if previous is not None:
                 spot = scan.find_target(hint.label, hint.x, hint.y)
@@ -509,6 +500,7 @@ class AgentLoop:
                         source = self._live()
                         observed = self._observe_tap(pending[0], source, self._pixels(source), previous=settled)
                     if observed is None:
+                        self.cache.gap()
                         pending = ()
                         refresh = force_planner = True
                         history.append("Cache withheld; inspect the current screen and choose a new action.")
