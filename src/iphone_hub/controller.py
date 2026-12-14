@@ -18,7 +18,7 @@ from .decisions import LunaDecisionJev
 from .hid import MockHID, SerialHID
 from .loop import AgentLoop, LoopConfig
 from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
-from .screen import MockScreen, UxPlayScreen
+from .screen import MockScreen, ScreenUnavailable, UxPlayScreen, frames_changed, require_live_screen, screen_status
 from .telemetry import RunLogger
 from .uitree import UITreeBuilder
 from .voice import VoiceCallConfig, VoiceCallSession, perform_web_search
@@ -122,7 +122,6 @@ class HubController:
         return base
 
     def get_status(self) -> dict[str, Any]:
-        screen_st = self._screen.status()
         hid_st: dict[str, Any]
         try:
             hid_st = self._get_hid().status_info()
@@ -139,10 +138,12 @@ class HubController:
             job = dict(self._job_state)
             events = list(self._events)[-40:]
         audio = self.get_audio_status()
+        screen_st = screen_status(self._screen)
         return {
             "screen": screen_st,
             "hid": hid_st,
-            "ready": bool(screen_st.get("airplay_connected") and screen_st.get("has_frame") and hid_st.get("ble_connected")),
+            "ready": bool(screen_st.get("airplay_connected") is True and screen_st.get("has_frame") is True
+                          and hid_st.get("ble_connected")),
             "models": {
                 "decisions_enabled": self.cfg.decisions_enabled,
                 "decisions_model": self.cfg.decisions_model,
@@ -162,13 +163,17 @@ class HubController:
         return self._screen.latest_jpeg()
 
     def auto_orient_now(self) -> dict[str, Any]:
-        st = self._screen.status()
+        hid = self._get_hid()
+        try:
+            st = require_live_screen(self._screen)
+        except ScreenUnavailable as exc:
+            return {"ok": False, "error": str(exc)}
         w, h = st.get("width"), st.get("height")
         if not w or not h:
             return {"ok": False, "error": "No active AirPlay frame to detect orientation"}
         want_landscape = int(w) > int(h)
         target = (self.cfg.landscape_orient if self.cfg.landscape_orient in (1, 3) else 1) if want_landscape else 0
-        res = self._get_hid().set_orient(target)
+        res = hid.set_orient(target)
         return {
             "ok": res.ok,
             "orient": target,
@@ -185,6 +190,12 @@ class HubController:
         hid = self._get_hid()
         if action == "status":
             return hid.status_info()
+        # Manual Home can request wake without targeting anything on screen.
+        if action != "home":
+            try:
+                st = require_live_screen(self._screen)
+            except ScreenUnavailable as exc:
+                return {"ok": False, "error": str(exc)}
         if action == "tap":
             res = hid.tap(int(payload["x"]), int(payload["y"]), int(payload.get("hold_ms", 45)))
         elif action == "hold":
@@ -209,6 +220,10 @@ class HubController:
             text = str(payload.get("text", ""))
             res = hid.type_text(text)
             if res.ok and payload.get("enter"):
+                try:
+                    require_live_screen(self._screen, st.get("frame_generation", "0"))
+                except ScreenUnavailable as exc:
+                    return {"ok": False, "error": f"Text sent; Enter withheld: {exc}"}
                 kres = hid.key("enter")
                 return {
                     "ok": kres.ok,
@@ -275,9 +290,6 @@ class HubController:
                     hid_info = hid.status_info()
                     if not hid_info.get("ble_connected"):
                         raise RuntimeError("ESP32-S3 未通过蓝牙连接到手机/iPad（请在设备蓝牙设置里连接 iHIDCore-Hub）")
-                    scr_info = self._screen.status()
-                    if not scr_info.get("airplay_connected"):
-                        raise RuntimeError(f"AirPlay 未连接（请在控制中心开启屏幕镜像并选择 {self.cfg.airplay_name}）")
 
                 use_brain = brain or OpenAIBrain(
                     api_key=self.cfg.openai_api_key,
@@ -464,23 +476,27 @@ class HubController:
 
     def hangup_call_on_device(self, *, force: bool = True) -> dict[str, Any]:
         """
-        3-stage verified Hang-Up with visual & coordinate fallback taps (补点):
+        Verified Hang-Up with visual or OCR targets:
           Stage 1: OpenCV red circular Hang Up button centroid in bottom third (works on Phone/WeChat/FaceTime)
           Stage 2: OCR label ("挂断" / "Hang Up" / "End Call") fallback tap above label
-          Stage 3: Canonical bottom-center (500, 840) fallback tap
+          Mock only: canonical bottom-center (500, 840) fallback tap
         Each stage re-checks PipeWire HFP SCO state to confirm the call actually ended.
         """
         def _still_in_call() -> bool | None:
             if self.mock:
                 return False
-            pw = self.audio.inspect_hfp()
-            return pw.get("hfp_call_active") if pw.get("pipewire_ok") else None
+            try:
+                pw = self.audio.inspect_hfp()
+                active = pw.get("hfp_call_active")
+                return active if pw.get("pipewire_ok") is True and isinstance(active, bool) else None
+            except Exception:
+                return None
 
-        if not self.mock and not force:
+        if not self.mock:
             active = _still_in_call()
             if active is None:
-                return {"ok": False, "error": "PipeWire call state unknown", "attempts": []}
-            if active is False:
+                return {"ok": False, "hung_up": None, "error": "PipeWire call state unknown", "attempts": []}
+            if active is False and not force:
                 return {"ok": True, "already_ended": True, "attempts": []}
 
         attempts: list[dict[str, Any]] = []
@@ -494,58 +510,75 @@ class HubController:
                 return True
             deadline = time.perf_counter() + max_s
             while time.perf_counter() < deadline:
-                if _still_in_call() is False:
-                    return True
+                active = _still_in_call()
+                if active is not True:
+                    return True if active is False else None
                 time.sleep(0.20)
             active = _still_in_call()
             return None if active is None else not active
 
-        def _verify(stage: str) -> dict[str, Any]:
-            ended = _wait_hangup()
-            result = {"ok": ended is True, "hung_up": ended, "stage": stage, "attempts": attempts}
-            if ended is None:
-                result["error"] = "PipeWire call state unknown"
-            return result
+        def _stop(error: str) -> dict[str, Any]:
+            return {"ok": False, "hung_up": None, "error": error, "attempts": attempts}
 
-        frame = None
         try:
+            generation = require_live_screen(self._screen).get("frame_generation", "0")
             frame = self._screen.grab(target_width=self.cfg.screen_width)
-        except Exception:
-            frame = None
+            if frame is None:
+                return _stop("No AirPlay frame")
+        except Exception as exc:
+            return _stop(str(exc))
 
-        # Stage 1: Visual crimson circular button detection (<3ms)
-        if frame is not None:
-            red_spot = _dependency("find_red_hangup_button")(frame.bgr)
-            if red_spot is not None:
-                res = hid.tap(red_spot[0], red_spot[1])
-                attempts.append({"stage": "red_button", "spot": red_spot, "ok": res.ok, "reply": res.reply})
-                result = _verify("red_button")
+        def _tap(stage: str, spot: tuple[int, int]) -> dict[str, Any]:
+            # OCR and HFP verification can take seconds. Never apply a fallback to
+            # an unavailable screen, a different call UI, or after an ambiguous tap.
+            try:
+                if not self.mock:
+                    now_active = _still_in_call()
+                    if now_active is None:
+                        return _stop("PipeWire call state unknown")
+                    if active and not now_active:
+                        return {"ok": True, "hung_up": True, "already_ended": True, "attempts": attempts}
+                current = self._screen.grab(target_width=self.cfg.screen_width)
+                if (frame.bgr.shape != current.bgr.shape or
+                        frames_changed(frame.bgr, current.bgr, threshold=12)[0]):
+                    return _stop("Call screen changed; hangup not confirmed")
+                require_live_screen(self._screen, generation)
+            except Exception as exc:
+                return _stop(str(exc))
+            res = hid.tap(*spot)
+            attempts.append({"stage": stage, "spot": spot, "ok": res.ok, "reply": res.reply})
+            if not res.ok:
+                return _stop("Hangup tap not confirmed; no further taps")
+            ended = _wait_hangup()
+            if ended is None:
+                return _stop("PipeWire call state unknown")
+            return {"ok": ended, "hung_up": ended, "stage": stage, "attempts": attempts}
+
+        result = None
+        red_spot = _dependency("find_red_hangup_button")(frame.bgr)
+        if red_spot is not None:
+            result = _tap("red_button", red_spot)
+            if result["hung_up"] is not False:
+                return result
+
+        try:
+            tree = self._get_tree_builder().build(frame.bgr)
+        except Exception as exc:
+            return _stop(f"Hangup OCR failed: {exc}")
+        for lbl in _HANGUP_LABELS:
+            status, pairs = tree.find_text_elements(lbl)
+            hits = [e for e, _ in pairs if e.cy >= 650] if status != "none" else []
+            if hits:
+                elem = hits[0]
+                result = _tap(f"ocr:{lbl}", (elem.cx, max(660, elem.cy - 55)))
                 if result["hung_up"] is not False:
                     return result
-
-        # Stage 2: OCR label fallback ("挂断" / "Hang Up" / "End Call")
-        if frame is not None:
-            try:
-                tree = self._get_tree_builder().build(frame.bgr)
-                for lbl in _HANGUP_LABELS:
-                    status, pairs = tree.find_text_elements(lbl)
-                    hits = [(e, s) for e, s in pairs if e.cy >= 650] if status != "none" else []
-                    if hits:
-                        elem, _ = hits[0]
-                        tx, ty = elem.cx, max(660, elem.cy - 55)
-                        res = hid.tap(tx, ty)
-                        attempts.append({"stage": f"ocr:{lbl}", "spot": (tx, ty), "ok": res.ok, "reply": res.reply})
-                        result = _verify(f"ocr:{lbl}")
-                        if result["hung_up"] is not False:
-                            return result
-                        break
-            except Exception as exc:
-                attempts.append({"stage": "ocr_error", "error": str(exc)})
-
-        # Stage 3: Canonical bottom-center fallback tap (二次补点)
-        res = hid.tap(500, 840)
-        attempts.append({"stage": "fallback_center_500_840", "spot": (500, 840), "ok": res.ok, "reply": res.reply})
-        return _verify("fallback_center_500_840")
+                break
+        if self.mock:
+            return _tap("fallback_center_500_840", (500, 840))
+        if result is not None:
+            return {**result, "error": "Call still active; no blind fallback"}
+        return _stop("No hangup control detected; hangup not confirmed")
 
     def open_call_gate(self) -> dict[str, Any]:
         with self._call_lock:

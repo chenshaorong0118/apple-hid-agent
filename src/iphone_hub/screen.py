@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,8 +80,59 @@ def frames_changed(a: np.ndarray, b: np.ndarray, threshold: float = 2.2) -> tupl
     return mad >= threshold, round(mad, 2)
 
 
+MAX_FRAME_AGE_S = 3.0
+
+
+class ScreenUnavailable(RuntimeError):
+    """The current action no longer has a trustworthy display."""
+
+
+class FrameTimeout(TimeoutError):
+    """Frame/settling deadline, distinct from model and HID timeouts."""
+
+
+def screen_status(screen: ScreenBackend) -> dict[str, Any]:
+    try:
+        status = screen.status()
+        if isinstance(status, dict):
+            age = status.get("frame_age_ms")
+            if status.get("frame_state", "live") != "live":
+                return {**status, "has_frame": False}
+            if age is not None and not 0 <= age <= MAX_FRAME_AGE_S * 1000:
+                return {**status, "has_frame": False, "frame_state": "stale" if age > 0 else "future"}
+            return status
+    except Exception:
+        pass
+    return {"airplay_connected": None, "has_frame": False, "frame_state": "probe_unknown"}
+
+
+def require_live_screen(screen: ScreenBackend, generation: str | None = None) -> dict[str, Any]:
+    status = screen_status(screen)
+    if status.get("airplay_connected") is not True or status.get("has_frame") is not True:
+        raise ScreenUnavailable(f"画面不可用（{status.get('frame_state', 'unknown')}），已停止操作。")
+    if generation is not None and generation != status.get("frame_generation", "0"):
+        raise ScreenUnavailable("投屏曾中断，已停止旧指令。请重新确认画面。")
+    return status
+
+
+@dataclass
+class _Sample:
+    state: str
+    mtime_ns: int | None = None
+    raw: bytes | None = None
+    generation: str = "0"
+
+
 class UxPlayScreen:
     """AirPlay receiver backed by UxPlay writing latest JPEG into RAM (/dev/shm) with zero disk IO."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> UxPlayScreen:
+        # Keep the observed-interruption fence local even for receivers built without __init__.
+        self = super().__new__(cls)
+        self._after_ns = 0
+        self._had_frame = False
+        self._fence_lock = threading.Lock()
+        return self
 
     def __init__(self, airplay_name: str = "iPhoneHub", use_vaapi: bool = False, auto_start: bool = True) -> None:
         self.airplay_name = airplay_name
@@ -91,27 +143,37 @@ class UxPlayScreen:
         self.decoder_mode = "vaapi" if (use_vaapi and self._has_vaapi()) else "software"
         self._proc: subprocess.Popen[bytes] | None = None
         self._owns_proc = False
-        if auto_start and not self._external_running():
+        if auto_start and self._external_running() is False:
             if not shutil.which("uxplay"):
                 raise RuntimeError("uxplay not found in PATH")
             self._start()
             self._owns_proc = True
 
     @staticmethod
-    def _airplay_connected() -> bool:
+    def _airplay_connected(timeout_s: float = 2.0) -> bool | None:
         try:
-            r = subprocess.run(["ss", "-tnp"], capture_output=True, text=True, timeout=2)
-            return any("uxplay" in ln and "ESTAB" in ln for ln in r.stdout.splitlines())
-        except Exception:
-            return True
+            r = subprocess.run(["ss", "-tnp"], capture_output=True, text=True, timeout=timeout_s)
+            if r.returncode or r.stderr or not r.stdout.strip():
+                return None
+            lines = r.stdout.splitlines()
+            established = [line for line in lines if line.lstrip().startswith("ESTAB ")]
+            if any('"uxplay"' in line for line in established):
+                return True
+            # Without a valid header/process ownership we cannot prove absence.
+            if "Recv-Q" not in lines[0] or any("users:" not in line for line in established):
+                return None
+            return False
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            return None
 
     @staticmethod
-    def _external_running() -> bool:
+    def _external_running(timeout_s: float = 2.0) -> bool | None:
         try:
-            r = subprocess.run(["pgrep", "-x", "uxplay"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
-            return r.returncode == 0
-        except Exception:
-            return False
+            r = subprocess.run(["pgrep", "-x", "uxplay"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=timeout_s)
+            return {0: True, 1: False}.get(r.returncode)
+        except (OSError, subprocess.SubprocessError):
+            return None
 
     @staticmethod
     def _has_vaapi() -> bool:
@@ -146,79 +208,120 @@ class UxPlayScreen:
             stderr=subprocess.PIPE,
         )
 
-    def _read_raw_latest(self, max_age_s: float = 90.0) -> bytes | None:
-        now = time.time()
-        dated: list[tuple[float, str, Path]] = []
-        for fp in self.shm_dir.glob(self.frame_glob):
-            try:
-                mt = fp.stat().st_mtime
-                if max_age_s > 0 and (now - mt) > max_age_s:
-                    continue
-                dated.append((mt, fp.name, fp))
-            except OSError:
-                continue
-        dated.sort(reverse=True)
-        for _, _, fp in dated:
-            try:
-                raw = fp.read_bytes()
-            except OSError:
-                continue
-            if len(raw) > 512 and raw[:2] == b"\xff\xd8" and raw[-2:] == b"\xff\xd9":
-                return raw
-        return None
+    def _read_raw_latest(self) -> _Sample:
+        # Never fall through to an older, attractive JPEG behind a black or corrupt one.
+        try:
+            newest = max(((p.stat().st_mtime_ns, p) for p in self.shm_dir.glob(self.frame_glob)), default=None)
+            if newest is None:
+                return _Sample("missing")
+            mt, path = newest
+            with path.open("rb") as stream:
+                before = os.fstat(stream.fileno())
+                raw = stream.read()
+                after = path.stat()
+            if (not os.path.samestat(before, after) or before.st_mtime_ns != mt or
+                    after.st_mtime_ns != mt or before.st_size != len(raw) or after.st_size != len(raw)):
+                return _Sample("invalid")
+            if not raw.startswith(b"\xff\xd8") or not raw.endswith(b"\xff\xd9") or not jpeg_dimensions(raw):
+                return _Sample("invalid", mt)
+            small = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+        except (OSError, cv2.error):
+            return _Sample("invalid")
+        if small is None:
+            return _Sample("invalid", mt)
+        age_ns = time.time_ns() - mt
+        if age_ns < 0:
+            return _Sample("future", mt)
+        if age_ns > MAX_FRAME_AGE_S * 1e9:
+            return _Sample("stale", mt)
+        if small.max() < 8:
+            return _Sample("black", mt)  # Possible lock, not proof of one.
+        return _Sample("live", mt, raw)
+
+    def _snapshot(self, deadline: float | None = None) -> tuple[bool | None, bool | None, _Sample]:
+        def budget() -> float:
+            return 2.0 if deadline is None else min(2.0, max(0.0, deadline - time.perf_counter()))
+
+        started = self._after_ns
+        running = connected = None
+        try:
+            running = (self._proc is not None and self._proc.poll() is None) or self._external_running(budget())
+            if running is True and budget() > 0:
+                connected = self._airplay_connected(budget())
+            elif running is False:
+                connected = False
+        except Exception:
+            connected = None
+        if connected is True:
+            sample = self._read_raw_latest()
+        else:
+            sample = _Sample("disconnected" if connected is False else "probe_unknown")
+
+        # A simultaneous status/preview reader may have observed an interruption.
+        # Never stamp that reader's new generation on an older JPEG.
+        with self._fence_lock:
+            if sample.raw is not None:
+                if started != self._after_ns or (sample.mtime_ns or 0) <= self._after_ns:
+                    sample = _Sample("waiting_new_frame", sample.mtime_ns)
+                else:
+                    self._had_frame = True
+            elif sample.state != "missing" or self._had_frame:
+                self._after_ns = max(self._after_ns + 1, time.time_ns())
+                self._had_frame = False
+            sample.generation = str(self._after_ns)
+        return running, connected, sample
 
     def latest_jpeg(self) -> bytes | None:
-        """Zero-reencode raw JPEG from /dev/shm for live Web UI preview when AirPlay is connected."""
-        if not self._airplay_connected():
-            return None
-        return self._read_raw_latest()
+        return self._snapshot()[2].raw
 
     def status(self) -> dict[str, Any]:
-        running = self._external_running() or (self._proc is not None and self._proc.poll() is None)
-        connected = running and self._airplay_connected()
-        width = None
-        height = None
-        has_frame = False
-        if connected:
-            raw = self._read_raw_latest()
-            if raw:
-                has_frame = True
-                dims = jpeg_dimensions(raw)
-                if dims:
-                    width, height = dims
+        running, connected, sample = self._snapshot()
+        dims = jpeg_dimensions(sample.raw) if sample.raw else None
+        width, height = dims or (None, None)
         return {
             "airplay_name": self.airplay_name,
             "uxplay_running": running,
             "airplay_connected": connected,
-            "has_frame": has_frame,
+            "has_frame": sample.raw is not None,
+            "frame_state": sample.state,
+            "frame_generation": sample.generation,
+            "frame_age_ms": round((time.time_ns() - sample.mtime_ns) / 1e6) if sample.mtime_ns else None,
             "width": width,
             "height": height,
-            "orientation": ("landscape" if (width and height and width > height) else "portrait") if (width and height) else None,
+            "orientation": ("landscape" if width > height else "portrait") if dims else None,
         }
 
-    def grab(self, target_width: int = 540, wait_timeout_s: float = 10.0, max_frame_age_s: float = 8.0) -> Frame:
+    def _grab_before(
+        self, target_width: int, deadline: float, max_age_s: float, newer_than_ns: int = 0,
+    ) -> tuple[Frame, int] | None:
         t0 = time.perf_counter()
-        deadline = t0 + wait_timeout_s
+        generation = self._after_ns
         while time.perf_counter() < deadline:
-            if self._airplay_connected():
-                raw = self._read_raw_latest()
-                if raw is not None:
-                    arr = np.frombuffer(raw, dtype=np.uint8)
-                    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                    if bgr is not None:
-                        small = resize_to_width(bgr, target_width)
-                        jpg = encode_jpeg(small, quality=80)
-                        return Frame(
-                            bgr=small,
-                            jpeg=jpg,
-                            captured_at=time.time(),
-                            capture_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-                        )
-            time.sleep(0.05)
-        raise TimeoutError(
-            f"No AirPlay frame received from UxPlay ({self.airplay_name}) within {wait_timeout_s}s. "
-            "On iPhone/iPad, open Control Center > Screen Mirroring and pick the AirPlay name."
-        )
+            _, _, sample = self._snapshot(deadline)
+            if self._after_ns != generation or sample.state not in {"live", "missing", "waiting_new_frame"}:
+                raise FrameTimeout(f"No fresh AirPlay frame ({sample.state}).")
+            mt = sample.mtime_ns
+            if sample.raw and mt is not None and mt > newer_than_ns and time.perf_counter() < deadline:
+                try:
+                    bgr = cv2.imdecode(np.frombuffer(sample.raw, np.uint8), cv2.IMREAD_COLOR)
+                except cv2.error as exc:
+                    raise FrameTimeout("No fresh AirPlay frame (decode failed).") from exc
+                if bgr is None:
+                    raise FrameTimeout("No fresh AirPlay frame (decode failed).")
+                small = resize_to_width(bgr, target_width)
+                jpg = encode_jpeg(small, quality=80)
+                if (self._after_ns == generation and 0 <= time.time_ns() - mt <= min(max_age_s, MAX_FRAME_AGE_S) * 1e9
+                        and time.perf_counter() < deadline):
+                    return Frame(small, jpg, mt / 1_000_000_000, round((time.perf_counter() - t0) * 1000, 1)), mt
+            time.sleep(max(0.0, min(0.05, deadline - time.perf_counter())))
+        return None
+
+    def grab(self, target_width: int = 540, wait_timeout_s: float = 10.0,
+             max_frame_age_s: float = MAX_FRAME_AGE_S) -> Frame:
+        sample = self._grab_before(target_width, time.perf_counter() + wait_timeout_s, max_frame_age_s)
+        if sample is None:
+            raise FrameTimeout(f"No fresh AirPlay frame from UxPlay ({self.airplay_name}) within {wait_timeout_s}s.")
+        return sample[0]
 
     def wait_settled(
         self,
@@ -227,21 +330,33 @@ class UxPlayScreen:
         target_width: int = 540,
         initial_delay_s: float = 0.35,
     ) -> Frame:
+        deadline = time.perf_counter() + timeout_s
+        generation = self._after_ns
         if initial_delay_s > 0:
-            time.sleep(initial_delay_s)
-        prev = self.grab(target_width=target_width)
-        stable_since = time.perf_counter()
-        deadline = stable_since + timeout_s
+            time.sleep(min(initial_delay_s, max(0.0, deadline - time.perf_counter())))
+        # A static VFR page need not produce two new JPEGs. Measure quiet time
+        # monotonically, but re-probe and validate the original mtime on every poll.
+        prev = None
+        stable_at = deadline
         while time.perf_counter() < deadline:
-            time.sleep(0.10)
-            cur = self.grab(target_width=target_width)
-            changed, _ = frames_changed(prev.bgr, cur.bgr)
-            prev = cur
-            if changed:
-                stable_since = time.perf_counter()
-            elif (time.perf_counter() - stable_since) * 1000.0 >= stable_ms:
+            sample = self._grab_before(target_width, deadline, MAX_FRAME_AGE_S)
+            if sample is None:
+                break
+            cur, mt = sample
+            if prev is None or frames_changed(prev.bgr, cur.bgr)[0]:
+                stable_at = time.perf_counter() + stable_ms / 1000
+            if generation != self._after_ns or not 0 <= time.time_ns() - mt <= MAX_FRAME_AGE_S * 1e9:
+                raise FrameTimeout("AirPlay interrupted or frame expired while settling.")
+            now = time.perf_counter()
+            if now >= deadline:
+                break
+            # On the last in-budget poll, return the current trusted observation
+            # even during animation. It is not proof that the preceding action succeeded.
+            if now >= stable_at or deadline - now <= 0.05:
                 return cur
-        return prev
+            prev = cur
+            time.sleep(min(0.1, stable_at - now, (deadline - now) / 2))
+        raise FrameTimeout("No fresh AirPlay frame available within the settle deadline.")
 
     def close(self) -> None:
         if self._owns_proc and self._proc and self._proc.poll() is None:
@@ -326,11 +441,13 @@ class MockScreen:
 
     def status(self) -> dict[str, Any]:
         h, w = self._full.shape[:2]
+        black = self._full.max() < 8
         return {
             "airplay_name": "MockScreen",
             "uxplay_running": True,
             "airplay_connected": True,
-            "has_frame": True,
+            "has_frame": not black,
+            "frame_state": "black" if black else "live",
             "width": w,
             "height": h,
             "orientation": "landscape" if w > h else "portrait",

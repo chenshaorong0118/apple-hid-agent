@@ -11,6 +11,8 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+import pytest
+
 from iphone_hub import cli
 from iphone_hub.brain import BrainReply, ParsedAction, is_high_risk, parse_do_line, parse_reply
 from iphone_hub.cache import ActionCache
@@ -20,7 +22,7 @@ from iphone_hub.loop import AgentLoop, LoopConfig
 from iphone_hub.screen import MockScreen, frames_changed, generate_synthetic_iphone_screen, resize_to_width
 from iphone_hub.server import HubController, create_server
 from iphone_hub.telemetry import RunLogger
-from iphone_hub.uitree import UITreeBuilder
+from iphone_hub.uitree import UIElement, UITree, UITreeBuilder
 from iphone_hub.voice import VoiceCallConfig, VoiceCallSession
 
 
@@ -311,6 +313,8 @@ def test_luna_decision_jev_fast_path_and_escalation(tmp_path: Path):
             f = self.grab(target_width=target_width)
             arr = f.bgr.copy()
             arr[200:450, 50:490] = (self._n * 73) % 255
+            # A subsequent grab sees the same screen until the next action.
+            self._full = arr.copy()
             from iphone_hub.screen import Frame, encode_jpeg
             return Frame(bgr=arr, jpeg=encode_jpeg(arr), captured_at=f.captured_at, capture_ms=f.capture_ms)
 
@@ -652,9 +656,11 @@ def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
 
 
 def _cached_loop(*labels):
-    from iphone_hub.uitree import UIElement, UITree
-
     loop = AgentLoop(Mock(), Mock(), Mock(), Mock(), Mock(counters={"cache_hits": 0}))
+    loop.screen.status.return_value = {"airplay_connected": True, "has_frame": True}
+    screen = MockScreen()
+    loop.screen.grab.return_value = screen.grab()
+    loop.screen.wait_settled.return_value = screen.grab()
     loop.cache.trail = ["menu", *labels] * 2 + ["menu"]
     loop.tree_builder.build.return_value = UITree(500, 900, [
         UIElement(i, "text", label, (10, 10, 90, 40), 100, 50)
@@ -675,12 +681,14 @@ def test_cached_tail_returns_latest_frame():
     loop = _cached_loop("next", "more", "finish")
     loop.hid.tap.side_effect = [Mock(ok=True), Mock(ok=False)]
     history = []
-    assert loop._try_cached_tail("menu", Mock(), history) is loop.screen.wait_settled.return_value
+    frame = loop.screen.grab.return_value
+    assert loop._try_cached_tail("menu", frame, history) is loop.screen.wait_settled.return_value
     assert loop.hid.tap.call_count == 2
     assert len(history) == loop.logger.counters["cache_hits"] == 1
     loop.screen.wait_settled.assert_called_once()
     loop = _cached_loop("next")
-    assert loop._try_cached_tail("menu", Mock(), []) is loop.screen.wait_settled.return_value
+    frame = loop.screen.grab.return_value
+    assert loop._try_cached_tail("menu", frame, []) is loop.screen.wait_settled.return_value
 
 
 def test_voice_audio_stream_protocol_injection(tmp_path):
@@ -1059,3 +1067,172 @@ def test_server_module_reexports_compatible(tmp_path):
             assert ctrl.start_call(brief="offline")["ok"]
             session.assert_called_once()
             ctrl.close()
+
+
+@pytest.mark.parametrize("state", ["black", "stale", "disconnected", "probe_unknown"])
+def test_black_out_blocks_manual_actions(tmp_path, state):
+    screen, hid = MockScreen(), MockHID()
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, mock=True)
+    screen.status = Mock(return_value={**screen.status(), "has_frame": False, "frame_state": state})
+    if state == "probe_unknown":
+        screen.status.side_effect = TimeoutError("probe failed")
+    assert not ctrl.get_status()["ready"]
+    for request in (
+        {"action": "tap", "x": 1, "y": 2}, {"action": "hold", "x": 1, "y": 2},
+        {"action": "swipe", "x1": 1, "y1": 2, "x2": 3, "y2": 4},
+        {"action": "pinch", "cx": 10, "cy": 20, "r1": 5, "r2": 6},
+        {"action": "type", "text": "test"}, {"action": "key", "combo": "enter"},
+        {"action": "clear"}, {"action": "back"}, {"action": "orient", "value": 0},
+        {"action": "auto_orient"},
+    ):
+        assert not ctrl.execute_hid(request)["ok"]
+    assert ctrl.hangup_call_on_device()["hung_up"] is None
+    assert not hid.history
+    screen.status.reset_mock()
+    assert ctrl.execute_hid({"action": "status"})["ble_connected"]
+    assert ctrl.execute_hid({"action": "home"})["ok"]
+    assert hid.history == ["home"]
+    screen.status.assert_not_called()
+
+
+def test_managed_type_rechecks_before_enter(tmp_path):
+    screen, hid = MockScreen(), MockHID()
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, mock=True)
+    screen.status = Mock(side_effect=[screen.status(), TimeoutError("probe failed")])
+    result = ctrl.execute_hid({"action": "type", "text": "abc", "enter": True})
+    assert not result["ok"] and hid.history == ["w:abc"]
+
+
+@pytest.mark.parametrize("when", ["grab", "after_ocr"])
+def test_hangup_does_not_tap_without_evidence(tmp_path, when):
+    screen, hid = MockScreen(), MockHID()
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, mock=True)
+    if when == "grab":
+        screen.grab = Mock(side_effect=TimeoutError("no frame"))
+    else:
+        def lose_frame(_image):
+            screen.status = Mock(return_value={"airplay_connected": True, "has_frame": False})
+            return UITree(540, 1170)
+        ctrl._tree_builder = Mock()
+        ctrl._tree_builder.build.side_effect = lose_frame
+    result = ctrl.hangup_call_on_device(force=True)
+    assert not result["ok"] and result["hung_up"] is None
+    assert hid.history == []
+
+
+@pytest.mark.parametrize("app,labels,ok", [
+    ("Calculator", [], False), ("计算器", [("Calculator", 185)], False),
+    ("Calculator", [("Calculator", 90), ("Calculator", 350)], False),
+    ("计算器", [("计算器", 180), ("计算器", 215)], False),
+    ("Calculator", [("calculator", 205)], True), ("计算器", [("计算器", 205)], True),
+])
+def test_spotlight_only_taps_unique_top_card(app, labels, ok):
+    hid, builder = MockHID(), Mock()
+    builder.build.return_value = UITree(540, 1170, [
+        UIElement(i, "text", label, (0, 0, 1, 1), 170, y)
+        for i, (label, y) in enumerate(labels, 1)
+    ])
+    loop = AgentLoop(MockScreen(), hid, Mock(), builder, Mock(), LoopConfig(open_pause_s=0))
+    assert loop._open_app(app)[0] is ok
+    assert "key enter" not in hid.history
+    assert sum(cmd.startswith("tap ") for cmd in hid.history) == int(ok)
+
+
+@pytest.mark.parametrize("event", ["before_start", "changed", "probe_error", "reconnected", "after_tap", "cancelled"])
+def test_screen_guard_at_start_decision_and_between_actions(tmp_path, event):
+    screen, hid, brain, builder, stop = MockScreen(), MockHID(), Mock(), Mock(), threading.Event()
+    builder.build.return_value = UITree(540, 1170)
+
+    def decide(**kwargs):
+        if event == "changed":
+            screen._full[:] = 60
+        elif event == "probe_error":
+            screen.status = Mock(side_effect=TimeoutError("ss"))
+        elif event == "reconnected":
+            screen.status = Mock(return_value={**screen.status(), "frame_generation": "new"})
+        elif event == "cancelled":
+            stop.set()
+        return BrainReply("mock", "", "", None, [parse_do_line("tap 10 20"), parse_do_line("key enter")], 1)
+
+    if event == "before_start":
+        screen.status = Mock(return_value={"airplay_connected": True, "has_frame": False})
+    if event == "after_tap":
+        original = hid.tap
+
+        def lose_frame(*args):
+            screen.status = Mock(return_value={"airplay_connected": True, "has_frame": False})
+            return original(*args)
+        hid.tap = lose_frame
+    brain.decide.side_effect = decide
+    loop = AgentLoop(screen, hid, brain, builder, RunLogger(tmp_path, run_id="guard", goal="test"),
+                     LoopConfig(max_steps=1), stop_event=stop)
+    summary = loop.run("test")
+    assert summary["status"] == ("cancelled" if event == "cancelled" else "interrupted")
+    assert hid.history == (["tap 10 20 45"] if event == "after_tap" else [])
+    if event == "before_start":
+        brain.decide.assert_not_called()
+
+
+def test_no_cached_coordinate_after_screen_change():
+    loop = _cached_loop("next")
+    reference = loop.screen.grab.return_value
+    current = MockScreen()
+    current._full[:] = 75
+    loop.screen.grab.return_value = current.grab()
+    with pytest.raises(RuntimeError, match="画面已改变"):
+        loop._try_cached_tail("menu", reference, [])
+    loop.hid.tap.assert_not_called()
+
+
+def test_hangup_probe_fails_during_ocr(tmp_path):
+    hid, audio = MockHID(), Mock()
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=MockScreen(), hid=hid, audio=audio)
+    ctrl._tree_builder = Mock()
+    ctrl._tree_builder.build.return_value = UITree(540, 1170, [
+        UIElement(1, "text", "挂断", (0, 0, 1, 1), 420, 800)
+    ])
+    audio.inspect_hfp.side_effect = [{"pipewire_ok": True, "hfp_call_active": True}, TimeoutError("pw")]
+    result = ctrl.hangup_call_on_device(force=False)
+    assert not result["ok"] and result["hung_up"] is None
+    assert audio.inspect_hfp.call_count == 2
+    assert hid.history == []
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_device_hangup_without_target_never_taps(tmp_path, force):
+    hid, audio = MockHID(), Mock()
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=MockScreen(), hid=hid, audio=audio)
+    ctrl._tree_builder = Mock()
+    ctrl._tree_builder.build.return_value = UITree(540, 1170)
+    audio.inspect_hfp.return_value = {"pipewire_ok": True, "hfp_call_active": True}
+    with patch("iphone_hub.server.find_red_hangup_button", return_value=None):
+        result = ctrl.hangup_call_on_device(force=force)
+    assert not result["ok"] and result["hung_up"] is None
+    assert "not confirmed" in result["error"].lower()
+    assert result["attempts"] == [] and hid.history == []
+
+
+@pytest.mark.parametrize("stage", ["red", "ocr", "still_active"])
+def test_device_hangup_only_taps_detected_targets(tmp_path, stage):
+    hid, audio = MockHID(), Mock()
+    ctrl = HubController(Config(runs_dir=tmp_path), screen=MockScreen(), hid=hid, audio=audio)
+    ctrl._tree_builder = Mock()
+    ctrl._tree_builder.build.return_value = UITree(540, 1170, [
+        UIElement(1, "text", "挂断", (0, 0, 1, 1), 420, 800)
+    ])
+    red = None if stage == "ocr" else (600, 700)
+    active = {"pipewire_ok": True, "hfp_call_active": True}
+    if stage == "still_active":
+        audio.inspect_hfp.return_value = active
+    else:
+        audio.inspect_hfp.side_effect = [active, active, {**active, "hfp_call_active": False}]
+    with patch("iphone_hub.server.find_red_hangup_button", return_value=red), \
+         patch("iphone_hub.controller.time") as clock:
+        clock.perf_counter.side_effect = [0, 2] * 3  # expire each verification window instantly
+        result = ctrl.hangup_call_on_device()
+    if stage == "still_active":
+        assert not result["ok"] and result["hung_up"] is False
+        assert hid.history == ["tap 600 700 45", "tap 420 745 45"]
+    else:
+        assert result["ok"] and result["hung_up"] is True
+        assert hid.history == (["tap 600 700 45"] if red else ["tap 420 745 45"])

@@ -70,10 +70,10 @@ WEB_UI_HTML = """<!doctype html>
       <span id="coord-hud" class="muted">x: — y: —</span>
     </h2>
     <div class="stage-wrap" id="stage">
-      <img id="screen" src="/api/stream.mjpg" alt="Live iOS Screen" draggable="false" />
-      <div id="offline" class="offline-msg">
-        当前未收到 AirPlay 画面。<br>
-        请在 iPhone / iPad 控制中心打开 <b>屏幕镜像</b> 并选择 <b id="ap-name">iPhoneHub</b>。<br>
+      <img id="screen" style="display:none" alt="Live iOS Screen" draggable="false" />
+      <div id="offline" class="offline-msg" style="display:block">
+        <span id="ap-help">正在检查 AirPlay 画面…</span><br>
+        若镜像已断开，请在 iPhone / iPad 控制中心打开 <b>屏幕镜像</b> 并选择 <b id="ap-name">iPhoneHub</b>。<br>
         控制蓝牙请连接 <b>iHIDCore-Hub</b>；通话音频透传请在手机蓝牙连接 <b id="bt-name">your-linux-host</b>。
       </div>
     </div>
@@ -183,13 +183,77 @@ WEB_UI_HTML = """<!doctype html>
 
 <script>
 if (new URLSearchParams(location.search).has('token')) history.replaceState(null, '', location.pathname);
-const img = document.getElementById('screen');
+let img = document.getElementById('screen');
+const bAp = document.getElementById('b-airplay');
 const stage = document.getElementById('stage');
 const offline = document.getElementById('offline');
 const hud = document.getElementById('coord-hud');
 const logBox = document.getElementById('log-box');
 const callLog = document.getElementById('call-log');
 let downInfo = null;
+let previewId = 0;
+let previewGeneration;
+let previewExpiry;
+let gestureUntil = 0;
+
+function retirePreview(reason) {
+  clearTimeout(previewExpiry);
+  downInfo = null;
+  gestureUntil = 0;
+  hud.textContent = 'x: — y: —';
+  bAp.className = 'badge err';
+  bAp.textContent = 'AirPlay: ' + reason;
+  document.getElementById('ap-help').textContent = reason;
+  offline.style.display = 'block';
+  if (!img.hasAttribute('src')) return;
+  // A late load/error from this MJPEG request must never affect its successor.
+  const old = img;
+  old.style.display = 'none';
+  old.removeAttribute('src');
+  img = old.cloneNode(false);
+  old.replaceWith(img);
+}
+
+function updatePreview(ap, ready, started) {
+  if (ap.airplay_connected === false) return retirePreview('镜像未连接');
+  if (ap.airplay_connected !== true) return retirePreview('连接状态未知');
+  const age = ap.frame_age_ms ?? 0;
+  // Account for time inside /api/status, including slow HID and audio probes.
+  const deadline = started + 3000 - age;
+  if (ap.has_frame !== true || (ap.frame_state !== undefined && ap.frame_state !== 'live') ||
+      !Number.isFinite(age) || age < 0 || performance.now() >= deadline) {
+    return retirePreview(ap.frame_state === 'black' ? '黑帧，可能已锁屏' : '等待有效新画面');
+  }
+  // A server-observed interruption may fall between two otherwise healthy polls.
+  if (img.hasAttribute('src') && previewGeneration !== ap.frame_generation) {
+    retirePreview('等待新预览');
+  }
+  previewGeneration = ap.frame_generation;
+  clearTimeout(previewExpiry);
+  previewExpiry = setTimeout(() => retirePreview('画面已过期'), deadline - performance.now());
+  if (performance.now() >= gestureUntil || ready !== true) downInfo = null;
+  gestureUntil = ready === true ? deadline : 0;
+  bAp.className = 'badge ok';
+  bAp.textContent = `AirPlay: ${ap.width}×${ap.height} (${ap.orientation})`;
+  if (img.hasAttribute('src')) {
+    if (img.style.display !== 'block' && img.naturalWidth) img.onload();
+    return;
+  }
+  document.getElementById('ap-help').textContent = '等待预览…';
+  const current = img;
+  current.onerror = () => {
+    if (current === img) retirePreview('预览中断，正在重连');
+  };
+  current.onload = () => {
+    if (current !== img || !img.naturalWidth) return;
+    img.style.display = 'block';
+    offline.style.display = 'none';
+  };
+  current.src = '/api/stream.mjpg?preview=' + (++previewId);
+  setTimeout(() => {
+    if (current === img && !current.naturalWidth) retirePreview('预览超时，正在重连');
+  }, 3000);
+}
 
 function normCoord(ev) {
   const r = img.getBoundingClientRect();
@@ -207,25 +271,33 @@ function showRipple(px, py) {
   setTimeout(() => el.remove(), 480);
 }
 
-img.addEventListener('pointermove', (ev) => {
-  if (!img.naturalWidth) return;
+stage.addEventListener('pointermove', (ev) => {
+  if (ev.target !== img || !img.naturalWidth) return;
   const c = normCoord(ev);
   hud.textContent = `x: ${c.x}  y: ${c.y}`;
 });
 
-img.addEventListener('pointerdown', (ev) => {
-  if (ev.button !== 0 || !img.naturalWidth) return;
+stage.addEventListener('pointerdown', (ev) => {
+  if (ev.target !== img || ev.button !== 0 || downInfo || !img.naturalWidth ||
+      img.style.display !== 'block' || performance.now() >= gestureUntil) return;
   img.setPointerCapture(ev.pointerId);
-  downInfo = { ...normCoord(ev), t: performance.now() };
+  downInfo = { ...normCoord(ev), t: performance.now(), id: ev.pointerId };
 });
 
-img.addEventListener('pointerup', async (ev) => {
-  if (!downInfo) return;
-  const up = normCoord(ev);
-  const dt = performance.now() - downInfo.t;
-  const dist = Math.hypot(up.x - downInfo.x, up.y - downInfo.y);
+for (const event of ['pointercancel', 'lostpointercapture']) {
+  stage.addEventListener(event, (ev) => {
+    if (ev.target === img && downInfo?.id === ev.pointerId) downInfo = null;
+  });
+}
+
+stage.addEventListener('pointerup', async (ev) => {
+  if (ev.target !== img || !downInfo || downInfo.id !== ev.pointerId) return;
   const start = downInfo;
   downInfo = null;
+  if (!img.naturalWidth || performance.now() >= gestureUntil) return;
+  const up = normCoord(ev);
+  const dt = performance.now() - start.t;
+  const dist = Math.hypot(up.x - start.x, up.y - start.y);
   showRipple(up.px, up.py);
   if (dist > 35) {
     await hidAct({ action: 'swipe', x1: start.x, y1: start.y, x2: up.x, y2: up.y, ms: Math.min(600, Math.max(180, Math.round(dt))) });
@@ -384,9 +456,15 @@ function formatTranscript(item) {
 
 let lastEventCount = 0;
 let lastCallLineCount = 0;
+let polling = false;
 async function pollStatus() {
+  if (polling) return;
+  polling = true;
+  const current = img;
+  const started = performance.now();
   try {
-    const r = await fetch('/api/status');
+    const r = await fetch('/api/status', {signal: AbortSignal.timeout(3000)});
+    if (!r.ok) throw Error('status unavailable');
     const d = await r.json();
     const ap = d.screen || {};
     const hid = d.hid || {};
@@ -398,18 +476,7 @@ async function pollStatus() {
     document.getElementById('ap-name').textContent = ap.airplay_name || 'iPhoneHub';
     document.getElementById('bt-name').textContent = bt.name || 'your-linux-host';
 
-    const bAp = document.getElementById('b-airplay');
-    if (ap.airplay_connected && ap.has_frame) {
-      bAp.className = 'badge ok';
-      bAp.textContent = `AirPlay: ${ap.width}×${ap.height} (${ap.orientation})`;
-      img.style.display = 'block';
-      offline.style.display = 'none';
-    } else {
-      bAp.className = 'badge err';
-      bAp.textContent = ap.uxplay_running ? 'AirPlay: 等待投屏' : 'AirPlay: 离线';
-      img.style.display = 'none';
-      offline.style.display = 'block';
-    }
+    if (current === img) updatePreview(ap, d.ready, started);
 
     const bBle = document.getElementById('b-ble');
     if (hid.ok && hid.ble_connected) {
@@ -468,7 +535,11 @@ async function pollStatus() {
       if (lastCallLineCount > 0 && !call.active) loadRuns();
       lastCallLineCount = tr.length;
     }
-  } catch (e) {}
+  } catch (e) {
+    if (current === img) retirePreview('状态检查失败，正在重试');
+  } finally {
+    polling = false;
+  }
 }
 
 async function loadRuns() {

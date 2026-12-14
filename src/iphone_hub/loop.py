@@ -11,7 +11,7 @@ from .brain import OpenAIBrain, BrainReply, ParsedAction, is_high_risk
 from .cache import ActionCache
 from .decisions import LunaDecisionJev
 from .hid import HIDBackend
-from .screen import Frame, ScreenBackend, encode_jpeg, frames_changed
+from .screen import Frame, FrameTimeout, ScreenBackend, ScreenUnavailable, encode_jpeg, frames_changed, require_live_screen
 from .telemetry import RunLogger
 from .uitree import UITree, UITreeBuilder, annotate_som
 
@@ -67,6 +67,7 @@ class AgentLoop:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="uitree-prep")
         self._prep: tuple[Frame, Future[UITree]] | None = None
         self._known_orient: int | None = None
+        self._generation: str | None = None
 
     def _emit(self, event: str, **payload: Any) -> None:
         if self.on_event is not None:
@@ -77,6 +78,16 @@ class AgentLoop:
 
     def _is_stopped(self) -> bool:
         return self.stop_event is not None and self.stop_event.is_set()
+
+    def _check_input(self, reference: Frame | None = None, *, threshold: float = 12) -> None:
+        if reference is not None:
+            current = self.screen.grab(target_width=reference.bgr.shape[1])
+            if (reference.bgr.shape != current.bgr.shape or
+                    frames_changed(reference.bgr, current.bgr, threshold=threshold)[0]):
+                raise ScreenUnavailable("识别期间画面已改变，已停止旧指令。请确认屏幕后重试。")
+        require_live_screen(self.screen, self._generation)
+        if self._is_stopped():
+            raise ScreenUnavailable("Stopped by user")
 
     def _sync_orientation(self, frame: Frame) -> None:
         """Auto-match ESP32-S3 touch orientation (0 portrait vs landscape_orient) to live AirPlay aspect ratio."""
@@ -97,12 +108,14 @@ class AgentLoop:
             target = int(self.cfg.landscape_orient) % 4
             if target not in (1, 3):
                 target = 1
+            self._check_input(frame)
             res = self.hid.set_orient(target)
             if res.ok:
                 self._known_orient = target
                 self.logger.log("auto_orient", frame_w=w, frame_h=h, orient=target)
                 self._emit("auto_orient", frame_w=w, frame_h=h, orient=target)
         elif not want_landscape and is_landscape:
+            self._check_input(frame)
             res = self.hid.set_orient(0)
             if res.ok:
                 self._known_orient = 0
@@ -186,44 +199,40 @@ class AgentLoop:
         """Code-driven Spotlight app launcher adapted from esp32-iphone-agent AppOpener.swift."""
         t0 = time.perf_counter()
         pause = self.cfg.open_pause_s
+        self._check_input()
         r_home = self.hid.home()
         if not r_home.ok:
             return False, f"open {app_name} -> home failed"
         if pause > 0:
             time.sleep(pause)
+        self._check_input()
         r_spot = self.hid.key("cmd+space")
         if not r_spot.ok:
             return False, f"open {app_name} -> Spotlight shortcut failed"
         if pause > 0:
             time.sleep(pause)
+        self._check_input()
         r_type = self.hid.type_text(app_name)
         if not r_type.ok:
             return False, f"open {app_name} -> type failed"
         if pause > 0:
             time.sleep(pause * 1.2)
 
-        tapped_info = "pressed enter (Top Hit)"
-        try:
-            spot_frame = self.screen.grab(target_width=self.cfg.screen_width)
-            spot_tree = self.tree_builder.build(spot_frame.bgr)
-            status, pairs = spot_tree.find_text_elements(app_name)
-            row_hits = (
-                [
-                    (e, s)
-                    for e, s in pairs
-                    if 140 < e.cy < 550 and "输入法" not in e.label and "keyboard" not in e.label.lower()
-                ]
-                if status != "none"
-                else []
-            )
-            if row_hits:
-                elem, spot = row_hits[0]
-                self.hid.tap(spot[0], spot[1])
-                tapped_info = f"tapped #{elem.id} at {spot[0]} {spot[1]}"
-            else:
-                self.hid.key("enter")
-        except Exception:
-            self.hid.key("enter")
+        spot_frame = self.screen.grab(target_width=self.cfg.screen_width)
+        # Never trust a cached search field or Safari suggestion as the Top Hit.
+        spot_tree = self.tree_builder.build(spot_frame.bgr, use_cache=False)
+        hits = [e for e in spot_tree.elements
+                if 140 < e.cy < 250 and e.label.strip().casefold() == app_name.strip().casefold()]
+        if len(hits) != 1:
+            self.logger.record_stage("open_app", (time.perf_counter() - t0) * 1000,
+                                     app=app_name, via="unconfirmed")
+            return False, f"open {app_name}: no unique Top Hit. Check the app's display language."
+        elem = hits[0]
+        self._check_input(spot_frame, threshold=8)
+        result = self.hid.tap(elem.cx, elem.cy)
+        if not result.ok:
+            return False, f"open {app_name}: tap failed"
+        tapped_info = f"tapped #{elem.id} at {elem.cx} {elem.cy}"
         if pause > 0:
             time.sleep(0.85)
 
@@ -241,6 +250,7 @@ class AgentLoop:
         for attempt in range(1, 6):
             if self._is_stopped():
                 return False, f'find "{target}" -> cancelled'
+            self._check_input(prev_frame)
             self.hid.swipe(500, 720, 500, 320)
             after = self.screen.wait_settled(timeout_s=self.cfg.settle_timeout_s)
             tree = self.tree_builder.build(after.bgr)
@@ -254,7 +264,7 @@ class AgentLoop:
                 return True, f'find "{target}" -> reached end of list, not found'
         return True, f'find "{target}" -> not found after 5 scrolls'
 
-    def _execute_one(self, act: ParsedAction, tree: UITree) -> tuple[bool, str, str]:
+    def _execute_one(self, act: ParsedAction, tree: UITree, frame: Frame) -> tuple[bool, str, str]:
         """Returns (ok, summary_text, tapped_label)."""
         if act.kind == "open":
             ok, desc = self._open_app(str(act.args["app"]))
@@ -272,10 +282,12 @@ class AgentLoop:
                 self.logger.log("safety_pause", action=act.raw, label=label)
                 if not self._confirm_high_risk(act, label):
                     return False, f"{act.raw} -> blocked by safety_confirm", ""
+            self._check_input(frame)
             res = self.hid.tap(spot[0], spot[1])
             self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
             if act.kind == "tap_twice" and res.ok:
                 time.sleep(0.12)
+                self._check_input(frame)
                 res = self.hid.tap(spot[0], spot[1])
                 self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
             return res.ok, f"tap {spot[0]} {spot[1]} ({label or 'coord'})", label
@@ -347,6 +359,8 @@ class AgentLoop:
 
         self._emit("start", run_id=self.logger.run_id, goal=goal)
         try:
+            if not self._is_stopped():
+                self._generation = require_live_screen(self.screen).get("frame_generation", "0")
             for step_idx in range(1, self.cfg.max_steps + 1):
                 if self._is_stopped():
                     status = "cancelled"
@@ -355,6 +369,7 @@ class AgentLoop:
 
                 self.logger.counters["rounds"] += 1
                 frame, tree = self._get_frame_and_tree()
+                require_live_screen(self.screen, self._generation)
                 self._sync_orientation(frame)
                 som_jpeg = encode_jpeg(annotate_som(frame.bgr, tree), quality=82)
                 self.logger.save_step_artifact(step_idx, "before.jpg", frame.jpeg)
@@ -508,7 +523,10 @@ class AgentLoop:
                         break
                     if act.kind in {"done", "fail"}:
                         break
-                    ok, desc, label = self._execute_one(act, tree)
+                    # Taps check after the possibly blocking safety confirmation.
+                    if act.kind not in {"tap_id", "tap_text", "tap", "tap_twice", "wait"}:
+                        self._check_input(frame)
+                    ok, desc, label = self._execute_one(act, tree, frame)
                     self.logger.counters["actions"] += 1
                     history.append(f"Step {step_idx}: {desc} ({'ok' if ok else 'err'})")
                     self._emit("action", step=step_idx, desc=desc, ok=ok)
@@ -556,6 +574,9 @@ class AgentLoop:
                         break
 
                 self._start_prep(after)
+        except (ScreenUnavailable, FrameTimeout) as exc:
+            status = "cancelled" if self._is_stopped() else "interrupted"
+            final_answer = str(exc)
         finally:
             self._pool.shutdown(wait=False)
             summary = self.logger.finalize(status=status, answer=final_answer)
@@ -583,6 +604,7 @@ class AgentLoop:
             if self.cfg.safety_confirm and is_high_risk(action, elem.label):
                 self.cache.gap()
                 return cur_frame
+            self._check_input(cur_frame)
             res = self.hid.tap(spot[0], spot[1])
             if not res.ok:
                 self.cache.gap()
