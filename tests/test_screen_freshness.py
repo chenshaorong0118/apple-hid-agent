@@ -305,3 +305,32 @@ class TestUxPlayFreshness(unittest.TestCase):
             with self.subTest(output=output), patch.object(screen.subprocess, "run",
                     return_value=subprocess.CompletedProcess(["ss"], 0, stdout=output)):
                 self.assertIs(screen.UxPlayScreen._airplay_connected(), expected)
+
+
+class TestStaticRecovery(unittest.TestCase):
+    def test_static_requires_real_update(self):
+        with tempfile.TemporaryDirectory() as folder:
+            receiver = screen.UxPlayScreen.__new__(screen.UxPlayScreen)
+            receiver.shm_dir = Path(folder)
+            receiver.frame_glob = "frame_*.jpg"
+            receiver._proc = None
+            receiver._external_running = lambda _: True
+            receiver._airplay_connected = lambda _: True
+            clock = Clock()
+            path = Path(folder) / "frame_1.jpg"
+            path.write_bytes(screen.encode_jpeg(np.full((80,48,3), 140, np.uint8)))
+            old = clock.time_ns() - 5_000_000_000
+            os.utime(path, ns=(old, old))
+            with patch.object(screen, "time", clock):
+                with self.assertRaises(screen.FrameTimeout):
+                    receiver.wait_live_again(timeout_s=.31)
+                self.assertEqual(old, path.stat().st_mtime_ns)
+                def publish():
+                    stamp = clock.time_ns()
+                    os.utime(path, ns=(stamp, stamp))
+                clock.writes = [(clock.elapsed+.4, publish)]
+                generation = receiver.wait_live_again(timeout_s=1)
+                self.assertEqual(generation, receiver.live_jpeg().generation)
+                receiver._airplay_connected = lambda _: False
+                with self.assertRaises(screen.ScreenUnavailable):
+                    receiver.wait_live_again()

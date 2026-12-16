@@ -138,6 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--max-steps", type=int, default=20)
     p_run.add_argument("--auto-confirm", action="store_true", help="Skip interactive confirmation on high-risk actions")
     p_run.add_argument("--no-jev", action="store_true", help="Disable gpt-6-luna Decisions API fast-path")
+    p_run.add_argument("--precise-scroll", action="store_true", default=argparse.SUPPRESS,
+                       help="Limit vertical swipes for short lists (Live via the running hub)")
     p_run.add_argument("--direct", action="store_true", help="Run in-process instead of via running web daemon")
 
     p_srv = sub.add_parser("serve", help="Start the live Web Console + REST API server")

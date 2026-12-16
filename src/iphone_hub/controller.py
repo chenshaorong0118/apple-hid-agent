@@ -195,7 +195,8 @@ class HubController:
                 "voice_model": self.cfg.voice_model,
                 "voice_web_search": self.cfg.voice_web_search,
                 "voice_search_model": self.cfg.voice_search_model,
-                "api_configured": bool(self.cfg.openai_api_key),
+                "api_configured": bool(self.cfg.openai_api_key if self.cfg.vision_backend == "openai_ocr"
+                                       else self.cfg.gemini_api_key),
             },
             "job": job,
             "events": events,
@@ -354,14 +355,16 @@ class HubController:
                     if not hid_info.get("ble_connected"):
                         raise RuntimeError("ESP32-S3 未通过蓝牙连接到手机/iPad（请在设备蓝牙设置里连接 iHIDCore-Hub）")
 
-                use_brain = brain or OpenAIBrain(
+                from .live_brain import make_vision_brain
+                vision = self.cfg.vision_backend != "openai_ocr" and not call_id
+                use_brain = brain or (make_vision_brain(self.cfg) if vision else OpenAIBrain(
                     api_key=self.cfg.openai_api_key,
                     base_url=self.cfg.openai_base_url,
                     fast_model=self.cfg.fast_model,
                     plan_model=self.cfg.plan_model,
-                )
-                use_jev_obj = jev
-                if use_jev_obj is None and use_jev and self.cfg.decisions_enabled and self.cfg.openai_api_key:
+                ))
+                use_jev_obj = None if vision else jev
+                if not vision and use_jev_obj is None and use_jev and self.cfg.decisions_enabled and self.cfg.openai_api_key:
                     use_jev_obj = LunaDecisionJev(
                         api_key=self.cfg.openai_api_key,
                         base_url=self.cfg.openai_base_url,
@@ -374,9 +377,11 @@ class HubController:
                     screen=self._screen,
                     hid=hid,
                     brain=use_brain,
-                    tree_builder=self._get_tree_builder(),
+                    tree_builder=None if vision else self._get_tree_builder(),
                     logger=logger,
                     cfg=LoopConfig(
+                        use_ocr=not vision,
+                        fast_settle=self.cfg.fast_settle_enabled or vision,
                         max_steps=max(1, min(60, int(max_steps))),
                         screen_width=self.cfg.screen_width,
                         safety_confirm=self.cfg.safety_confirm if safety_confirm is None else bool(safety_confirm),

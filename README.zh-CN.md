@@ -6,6 +6,8 @@
   <sub>默认开箱参考方案：Linux + 单颗 ESP32-S3 —— 各层协议完全解耦，不锁死 Linux 或 ESP32-S3</sub>
 </p>
 
+[在 iPhone 上使用 Gemini Live](docs/gemini-live.md) · 一次派发，真机连续操作，无需本地 OCR。需要 Linux 主机、蓝牙 HID 硬件和 Gemini API 密钥。
+
 <p align="center">
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL v3"/></a>

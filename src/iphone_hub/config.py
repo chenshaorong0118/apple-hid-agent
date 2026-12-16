@@ -42,6 +42,13 @@ class Config:
     memory_device: str = "default"
     action_cache_enabled: bool = False
 
+    gemini_api_key: str = field(default="", repr=False)
+    vision_backend: str = "openai_ocr"
+    live_model: str = "gemini-4-live"
+    live_media_resolution: str = "MEDIA_RESOLUTION_MEDIUM"
+    flash_grid_model: str = "gemini-3.1-flash-lite"
+    fast_settle_enabled: bool = False
+
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
         loaded_from: Path | None = None
@@ -67,6 +74,12 @@ class Config:
         # Only the HTTP MCP transport should fail on an invalid MCP port.
         mcp_port = os.getenv("MCP_PORT", "8766").strip()
         return cls(
+            gemini_api_key=(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip(),
+            vision_backend=os.getenv("VISION_BACKEND", "openai_ocr").strip().lower(),
+            live_model=os.getenv("LIVE_MODEL", "gemini-4-live"),
+            live_media_resolution=os.getenv("LIVE_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),
+            flash_grid_model=os.getenv("FLASH_GRID_MODEL", "gemini-3.1-flash-lite"),
+            fast_settle_enabled=os.getenv("FAST_SETTLE_ENABLED", "0").lower() in {"1", "true", "yes"},
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
             fast_model=os.getenv("FAST_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",

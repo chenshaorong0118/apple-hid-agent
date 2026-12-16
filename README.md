@@ -6,6 +6,8 @@
   <sub>Turnkey reference stack: Linux + single ESP32-S3 — protocol &amp; core are modular and not locked to Linux or ESP32-S3</sub>
 </p>
 
+[Run Gemini Live on iPhone](docs/gemini-live.md) · One prompt, real device control, no local OCR. Requires a Linux host, BLE HID hardware and a Gemini API key.
+
 <p align="center">
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL v3"/></a>

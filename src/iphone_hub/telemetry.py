@@ -181,6 +181,8 @@ class RunLogger:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     def record_stage(self, stage: str, ms: float, **meta: Any) -> None:
+        if stage == "hid_act":
+            self.stage_ms.setdefault("hid_ms", []).append(round(ms, 1))
         self.stage_ms.setdefault(stage, []).append(round(ms, 1))
         self.log("stage", stage=stage, ms=round(ms, 1), **meta)
 

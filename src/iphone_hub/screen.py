@@ -172,7 +172,96 @@ def wait_settled_jpeg(
     raise FrameTimeout("No new settled frame")
 
 
-class UxPlayScreen:
+
+def region_mad(a_gray, b_gray, roi=(0., 0., 1., 1.)):
+    """Mean absolute grayscale difference in normalized coordinates."""
+    x, y, right, bottom = roi
+    if not (0 <= x < right <= 1 and 0 <= y < bottom <= 1):
+        raise ValueError("invalid region")
+    if a_gray.shape != b_gray.shape or a_gray.ndim != 2:
+        raise ValueError("expected matching gray images")
+    h, w = a_gray.shape
+    if tuple(roi) == (0, 0, 1, 1):
+        y = .05
+    sl = np.s_[int(np.ceil(h*y)):int(h*bottom), int(w*x):int(w*right)]
+    if not a_gray[sl].size:
+        raise ValueError("empty region")
+    return cv2.mean(cv2.absdiff(a_gray[sl], b_gray[sl]))[0]
+
+
+def draw_coord_grid(bgr, step=100):
+    if not 1 <= step <= 1000:
+        raise ValueError("invalid grid step")
+    h, w = bgr.shape[:2]
+    overlay = bgr.copy()
+    for n in range(step, 1000, step):
+        x, y = round(w*n/1000), round(h*n/1000)
+        cv2.line(overlay, (x, 0), (x, h), (180, 100, 35))
+        cv2.line(overlay, (0, y), (w, y), (180, 100, 35))
+        for origin in ((x, 12), (1, y)):
+            cv2.putText(overlay, str(n), origin, cv2.FONT_HERSHEY_SIMPLEX, .35, (245, 65, 15))
+    return cv2.addWeighted(bgr, .77, overlay, .23, 0)
+
+
+class VideoProbe:
+    def wait_region_settled(self, roi, baseline_bgr, *, min_change_mad=10., quiet_frames=2,
+                            timeout_s=1.5, after_ns=0):
+        return self.wait_fast(timeout_s=timeout_s, target_width=baseline_bgr.shape[1],
+                              baseline_bgr=baseline_bgr, roi=roi, min_change_mad=min_change_mad,
+                              quiet_frames=quiet_frames, after_ns=after_ns)
+
+    def wait_fast(self, *, timeout_s=1.8, target_width=540, stable_ms=320, quiet_frames=2,
+                  after_ns=0, baseline_bgr=None, roi=(0., 0., 1., 1.), min_change_mad=0.):
+        start = time.perf_counter()
+        deadline = start + timeout_s
+        ref = base = identity = None
+        previous = -1
+        quiet = 0
+        stable_at = deadline
+        while time.perf_counter() < deadline:
+            tick = time.perf_counter()
+            bounded = getattr(self, "live_jpeg_before", None)
+            f = bounded(deadline) if bounded else self.live_jpeg()
+            key = f.generation, f.width, f.height
+            if identity is None:
+                identity = key
+            if (identity != key or f.mtime_ns < previous or
+                    not 0 <= time.time_ns()-f.mtime_ns <= MAX_FRAME_AGE_S*1e9):
+                raise ScreenUnavailable("Frame expired or stream changed")
+            if f.mtime_ns > max(previous, after_ns):
+                gray = cv2.imdecode(np.frombuffer(f.raw, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+                if gray is None or gray.max() < 8:
+                    raise ScreenUnavailable("Invalid video frame")
+                if baseline_bgr is not None and base is None:
+                    base = cv2.resize(cv2.cvtColor(baseline_bgr, cv2.COLOR_BGR2GRAY),
+                                      gray.shape[::-1], interpolation=cv2.INTER_AREA)
+                if base is not None and region_mad(base, gray, roi) < min_change_mad:
+                    ref = None
+                    quiet = 0
+                elif ref is None or region_mad(ref, gray, roi) >= 2.2:
+                    ref = gray
+                    quiet = 0
+                    stable_at = time.perf_counter() + stable_ms / 1000
+                else:
+                    quiet += 1
+                previous = f.mtime_ns
+            now = time.perf_counter()
+            if ref is not None and (quiet >= quiet_frames or now >= stable_at):
+                image = cv2.imdecode(np.frombuffer(f.raw, np.uint8), cv2.IMREAD_COLOR)
+                if image is None or image.shape[:2] != (f.height, f.width):
+                    raise ScreenUnavailable("Invalid frame dimensions")
+                bgr = resize_to_width(image, target_width)
+                jpg = f.raw if image is bgr else encode_jpeg(bgr)
+                if (time.perf_counter() >= deadline or
+                        not 0 <= time.time_ns()-f.mtime_ns <= MAX_FRAME_AGE_S*1e9 or
+                        getattr(self, "observed_generation", f.generation) != f.generation):
+                    break
+                return Frame(bgr, jpg, f.mtime_ns/1e9, (time.perf_counter()-start)*1000)
+            time.sleep(max(0, min(tick+1/30, deadline)-now))
+        raise FrameTimeout("No fresh settled frame satisfying the visual condition")
+
+
+class UxPlayScreen(VideoProbe):
     """AirPlay receiver backed by UxPlay writing latest JPEG into RAM (/dev/shm) with zero disk IO."""
 
     def __new__(cls, *args: Any, **kwargs: Any) -> UxPlayScreen:
@@ -357,6 +446,24 @@ class UxPlayScreen:
             "orientation": ("landscape" if width > height else "portrait") if dims else None,
         }
 
+    def wait_live_again(self, *, timeout_s=65., cancelled=lambda: False):
+        """Wait through a static AirPlay interval, never re-date the last JPEG.
+
+        A resumed producer starts a new observation. Callers must discard
+        actions associated with the previous generation before using it.
+        """
+        end = time.perf_counter()+timeout_s
+        while not cancelled() and time.perf_counter()<end:
+            running, connected, sample = self._snapshot(end)
+            if not running or not connected:
+                raise ScreenUnavailable("AirPlay disconnected")
+            if sample.state == "live" and sample.raw:
+                return sample.generation
+            if sample.state not in {"stale", "waiting_new_frame"}:
+                raise ScreenUnavailable(f"Cannot resume from {sample.state}")
+            time.sleep(max(0., min(.15, end-time.perf_counter())))
+        raise FrameTimeout("Stopped or no fresh AirPlay frame")
+
     def _grab_before(
         self, target_width: int, deadline: float, max_age_s: float, newer_than_ns: int = 0,
     ) -> tuple[Frame, int] | None:
@@ -395,11 +502,15 @@ class UxPlayScreen:
         stable_ms: int = 320,
         target_width: int = 540,
         initial_delay_s: float = 0.35,
+        *, quiet_frames: int | None = None, after_ns: int = 0,
     ) -> Frame:
         deadline = time.perf_counter() + timeout_s
         generation = self._after_ns
         if initial_delay_s > 0:
             time.sleep(min(initial_delay_s, max(0.0, deadline - time.perf_counter())))
+        if quiet_frames is not None:
+            return self.wait_fast(timeout_s=deadline-time.perf_counter(), target_width=target_width,
+                                  stable_ms=stable_ms, quiet_frames=quiet_frames, after_ns=after_ns)
         # A static VFR page need not produce two new JPEGs. Measure quiet time
         # monotonically, but re-probe and validate the original mtime on every poll.
         prev = None
@@ -440,6 +551,7 @@ def generate_synthetic_iphone_screen(width: int = 1179, height: int = 2556) -> n
     draw = ImageDraw.Draw(img)
 
     font_candidates = [
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
@@ -488,7 +600,7 @@ def generate_synthetic_iphone_screen(width: int = 1179, height: int = 2556) -> n
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
-class MockScreen:
+class MockScreen(VideoProbe):
     """Offline synthetic screen backend for testing and benchmarking without an iPhone."""
 
     def __init__(self, image_path: Path | None = None, landscape: bool = False) -> None:
@@ -533,7 +645,7 @@ class MockScreen:
 
     def grab(self, target_width: int = 540) -> Frame:
         t0 = time.perf_counter()
-        small = resize_to_width(self._full, target_width)
+        small = resize_to_width(self._full.copy(), target_width)
         jpg = encode_jpeg(small, quality=80)
         return Frame(
             bgr=small,

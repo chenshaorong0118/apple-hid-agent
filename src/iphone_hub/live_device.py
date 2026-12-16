@@ -1,0 +1,74 @@
+"""Run Live in the dispatching process. The existing Linux hub owns the serial port."""
+import time
+
+import cv2
+import numpy as np
+
+from .daemon_client import MCPDaemon
+from .hid import HIDResult
+from .mcp_tools import invoke
+from .screen import Frame, ScreenUnavailable, UxPlayScreen, encode_jpeg, resize_to_width
+
+
+class LiveDevice(UxPlayScreen):
+    """Use the exact ticket of the last visually checked frame, once."""
+
+    def __init__(self, cfg, *, precise_scroll=False):
+        self.precise_scroll = precise_scroll
+        super().__init__(cfg.airplay_name, auto_start=False)
+        self.cfg = cfg
+        self.daemon = MCPDaemon(cfg)
+        self.ticket = None
+        status = self.status_info()
+        if not status.get("ok") or status.get("busy"):
+            raise ScreenUnavailable("Hub unavailable or busy")
+        self.epoch = status["control_epoch"]
+
+    def status_info(self):
+        return invoke(self.cfg, self.daemon, "phone_status", {})[0]
+
+    def grab(self, target_width=540):
+        self.ticket = None
+        start = time.perf_counter()
+        info, raw = invoke(self.cfg, self.daemon, "phone_screen", {})
+        if not info.get("ok") or info.get("control_epoch") != self.epoch:
+            raise ScreenUnavailable("Missing frame or control epoch changed")
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ScreenUnavailable("Invalid MCP frame")
+        image = resize_to_width(image, target_width)
+        self.ticket = info["frame_id"]
+        return Frame(image, encode_jpeg(image), time.time()-info["age_ms"]/1000,
+                     (time.perf_counter()-start)*1000)
+
+    def _input(self, method, **params):
+        ticket, self.ticket = self.ticket, None
+        if not ticket:
+            raise ScreenUnavailable("Missing checked frame")
+        if method != "home":
+            params["frame_id"] = ticket
+        start = time.perf_counter()
+        info, _ = invoke(self.cfg, self.daemon, "phone_"+method,
+                         dict(params, control_epoch=self.epoch, return_screen=True))
+        unknown = info.get("outcome_unknown", False)
+        return HIDResult(info.get("ok") is True and not unknown, method, "",
+                         (time.perf_counter()-start)*1000, unknown)
+
+    def tap(self, x, y):
+        return self._input("tap", x=x, y=y)
+
+    def swipe(self, x1, y1, x2, y2):
+        ms = 280
+        if self.precise_scroll and abs(y2-y1) > 2*abs(x2-x1):
+            # Bound vertical list scrolling without changing horizontal navigation.
+            distance = max(-245, min(245, y2-y1))
+            x2 = x1 + round((x2-x1)*distance/(y2-y1))
+            y2 = y1 + distance
+            ms = max(ms, 2*abs(distance))
+        return self._input("swipe", x1=x1, y1=y1, x2=x2, y2=y2, ms=ms)
+
+    def type_text(self, text):
+        return self._input("type", text=text)
+
+    def home(self):
+        return self._input("home")

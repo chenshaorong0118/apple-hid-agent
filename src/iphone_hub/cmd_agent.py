@@ -62,13 +62,26 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
 def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
 
-    if not args.mock and not args.direct:
-        rc = cli._run_via_daemon(args, cfg)
-        if rc is not None:
-            return rc
-
-    hid = cli.MockHID() if args.mock else cli.SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
-    screen = cli.MockScreen(Path(args.mock_image) if args.mock_image else None) if args.mock else cli.UxPlayScreen(cfg.airplay_name)
+    via_mcp = not args.mock and not args.direct and cfg.vision_backend == "live"
+    precise = getattr(args, "precise_scroll", False)
+    if precise and not via_mcp:
+        print("--precise-scroll requires VISION_BACKEND=live and a running hub", file=sys.stderr)
+        return 2
+    if via_mcp:
+        from .live_device import LiveDevice
+        from .screen import ScreenUnavailable
+        try:
+            hid = screen = LiveDevice(cfg, precise_scroll=precise)
+        except ScreenUnavailable as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    else:
+        if not args.mock and not args.direct:
+            rc = cli._run_via_daemon(args, cfg)
+            if rc is not None:
+                return rc
+        hid = cli.MockHID() if args.mock else cli.SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
+        screen = cli.MockScreen(Path(args.mock_image) if args.mock_image else None) if args.mock else cli.UxPlayScreen(cfg.airplay_name)
     try:
         if not args.mock:
             hid_info = hid.status_info()
@@ -89,14 +102,21 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
                 return 2
 
         logger = cli.RunLogger(cfg.runs_dir, goal=args.goal)
-        brain = cli.OpenAIBrain(
-            api_key=cfg.openai_api_key,
-            base_url=cfg.openai_base_url,
-            fast_model=cfg.fast_model,
-            plan_model=cfg.plan_model,
-        )
+        from .live_brain import GeminiLiveBrain, make_vision_brain
+        vision = cfg.vision_backend != "openai_ocr"
+        if via_mcp:
+            brain = GeminiLiveBrain(cfg, via_mcp=True)
+        elif vision:
+            brain = make_vision_brain(cfg)
+        else:
+            brain = cli.OpenAIBrain(
+                api_key=cfg.openai_api_key,
+                base_url=cfg.openai_base_url,
+                fast_model=cfg.fast_model,
+                plan_model=cfg.plan_model,
+            )
         jev = None
-        if cfg.decisions_enabled and not args.no_jev:
+        if not vision and cfg.decisions_enabled and not args.no_jev:
             jev = cli.LunaDecisionJev(
                 api_key=cfg.openai_api_key,
                 base_url=cfg.openai_base_url,
@@ -108,17 +128,20 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             screen=screen,
             hid=hid,
             brain=brain,
-            tree_builder=cli.UITreeBuilder(),
+            tree_builder=None if vision else cli.UITreeBuilder(),
             logger=logger,
             cfg=cli.LoopConfig(
+                use_ocr=not vision,
+                fast_settle=cfg.fast_settle_enabled or vision,
                 max_steps=args.max_steps,
                 screen_width=cfg.screen_width,
                 safety_confirm=False if args.auto_confirm else cfg.safety_confirm,
-                auto_orient=cfg.auto_orient,
+                auto_orient=cfg.auto_orient and not via_mcp,
                 landscape_orient=cfg.landscape_orient,
                 action_cache_enabled=cfg.action_cache_enabled is True,
             ),
             jev=jev,
+            confirm_fn=(lambda *_: False) if via_mcp else None,
         )
         summary = loop.run(args.goal)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -126,7 +149,8 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
         return 0 if summary["status"] == "done" else 1
     finally:
         screen.close()
-        hid.close()
+        if hid is not screen:
+            hid.close()
 
 
 def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
