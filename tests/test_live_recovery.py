@@ -106,6 +106,7 @@ def test_no_repeated_text_after_reconnect(tmp_path, monkeypatch):
 
 def test_cli_live_uses_device_only(tmp_path, monkeypatch):
     from iphone_hub import cli, live_device
+    monkeypatch.setattr("sys.platform", "linux")
     cfg = Config(vision_backend="live", gemini_api_key="test", runs_dir=tmp_path)
     device = MockScreen()
     device.status_info = lambda: {"ble_connected": True}

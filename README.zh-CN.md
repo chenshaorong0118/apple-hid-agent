@@ -6,7 +6,9 @@
   <sub>默认开箱参考方案：Linux + 单颗 ESP32-S3 —— 各层协议完全解耦，不锁死 Linux 或 ESP32-S3</sub>
 </p>
 
-[在 iPhone 上使用 Gemini Live](docs/gemini-live.md) · 一次派发，真机连续操作，无需本地 OCR。需要 Linux 主机、蓝牙 HID 硬件和 Gemini API 密钥。
+[在 iPhone 上使用 Gemini Live](docs/gemini-live.md) · 一次派发，真机连续操作，无需本地 OCR。Gemini 按需开启。
+
+**[单电脑安装与选配指南](docs/host-hid.md)** · 不填模型 Key 也能用网页手控或 MCP。可以继续用串口板，也可以试用电脑自带蓝牙 HID。Linux 的 HFP 通话单独安装。
 
 <p align="center">
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
@@ -66,7 +68,7 @@
 | **宿主机 / 算力** | **≥ 1 GB 内存**、2–4 核 CPU、**无需 GPU**、Python 3.11+（实测运行峰值 RSS ~420 MB，待机 ~14 MB） | 任意 x86_64 / ARM64 **Linux**（旧笔记本、树莓派 / 香橙派等百元级开发板） | **macOS / Windows** 同样可跑核心 Python + `UxPlay` + 串口 HID（仅 `systemd` 守护与 PipeWire HFP 脚本为 Linux 专用） |
 | **HID 执行器** | 任意支持 **429 B GATT HID Report Map**（`0x0D`+`0x10`+`0x07`+`0x0C`）与串口/UART 指令的 **BLE 4.2/5.0+ 外设**（`0` PSRAM、`≤ 4 MB` Flash） | 单颗 **ESP32-S3**（约 ¥20–35，原生 USB CDC，通用编译参数 `FlashSize=4M, PSRAM=disabled`） | **ESP32-C3 / ESP32-C6 / 普通 ESP32**（约 ¥10–20，同套 `NimBLE-Arduino` 栈）、**nRF52840 / nRF52832** 开发板/Dongle；理论上甚至可 **0 外置芯片** 直接由 Linux BlueZ HoG BLE HID / USB Gadget 模拟（推荐独立十几元 MCU 主要是为了与经典蓝牙 HFP 隔离、免配对冲突） |
 | **屏幕采集（眼睛）** | 任意可输出 JPEG/RGB 帧的本地 AirPlay 接收端或采集卡（**无需硬件视频解码**） | `UxPlay -avdec -vsync no` 纯 CPU 软解（`354 FPS`，免 VA-API/GPU 依赖） | macOS / Windows 版 `UxPlay`、其他 AirPlay 接收软件，或 USB-C / HDMI 采集卡（零 Wi-Fi 场景） |
-| **语音通话（可选）** | 仅屏控需 **0 额外音频硬件**；AI 拨打电话需经典蓝牙 **HFP-HF** 或任意全双工音频口 | 宿主机自带蓝牙 + PipeWire 隔离虚拟汇（**¥0 额外硬件**） | macOS / Windows 蓝牙 HFP 或虚拟声卡路由；无蓝牙主机也可外接 USB-C UAC 音频桥（如 `audio-use-esp32`） |
+| **语音通话（可选）** | 仅屏控需 **0 额外音频硬件**；AI 拨打电话需经典蓝牙 **HFP-HF** 或任意全双工音频口 | 宿主机自带蓝牙 + PipeWire 隔离虚拟汇（**¥0 额外硬件**） | 本版内置 HFP 路由仅支持 Linux |
 
 - **极低成本方案**：复用手头任意电脑 / Mac / 旧笔记本 + 一颗 **¥10–25 的 BLE MCU**（ESP32-C3 / S3）即可跑起；若做独立盒子，一块 **¥100–200 级** 的 ≥ 1 GB 内存 Linux 开发板 + ESP32 即可全天候常驻。
 
@@ -77,17 +79,18 @@
 1. **准备配置 `.env`**：
    ```bash
    cp .env.example .env
-   # 填写 OPENAI_API_KEY
+   # 仅使用 OpenAI 自动操作时填写 OPENAI_API_KEY
    # 填写 SERIAL_PORT=/dev/serial/by-id/usb-Espressif_Systems_ESP32S3_DEV_...-if00
    # WEB_HOST 默认 127.0.0.1（如需局域网/Tailscale 访问可改为对应内网 IP）
    ```
 2. **烧录 ESP32-S3 四合一 BLE HID 固件**：将 `firmware/ihidcore_hub/ihidcore_hub.ino` 刷入任意 ESP32-S3（推荐通用参数：`esp32:esp32 3.3.12`、`NimBLE-Arduino 2.5.1`、`USBMode=hwcdc`、`FlashSize=4M`、`PSRAM=disabled`、`PartitionScheme=huge_app`）。
    - **升级到串口 v2**：先停掉守护进程、关闭串口监视器，刷入新固件并冷重启开发板，再启动新版主机。旧固件不能安全丢弃残留半行。新固件保留旧串口终端命令（含 `s`），新版主机只接受带编号的状态回执，探测失败不发 HID 操作，不降级到无编号模式。只让一个进程占用串口。
    - 帧格式为 `CAN (0x18) + @<32 位小写十六进制数> + 空格 + 命令 + LF`。每次请求使用新的随机编号，回执带相同编号。UTF-8 命令上限 1,024 字节，包含 `w:`，不含帧头和换行。结果未知时先核对手机画面，不要盲目重试；串口回执不代表 iOS 已执行。
-3. **安装依赖、PipeWire 虚拟声卡与常驻服务**：
+3. **安装依赖与常驻服务**：
    ```bash
    uv sync --extra dev
    bash scripts/install-linux.sh
+   # 仅需 HFP 通话时执行 bash scripts/install-linux.sh --with-hfp
    # 可选：无需重启即可赋予非 root 用户访问 ESP32-S3 串口权限
    sudo cp deploy/udev/99-ihidcore-esp32.rules /etc/udev/rules.d/
    sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -95,7 +98,7 @@
 4. **iPhone / iPad 一次性配对（不装任何 App）**：
    - **设置 › 辅助功能 › 缩放 = 开**（保持 `1x`，辅助触控可关闭）
    - **设置 › 蓝牙** → 配对 **`iHIDCore-Hub`**（屏幕触控与 `0x10` 原生输入）
-   - **设置 › 蓝牙** → 运行 `iphone-hub bt pair`（或在 Web 控制台点“开启蓝牙配对”）后配对你的 Linux 宿主机（经典蓝牙 HFP 语音透传）
+   - **仅选装 HFP 时**，在 **设置 › 蓝牙** → 运行 `iphone-hub bt pair`（或在 Web 控制台点“开启蓝牙配对”）后配对你的 Linux 宿主机（经典蓝牙 HFP 语音透传）
    - **控制中心 › 屏幕镜像** → 选择 **`iPhoneHub`**
 5. **开始使用**：
    - 浏览器打开 `http://<WEB_HOST>:8765/` 使用可视化控制台；

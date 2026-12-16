@@ -55,6 +55,11 @@ class HIDResult:
 def discover_serial_port(preferred: str = "") -> str | None:
     if preferred:
         return preferred
+    import sys
+    if sys.platform in {"win32", "darwin"}:
+        from serial.tools.list_ports import comports
+        ports = [p.device for p in comports() if (p.vid, p.pid) == (0x303A, 0x1001)]
+        return ports[0] if len(ports) == 1 else None
     by_id = sorted(glob.glob("/dev/serial/by-id/*ESP32*"))
     if by_id:
         return by_id[0]

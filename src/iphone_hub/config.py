@@ -1,11 +1,23 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def hfp_enabled():
+    setting = os.getenv("HFP_ENABLED", "auto").strip().lower()
+    if not sys.platform.startswith("linux"):
+        return False
+    if setting == "auto":
+        root = Path.home() / ".config"
+        return (root / "pipewire/pipewire.conf.d/50-iphone-hub-audio.conf").is_file() and (
+            root / "wireplumber/wireplumber.conf.d/50-iphone-hub-bt.conf").is_file()
+    return setting in {"true", "1", "on", "yes"}
 
 
 @dataclass
@@ -24,6 +36,9 @@ class Config:
     voice_web_search: bool = True
     voice_search_model: str = "gpt-6-luna"
     audio_mode: str = "bluetooth"
+    hfp_enabled: bool = True
+    hid_backend: str = "serial"
+    hid_peer: str = ""
     serial_port: str = ""
     serial_baud: int = 115200
     airplay_name: str = "iPhoneHub"
@@ -48,6 +63,14 @@ class Config:
     live_media_resolution: str = "MEDIA_RESOLUTION_MEDIUM"
     flash_grid_model: str = "gemini-3.1-flash-lite"
     fast_settle_enabled: bool = False
+
+    @property
+    def model_key(self):
+        return "OPENAI_API_KEY" if self.vision_backend == "openai_ocr" else "GEMINI_API_KEY"
+
+    @property
+    def model_configured(self):
+        return bool(self.openai_api_key if self.vision_backend == "openai_ocr" else self.gemini_api_key)
 
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
@@ -94,6 +117,9 @@ class Config:
             voice_web_search=os.getenv("VOICE_WEB_SEARCH", "1").strip() not in {"0", "false", "False"},
             voice_search_model=os.getenv("VOICE_SEARCH_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
             audio_mode=os.getenv("AUDIO_MODE", "bluetooth").strip() or "bluetooth",
+            hfp_enabled=hfp_enabled(),
+            hid_backend=os.getenv("HID_BACKEND", "serial").strip().lower(),
+            hid_peer=os.getenv("HID_PEER", "").strip(),
             serial_port=os.getenv("SERIAL_PORT", "").strip(),
             serial_baud=int(os.getenv("SERIAL_BAUD", "115200")),
             airplay_name=os.getenv("AIRPLAY_NAME", "iPhoneHub").strip() or "iPhoneHub",

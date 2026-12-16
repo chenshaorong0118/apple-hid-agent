@@ -79,7 +79,7 @@ WEB_UI_HTML = """<!doctype html>
       <div id="offline" class="offline-msg" style="display:block">
         <span id="ap-help">正在检查 AirPlay 画面…</span><br>
         若镜像已断开，请在 iPhone / iPad 控制中心打开 <b>屏幕镜像</b> 并选择 <b id="ap-name">iPhoneHub</b>。<br>
-        控制蓝牙请连接 <b>iHIDCore-Hub</b>；通话音频透传请在手机蓝牙连接 <b id="bt-name">your-linux-host</b>。
+        控制蓝牙请连接 <b id="hid-name">iHIDCore-Hub</b>。<span id="hfp-hint">通话音频请连接 <b id="bt-name">your-linux-host</b>。</span>
       </div>
     </div>
     <div class="row" id="legacy-keys">
@@ -120,12 +120,12 @@ WEB_UI_HTML = """<!doctype html>
   <section id="console-panel" style="display:flex; flex-direction:column; gap:14px;">
     <div class="card">
       <h2>
-        <span>📞 AI 拨打电话 · 传统蓝牙 HFP 透传 + 实时联网搜索</span>
+        <span>📞 AI 拨打电话</span>
         <span id="call-badge" class="badge">idle</span>
       </h2>
       <div class="row">
-        <button onclick="enableBtPair()">📡 开启蓝牙配对 (3分钟)</button>
-        <button onclick="routeBtNow()">🔀 刷新 HFP 音频路由</button>
+        <button id="hfp-pair" onclick="enableBtPair()">📡 开启蓝牙配对 (3分钟)</button>
+        <button id="hfp-route" onclick="routeBtNow()">🔀 刷新 HFP 音频路由</button>
         <button onclick="testWebSearch()">🌐 测试联网搜索</button>
         <span id="bt-detail" class="muted"></span>
       </div>
@@ -138,7 +138,7 @@ WEB_UI_HTML = """<!doctype html>
           <option value="manual">仅接管通话音频(不操作屏幕)</option>
         </select>
         <select id="call-audio-mode">
-          <option value="bluetooth">传统蓝牙 HFP 透传</option>
+          <option id="hfp-mode" value="bluetooth">传统蓝牙 HFP 透传</option>
           <option value="local">本机麦/扬声器测试</option>
           <option value="usb">USB 音频 (ESP32 UAC)</option>
         </select>
@@ -786,10 +786,17 @@ async function pollStatus() {
       bBle.textContent = `BLE HID: 已连 · orient=${hid.orient}`;
     } else {
       bBle.className = 'badge err';
-      bBle.textContent = hid.ok ? 'BLE HID: 未连手机' : 'ESP32: 串口未就绪';
+      bBle.textContent = hid.ok ? 'BLE HID: 未连手机' : 'HID: 未就绪';
     }
 
     const bBt = document.getElementById('b-bt');
+    document.getElementById('hid-name').textContent = d.hid_backend === 'host' ? 'Hub HID / 本机蓝牙' : 'iHIDCore-Hub';
+    for (const id of ['hfp-pair', 'hfp-route', 'hfp-mode', 'hfp-hint', 'bt-detail', 'b-bt']) {
+      document.getElementById(id).hidden = !!audio.disabled;
+    }
+    const mode = document.getElementById('call-audio-mode');
+    document.getElementById('hfp-mode').disabled = !!audio.disabled;
+    if (audio.disabled && mode.value === 'bluetooth') mode.value = 'local';
     const flag = x => x === true ? '就绪' : x === false ? '未就绪' : '未知';
     const duplex = audio.hfp_link_ready === true && pw.hfp_call_active === true;
     bBt.className = 'badge ' + (duplex ? 'ok' : 'warn');
@@ -799,13 +806,14 @@ async function pollStatus() {
       (bt.discoverable ? ' · 可发现配对中' : '');
 
     const m = d.models || {};
-    document.getElementById('b-model').textContent = `${m.decisions_model} Jev + ${m.plan_model} + ${m.voice_model}`;
+    const manualOnly = m.api_configured === false && !m.mock;
+    document.getElementById('b-model').textContent = manualOnly ? '手动 / MCP' : m.vision_backend || 'openai_ocr';
 
     const job = d.job || {};
     const jb = document.getElementById('job-badge');
     jb.textContent = job.status || 'idle';
     jb.className = 'badge ' + (job.running ? 'info' : (job.status === 'done' ? 'ok' : (job.status === 'error' ? 'err' : '')));
-    document.getElementById('btn-run').disabled = readOnly || !!job.running;
+    document.getElementById('btn-run').disabled = readOnly || manualOnly || !!job.running;
     document.getElementById('btn-stop').disabled = !job.running;
 
     if (d.events && d.events.length && (job.running || d.events.length !== lastEventCount)) {

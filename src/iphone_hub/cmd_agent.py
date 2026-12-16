@@ -19,6 +19,7 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
         "/api/run",
         payload={
             "goal": args.goal,
+            "vision_backend": cfg.vision_backend,
             "max_steps": args.max_steps,
             "use_jev": not args.no_jev,
             "safety_confirm": False if args.auto_confirm else cfg.safety_confirm,
@@ -62,10 +63,14 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
 def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
 
-    via_mcp = not args.mock and not args.direct and cfg.vision_backend == "live"
+    desktop = sys.platform in {"darwin", "win32"}
+    via_mcp = not desktop and not args.mock and not args.direct and cfg.vision_backend == "live"
     precise = getattr(args, "precise_scroll", False)
     if precise and not via_mcp:
-        print("--precise-scroll requires VISION_BACKEND=live and a running hub", file=sys.stderr)
+        print("--precise-scroll requires VISION_BACKEND=live and a running Linux hub", file=sys.stderr)
+        return 2
+    if via_mcp and not cfg.model_configured:
+        print("GEMINI_API_KEY missing. Manual and MCP control remain available.", file=sys.stderr)
         return 2
     if via_mcp:
         from .live_device import LiveDevice
@@ -80,6 +85,9 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             rc = cli._run_via_daemon(args, cfg)
             if rc is not None:
                 return rc
+        if not args.mock and (cfg.hid_backend != "serial" or (desktop and not args.direct)):
+            print("Start hub serve for desktop or host HID", file=sys.stderr)
+            return 2
         hid = cli.MockHID() if args.mock else cli.SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
         screen = cli.MockScreen(Path(args.mock_image) if args.mock_image else None) if args.mock else cli.UxPlayScreen(cfg.airplay_name)
     try:
@@ -87,8 +95,7 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             hid_info = hid.status_info()
             if not hid_info.get("ble_connected"):
                 print(
-                    "Error: ESP32-S3 BLE is not connected to iPhone/iPad (conn=0). "
-                    "Please connect to 'iHIDCore-Hub' in iOS Bluetooth Settings.",
+                    "HID disconnected. Check pairing and HID_PEER for host HID.",
                     file=sys.stderr,
                 )
                 return 2
@@ -101,6 +108,9 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
                 )
                 return 2
 
+        if not args.mock and not cfg.model_configured:
+            print(f"{cfg.model_key} missing. Manual and MCP control remain available.", file=sys.stderr)
+            return 2
         logger = cli.RunLogger(cfg.runs_dir, goal=args.goal)
         from .live_brain import GeminiLiveBrain, make_vision_brain
         vision = cfg.vision_backend != "openai_ocr"
@@ -158,10 +168,34 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
 
     host = args.host or cfg.web_host
     port = int(args.port or cfg.web_port)
-    ctrl = cli.HubController(cfg, mock=args.mock)
+    hid = screen = None
+    try:
+        if not args.mock:
+            if cfg.hid_backend not in {"serial", "host"}:
+                raise ValueError("HID_BACKEND must be serial or host")
+            if cfg.hid_backend == "host":
+                if host not in {"127.0.0.1", "localhost", "::1"}:
+                    raise ValueError("Host HID requires a loopback listener")
+                from .host_hid import HostHID
+                hid = HostHID(cfg.hid_peer)
+            if sys.platform == "darwin":
+                from .mac_screen import MacScreen
+                screen = MacScreen(cfg.airplay_name)
+            elif sys.platform == "win32":
+                from .win_screen import WindowsScreen
+                screen = WindowsScreen()
+        ctrl = (cli.HubController(cfg, mock=args.mock) if hid is None and screen is None
+                else cli.HubController(cfg, hid=hid, screen=screen))
+    except Exception as exc:
+        if hid:
+            hid.close()
+        if screen:
+            screen.close()
+        print(f"Startup failed: {exc}. For host HID install --extra host-hid.", file=sys.stderr)
+        return 1
     try:
         server = cli.create_server(ctrl, host=host, port=port)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         ctrl.close()
         print(f"Error: {exc}", file=sys.stderr)
         return 1

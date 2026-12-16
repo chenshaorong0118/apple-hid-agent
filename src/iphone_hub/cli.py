@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import errno
-import grp
 import json
 import os
 import shutil
@@ -155,6 +154,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     cfg = Config.load()
     args = build_parser().parse_args(argv)
+    if not cfg.hfp_enabled and (args.cmd == "bt" or
+            (args.cmd == "call" and args.audio == "bluetooth")):
+        print("HFP disabled. On Linux install with --with-hfp.", file=sys.stderr)
+        return 2
     if args.cmd == "mcp":
         try:
             from .mcp_server import serve_mcp

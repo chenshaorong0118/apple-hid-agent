@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from .brain import OpenAIBrain
+from .ports import DisabledAudio
 from .bt_audio import collect_audio_status, enable_bt_pairing, ensure_hfp_routing, inspect_pipewire_hfp
 from .call_detection import (
     _CALL_TIMER_RE, _HANGUP_LABELS, build_dial_goal, detect_call_timer_on_screen, find_red_hangup_button,
@@ -74,10 +75,10 @@ class HubController:
     ) -> None:
         self.cfg = cfg
         self.mock = mock
-        self.audio: AudioBridge = audio if audio is not None else PipeWireAudioBridge(_dependency)
+        self.audio: AudioBridge = audio if audio is not None else (PipeWireAudioBridge(_dependency) if cfg.hfp_enabled else DisabledAudio())
         self._idle_audio = self.audio
         self._audio_stream_factory = audio_stream_factory
-        self._mock_audio = mock and audio is None
+        self._mock_audio = mock and audio is None and cfg.hfp_enabled
         self._hid: HIDActuator | None = hid
         self._hid_lock = threading.Lock()
         self._screen: ScreenSource = (
@@ -113,6 +114,8 @@ class HubController:
     def _get_hid(self) -> HIDActuator:
         with self._hid_lock:
             if self._hid is None:
+                if not self.mock and self.cfg.hid_backend != "serial":
+                    raise RuntimeError("Host HID requires hub serve")
                 self._hid = MockHID() if self.mock else SerialHID(port=self.cfg.serial_port, baud=self.cfg.serial_baud)
             return self._hid
 
@@ -184,6 +187,7 @@ class HubController:
         return {
             **({"lease": lease} if lease else {}),
             "screen": screen_st,
+            "hid_backend": self.cfg.hid_backend,
             "hid": hid_st,
             "ready": bool(screen_st.get("airplay_connected") is True and screen_st.get("has_frame") is True
                           and hid_st.get("ble_connected")),
@@ -195,8 +199,9 @@ class HubController:
                 "voice_model": self.cfg.voice_model,
                 "voice_web_search": self.cfg.voice_web_search,
                 "voice_search_model": self.cfg.voice_search_model,
-                "api_configured": bool(self.cfg.openai_api_key if self.cfg.vision_backend == "openai_ocr"
-                                       else self.cfg.gemini_api_key),
+                "api_configured": self.cfg.model_configured,
+                "vision_backend": self.cfg.vision_backend,
+                "mock": self.mock,
             },
             "job": job,
             "events": events,
@@ -317,6 +322,8 @@ class HubController:
         call_id: str | None = None,
     ) -> dict[str, Any]:
         goal = goal.strip()
+        if not self.mock and not call_id and brain is None and not self.cfg.model_configured:
+            return {"ok": False, "error": f"{self.cfg.model_key} missing. Manual and MCP control remain available."}
         if not goal:
             return {"ok": False, "error": "Goal cannot be empty"}
 
@@ -353,7 +360,7 @@ class HubController:
                 if not self.mock:
                     hid_info = hid.status_info()
                     if not hid_info.get("ble_connected"):
-                        raise RuntimeError("ESP32-S3 未通过蓝牙连接到手机/iPad（请在设备蓝牙设置里连接 iHIDCore-Hub）")
+                        raise RuntimeError("HID 未连接，请检查蓝牙配对和 HID_PEER")
 
                 from .live_brain import make_vision_brain
                 vision = self.cfg.vision_backend != "openai_ocr" and not call_id
@@ -489,6 +496,8 @@ class HubController:
         ai_speak_first: bool = True,
         auto_dial: bool = True,
     ) -> dict[str, Any]:
+        if (audio_mode or self.cfg.audio_mode) == "bluetooth" and isinstance(self.audio, DisabledAudio):
+            return self.audio.ensure_route()
         brief = brief.strip()
         if not brief:
             return {"ok": False, "error": "请填写通话任务说明 (brief)"}

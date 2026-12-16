@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from typing import Any
 
 from .config import Config
@@ -42,6 +43,9 @@ def cmd_hid(args: argparse.Namespace, cfg: Config) -> int:
         finally:
             ctrl.close()
 
+    if not args.mock and cfg.hid_backend != "serial":
+        print("Start hub serve for host HID", file=sys.stderr)
+        return 2
     hid = cli.MockHID() if args.mock else cli.SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
     try:
         if args.cmd == "tap":

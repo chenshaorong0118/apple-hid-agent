@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import grp
 import json
 import os
 import shutil
@@ -34,7 +33,9 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     from . import cli
 
     vm = psutil.virtual_memory()
-    user_groups = sorted(
+    if sys.platform != "win32":
+        import grp
+    user_groups = [] if sys.platform == "win32" else sorted(
         {grp.getgrgid(g).gr_name for g in os.getgroups()}
         | {g.gr_name for g in grp.getgrall() if os.getenv("USER", "") in g.gr_mem}
     )
@@ -47,13 +48,14 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     gst_sw_rc, _ = cli._run_quick(["gst-inspect-1.0", "avdec_h264"])
     avahi_rc, avahi_out = cli._run_quick(["systemctl", "is-active", "avahi-daemon"])
     bt_rc, bt_out = cli._run_quick(["systemctl", "is-active", "bluetooth"])
-    pw_rc, pw_out = cli._run_quick(["systemctl", "--user", "is-active", "pipewire"])
+    pw_rc, pw_out = cli._run_quick(["systemctl", "--user", "is-active", "pipewire"]) if cfg.hfp_enabled else (1, "disabled")
     ux_rc, ux_out = cli._run_quick(["systemctl", "--user", "is-active", "iphone-hub-uxplay.service"])
     web_rc, web_out = cli._run_quick(["systemctl", "--user", "is-active", "iphone-hub-web.service"])
     iw_rc, iw_out = cli._run_quick(["iw", "dev"])
 
-    serial_port = cli.discover_serial_port(cfg.serial_port)
-    audio_st = cli.collect_audio_status()
+    serial_port = cli.discover_serial_port(cfg.serial_port) if cfg.hid_backend == "serial" else None
+    from .ports import DisabledAudio
+    audio_st = cli.collect_audio_status() if cfg.hfp_enabled else DisabledAudio().status()
 
     wifi_5g = False
     wifi_line = ""
@@ -101,10 +103,12 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
             "render": "render" in user_groups,
         },
         "hardware": {
+            "hid_backend": cfg.hid_backend,
             "serial_port": serial_port,
             "esp32_connected": serial_port is not None,
         },
         "api": {
+            "vision_backend": cfg.vision_backend, "model_configured": cfg.model_configured,
             "openai_key_configured": bool(cfg.openai_api_key),
             "base_url": cfg.openai_base_url or "https://api.openai.com/v1",
             "decisions_enabled": cfg.decisions_enabled,
@@ -142,26 +146,34 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
     print("=== iPhone Hub Doctor ===")
     h = data["host"]
     print(f"Host       : {h['logical_cpus']} vCPU | RAM {h['ram_avail_gb']}/{h['ram_total_gb']} GB | Wi-Fi: {h['wifi_channel']}")
-    t = data["tools"]
-    print(f"Tools      : uxplay={mark(t['uxplay'])} ffmpeg={mark(t['ffmpeg'])} pw-cat={mark(t['pw_cat'])} pw-link={mark(t['pw_link'])} btctl={mark(t['bluetoothctl'])} busctl={mark(t.get('busctl'))}")
-    s = data["services"]
-    print(
-        f"Services   : avahi={mark(s['avahi_daemon'])} bt={mark(s['bluetooth'])} pipewire={mark(s['pipewire'])} "
-        f"uxplay-svc={mark(s['iphone_hub_uxplay'])} web-svc={mark(s['iphone_hub_web'])}"
-    )
+    if sys.platform.startswith("linux"):
+        t = data["tools"]
+        s = data["services"]
+        tools = f"uxplay={mark(t['uxplay'])} ffmpeg={mark(t['ffmpeg'])}"
+        services = (f"avahi={mark(s['avahi_daemon'])} bt={mark(s['bluetooth'])} "
+                    f"uxplay-svc={mark(s['iphone_hub_uxplay'])} web-svc={mark(s['iphone_hub_web'])}")
+        if not data["audio"].get("disabled"):
+            tools += (f" pw-cat={mark(t['pw_cat'])} pw-link={mark(t['pw_link'])} "
+                      f"btctl={mark(t['bluetoothctl'])} busctl={mark(t.get('busctl'))}")
+            services += f" pipewire={mark(s['pipewire'])}"
+        print(f"Tools      : {tools}")
+        print(f"Services   : {services}")
     au = data["audio"]
     ctrl = au["bluetooth"]["controller"]
     pw = au["pipewire"]
     print(
-        f"BT Audio   : ctrl={ctrl.get('name')} hfp_hf={mark(bool(ctrl.get('hfp_hf_supported')))} "
+        "BT Audio   : disabled" if au.get("disabled") else f"BT Audio   : ctrl={ctrl.get('name')} hfp_hf={mark(bool(ctrl.get('hfp_hf_supported')))} "
         f"virtual_sinks={mark(bool(pw.get('virtual_sinks_ready')))} {_audio_summary(au)}"
     )
     p = data["permissions"]
-    print(f"Groups     : dialout={mark(p['dialout'])} video={mark(p['video'])} render={mark(p['render'])}")
+    if sys.platform.startswith("linux"):
+        print(f"Groups     : dialout={mark(p['dialout'])} video={mark(p['video'])} render={mark(p['render'])}")
     hw = data["hardware"]
-    print(f"ESP32-S3   : {hw['serial_port'] or 'not plugged in (plug into USB when ready)'}")
+    print("HID        : host (experimental)" if hw.get("hid_backend") == "host" else f"ESP32-S3   : {hw['serial_port'] or 'not plugged in (plug into USB when ready)'}")
     a = data["api"]
     print(
+        "Models     : manual / MCP" if not a.get("model_configured") else
+        f"Models     : {a['vision_backend']}" if a.get("vision_backend") != "openai_ocr" else
         f"OpenAI API : key={'SET' if a['openai_key_configured'] else 'EMPTY (.env)'} | "
         f"jev={a['decisions_model'] if a['decisions_enabled'] else 'off'} | plan={a['plan_model']} | "
         f"voice={a['voice_model']} (search={'ON:' + a['voice_search_model'] if a['voice_web_search'] else 'OFF'})"
@@ -180,7 +192,7 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
     suffix = " (via daemon)" if via_daemon else ""
     print(f"=== iPhone Hub Live Status{suffix} ===")
     ap_state = (
-        f"CONNECTED ({sc['width']}x{sc['height']} {sc['orientation']})"
+        f"CONNECTED ({sc['width']}x{sc['height']} {sc.get('orientation', '')})"
         if (sc.get("airplay_connected") and sc.get("has_frame"))
         else ("WAITING" if sc.get("uxplay_running") else "OFFLINE")
     )
@@ -188,16 +200,18 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
     if hd.get("ok"):
         ble = "CONNECTED" if hd.get("ble_connected") else "DISCONNECTED"
         print(
-            f"ESP32-S3   : {hd.get('port')} | BLE={ble} enc={hd.get('encrypted')} "
+            f"HID        : {hd.get('port')} | BLE={ble} enc={hd.get('encrypted')} "
             f"orient={hd.get('orient')} rtt={hd.get('rtt_ms')}ms sent={hd.get('sent')} fail={hd.get('fail')}"
         )
     else:
-        print(f"ESP32-S3   : ERROR ({hd.get('error', 'unavailable')})")
+        print(f"HID        : ERROR ({hd.get('error', 'unavailable')})")
     print(
-        f"BT Audio   : sinks={'OK' if pw.get('virtual_sinks_ready') else 'MISS'} | "
+        "BT Audio   : disabled" if au.get("disabled") else f"BT Audio   : sinks={'OK' if pw.get('virtual_sinks_ready') else 'MISS'} | "
         f"{_audio_summary(au)} | call={call.get('state', 'idle')}"
     )
     print(
+        "Models     : manual / MCP" if not md.get("api_configured") else
+        f"Models     : {md['vision_backend']}" if md.get("vision_backend", "openai_ocr") != "openai_ocr" else
         f"Models     : Jev={'ON (' + md['decisions_model'] + ')' if md['decisions_enabled'] else 'OFF'} | "
         f"Planner={md['plan_model']} | Voice={md.get('voice_model')} "
         f"(WebSearch={'ON:' + str(md.get('voice_search_model')) if md.get('voice_web_search') else 'OFF'})"
@@ -220,6 +234,9 @@ def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
                 return 0 if st["ready"] else 1
             return cli._print_status(st, via_daemon=True)
 
+    if not args.mock and cfg.hid_backend != "serial":
+        print("Start hub serve for host HID", file=sys.stderr)
+        return 2
     ctrl = cli.HubController(cfg, mock=args.mock)
     try:
         st = ctrl.get_status()

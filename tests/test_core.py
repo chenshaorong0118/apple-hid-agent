@@ -656,6 +656,11 @@ def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
     cli_link = fake_home / ".local" / "bin" / "iphone-hub"
     assert cli_link.is_symlink()
     assert cli_link.resolve() == fake_cli.resolve()
+    assert not (fake_home / ".config" / "pipewire").exists()
+    assert not (fake_home / ".config" / "wireplumber").exists()
+    assert "restart pipewire" not in log_file.read_text()
+    subprocess.run([*res.args, "--with-hfp"], env=env, check=True)
+    assert "restart pipewire wireplumber" in log_file.read_text()
     assert (fake_home / ".config" / "pipewire" / "pipewire.conf.d" / "50-iphone-hub-audio.conf").is_file()
     assert (fake_home / ".config" / "wireplumber" / "wireplumber.conf.d" / "50-iphone-hub-bt.conf").is_file()
 

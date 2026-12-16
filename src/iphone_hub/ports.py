@@ -56,6 +56,21 @@ class AudioBridge(Protocol):
     def inspect_hfp(self) -> dict[str, Any]: ...
 
 
+class DisabledAudio:
+    def status(self):
+        return dict(disabled=True, bt_audio_ready=False, hfp_link_ready=False,
+                    bluetooth={"controller": {}}, pipewire={})
+
+    def ensure_route(self):
+        return {"ok": False, "error": "HFP disabled. On Linux install with --with-hfp."}
+
+    def enable_pairing(self, timeout_s=180):
+        return self.ensure_route()
+
+    def inspect_hfp(self):
+        return self.ensure_route()
+
+
 class PipeWireAudioBridge:
     """Delegate to bt_audio, resolving functions at call time."""
 

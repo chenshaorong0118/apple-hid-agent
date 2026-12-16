@@ -6,7 +6,9 @@
   <sub>Turnkey reference stack: Linux + single ESP32-S3 — protocol &amp; core are modular and not locked to Linux or ESP32-S3</sub>
 </p>
 
-[Run Gemini Live on iPhone](docs/gemini-live.md) · One prompt, real device control, no local OCR. Requires a Linux host, BLE HID hardware and a Gemini API key.
+[Run Gemini Live on iPhone](docs/gemini-live.md) · One prompt, real device control, no local OCR. Gemini is opt-in.
+
+**[Choose your setup](docs/host-hid.md)** · Start with the manual Web Console or MCP without a model key. Keep your serial board or try experimental on-computer Bluetooth HID. Linux HFP calling is an optional install.
 
 <p align="center">
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
@@ -88,7 +90,7 @@ flowchart LR
 | **Host / Compute** | **≥ 1 GB RAM**, 2–4 CPU cores, **no GPU**, Python 3.11+ (measured peak RSS ~420 MB, idle ~14 MB) | Any x86_64 or ARM64 **Linux** host (Ubuntu/Debian, Raspberry Pi / Orange Pi / recycled laptop) | **macOS** or **Windows** (Python core + `UxPlay` + serial HID are cross-platform; only `systemd` & PipeWire HFP scripts are Linux-specific) |
 | **HID Actuator** | Any **BLE 4.2/5.0+ peripheral** able to serve a **429 B GATT HID Report Map** (`0x0D`+`0x10`+`0x07`+`0x0C`) with a serial/UART control link (`0` PSRAM, `≤ 4 MB` Flash) | Single **ESP32-S3** (~\$4–\$8, native USB CDC, `FlashSize=4M, PSRAM=disabled`) | **ESP32-C3 / ESP32-C6 / classic ESP32** (~\$2–\$5, same `NimBLE-Arduino` stack), **nRF52840 / nRF52832** dongles, or **0 external MCU** using host BlueZ HoG BLE HID / USB HID Gadget *(a dedicated ~\$3 MCU is recommended mainly to keep BLE HID independent from Classic BT HFP)* |
 | **Screen Input ("Eye")** | Any local AirPlay receiver or capture source outputting JPEG/RGB frames (no hardware video decoder required) | `UxPlay -avdec -vsync no` CPU software decode (`354 FPS`, zero GPU/VA-API dependency) | macOS/Windows `UxPlay` build, other AirPlay receivers, or a USB-C / HDMI capture card for offline/zero-Wi-Fi setups |
-| **Voice Audio (Optional)** | **\$0 extra hardware** for screen-only mode; Classic BT **HFP-HF** or any duplex audio device for AI calling | Host built-in Bluetooth + PipeWire isolated virtual sinks (**\$0** extra hardware) | macOS/Windows Bluetooth HFP / virtual audio routing, or an external USB-C UAC bridge (e.g. `audio-use-esp32`) if the host has no Bluetooth |
+| **Voice Audio (Optional)** | **\$0 extra hardware** for screen-only mode; Classic BT **HFP-HF** or any duplex audio device for AI calling | Host built-in Bluetooth + PipeWire isolated virtual sinks (**\$0** extra hardware) | This release ships HFP routing for Linux only |
 
 - **Ultra-Low-Cost BOM**: Reuse any existing PC/Mac/old laptop + a **\$3–\$5 BLE MCU** (ESP32-C3/S3), or deploy a standalone **~\$20–\$35** appliance (any ≥ 1 GB RAM Linux SBC + ESP32).
 - **Target Apple Device**: Unjailbroken **iPhone** (iOS 18–27+, end-to-end verified), **iPad** (iPadOS 18–27+ portrait & landscape, end-to-end verified), or **Mac** (macOS AirPlay mirroring + BLE HID keyboard/Unicode/digitizer compatible; macOS end-to-end benchmarks welcome via PR).
@@ -100,17 +102,18 @@ flowchart LR
 1. **Configure `.env`**:
    ```bash
    cp .env.example .env
-   # Set OPENAI_API_KEY=...
+   # Optional for OpenAI automation only: OPENAI_API_KEY=...
    # Set SERIAL_PORT=/dev/serial/by-id/usb-Espressif_Systems_ESP32S3_DEV_...-if00
    # Set WEB_HOST=127.0.0.1 (or your private Tailscale IP) and WEB_PORT=8765
    ```
 2. **Flash the 4-in-1 BLE HID firmware** (`firmware/ihidcore_hub/ihidcore_hub.ino`) to your ESP32-S3 using `esp32:esp32 3.3.12` + `NimBLE-Arduino 2.5.1` (`USBMode=hwcdc`, `FlashSize=4M`, `PSRAM=disabled`, `PartitionScheme=huge_app`).
    - **Upgrading to serial v2:** stop the daemon and close serial monitors first. Flash the new firmware and cold-restart the board **before** starting the new host. Old firmware cannot discard a partially buffered line safely. The new firmware still accepts legacy console commands (including `s`); the new host requires a tagged status reply before sending any HID action and never falls back to untagged replies. Use a single serial owner.
    - The host sends `CAN (0x18) + @<32 lowercase hex digits> + space + command + LF`. A fresh random ID on every request is echoed before its response. The 1,024-byte UTF-8 command budget includes `w:` but not framing. On an unknown outcome, check the phone before deciding what to do; an ACK is not proof that iOS acted.
-3. **Install Python dependencies, PipeWire HFP virtual sinks, and persistent `systemd --user` services**:
+3. **Install Python dependencies and persistent `systemd --user` services**:
    ```bash
    uv sync --extra dev
    bash scripts/install-linux.sh
+   # Optional Linux HFP calling: bash scripts/install-linux.sh --with-hfp
    # Optional: grant immediate non-root access to ESP32-S3 USB CDC without rebooting
    sudo cp deploy/udev/99-ihidcore-esp32.rules /etc/udev/rules.d/
    sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -118,7 +121,7 @@ flowchart LR
 4. **Pair your iPhone / iPad (zero apps installed)**:
    - **Settings › Accessibility › Zoom = ON** (`1x`, AssistiveTouch can remain OFF)
    - **Settings › Bluetooth** → pair **`iHIDCore-Hub`** (touch + native `0x10` Unicode input)
-   - **Settings › Bluetooth** → pair your Linux host after running `iphone-hub bt pair` or clicking **"开启蓝牙配对"** in the Web Console (Classic BT HFP voice passthrough)
+   - **Optional HFP only** · **Settings › Bluetooth** → pair your Linux host after running `iphone-hub bt pair` or clicking **"开启蓝牙配对"** in the Web Console (Classic BT HFP voice passthrough)
    - **Control Center › Screen Mirroring** → select **`iPhoneHub`**
 5. **Control via Web Console, Global CLI, or REST API**:
    ```bash

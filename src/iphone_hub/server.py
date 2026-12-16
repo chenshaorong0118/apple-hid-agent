@@ -312,6 +312,10 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 return
 
             if path == "/api/run":
+                if payload.get("vision_backend", controller.cfg.vision_backend) != controller.cfg.vision_backend:
+                    self._send_json({"ok": False, "error": "VISION_BACKEND mismatch. Restart hub serve."},
+                                    status=HTTPStatus.CONFLICT)
+                    return
                 res = controller.start_run(
                     goal=str(payload.get("goal", "")),
                     max_steps=int(payload.get("max_steps", 20)),
