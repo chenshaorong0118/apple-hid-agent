@@ -202,6 +202,8 @@ class HubController:
                 "api_configured": self.cfg.model_configured,
                 "vision_backend": self.cfg.vision_backend,
                 "mock": self.mock,
+                "voice_supported": self.cfg.voice_supported or self.mock,
+                "voice_configured": bool(self.cfg.openai_api_key) or self.mock,
             },
             "job": job,
             "events": events,
@@ -496,6 +498,8 @@ class HubController:
         ai_speak_first: bool = True,
         auto_dial: bool = True,
     ) -> dict[str, Any]:
+        if not self.cfg.voice_supported and not self.mock and not self._audio_stream_factory:
+            return {"ok": False, "error": "Built-in voice routing requires Linux and PipeWire"}
         if (audio_mode or self.cfg.audio_mode) == "bluetooth" and isinstance(self.audio, DisabledAudio):
             return self.audio.ensure_route()
         brief = brief.strip()

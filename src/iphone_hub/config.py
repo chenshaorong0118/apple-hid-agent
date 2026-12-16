@@ -36,6 +36,7 @@ class Config:
     voice_web_search: bool = True
     voice_search_model: str = "gpt-6-luna"
     audio_mode: str = "bluetooth"
+    voice_supported: bool = True
     hfp_enabled: bool = True
     hid_backend: str = "serial"
     hid_peer: str = ""
@@ -117,6 +118,7 @@ class Config:
             voice_web_search=os.getenv("VOICE_WEB_SEARCH", "1").strip() not in {"0", "false", "False"},
             voice_search_model=os.getenv("VOICE_SEARCH_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
             audio_mode=os.getenv("AUDIO_MODE", "bluetooth").strip() or "bluetooth",
+            voice_supported=sys.platform.startswith("linux"),
             hfp_enabled=hfp_enabled(),
             hid_backend=os.getenv("HID_BACKEND", "serial").strip().lower(),
             hid_peer=os.getenv("HID_PEER", "").strip(),

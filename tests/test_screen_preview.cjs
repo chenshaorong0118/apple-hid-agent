@@ -518,3 +518,16 @@ test('read-only task label uses text and permits viewing but not HID or stale po
   assert.deepEqual(k.api.stops, [{}]);
   assert.equal(k.get('b-lease').hidden, true);
 });
+
+test('manual mode hides disabled HFP and never switches to a microphone', async () => {
+  const p = await page();
+  p.get('call-audio-mode').value = 'bluetooth';
+  const state = {screen:live, ready:true, audio:{disabled:true},
+    models:{api_configured:false, voice_configured:false}};
+  await p.poll({ok:true, json:async () => state});
+  assert.equal(p.get('call-audio-mode').value, '');
+  for (const id of ['b-bt','hfp-mode','hfp-route','hfp-pair','call-panel']) assert.equal(p.get(id).hidden,true);
+  assert.equal(p.get('btn-run').disabled,true);
+  assert.equal(p.get('b-model').textContent,'手动 / MCP');
+  assert.equal(p.get('btn-call-start').disabled,true);
+});

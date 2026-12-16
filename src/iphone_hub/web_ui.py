@@ -54,7 +54,7 @@ WEB_UI_HTML = """<!doctype html>
 </head>
 <body>
 <header>
-  <h1>iPhone Hub · 零 App 硬件控屏 + 传统蓝牙 HFP AI 电话</h1>
+  <h1>iPhone Hub · 零 App 手机控制</h1>
   <div class="badges">
     <span id="b-lease" class="badge warn" role="status" hidden></span>
     <span id="b-airplay" class="badge">AirPlay: 检查中…</span>
@@ -118,7 +118,7 @@ WEB_UI_HTML = """<!doctype html>
   </section>
 
   <section id="console-panel" style="display:flex; flex-direction:column; gap:14px;">
-    <div class="card">
+    <div class="card" id="call-panel" hidden>
       <h2>
         <span>📞 AI 拨打电话</span>
         <span id="call-badge" class="badge">idle</span>
@@ -138,7 +138,8 @@ WEB_UI_HTML = """<!doctype html>
           <option value="manual">仅接管通话音频(不操作屏幕)</option>
         </select>
         <select id="call-audio-mode">
-          <option id="hfp-mode" value="bluetooth">传统蓝牙 HFP 透传</option>
+          <option value="" disabled hidden>请选择音频设备</option>
+          <option id="hfp-mode" selected value="bluetooth">传统蓝牙 HFP 透传</option>
           <option value="local">本机麦/扬声器测试</option>
           <option value="usb">USB 音频 (ESP32 UAC)</option>
         </select>
@@ -170,7 +171,7 @@ WEB_UI_HTML = """<!doctype html>
         <input id="dtmf-input" type="text" style="width:76px" placeholder="DTMF 0#" onkeydown="if(event.key==='Enter'){sendDtmf();}" />
         <button onclick="sendDtmf()">按键音</button>
       </div>
-      <div id="call-log" class="log-box">待机。先点“开启蓝牙配对”在手机蓝牙连接 Linux 宿主机，再输入号码与通话任务即可由电脑一键拨打并 AI 接管通话（支持实时联网搜索）。</div>
+      <div id="call-log" class="log-box">待机。请先确认音频设备和通话任务，AI 通话需要 OpenAI Key。</div>
     </div>
 
     <div class="card">
@@ -656,6 +657,7 @@ async function startCall() {
   const voice = document.getElementById('call-voice').value;
   const web_search = document.getElementById('call-search').checked;
   const wait_for_answer = document.getElementById('call-wait').checked;
+  if (!audio_mode) { alert('请先选择音频设备'); return; }
   if (!brief) { alert('请先填写通话任务说明'); return; }
   const r = await fetch('/api/call/start', {
     method: 'POST', headers: {'Content-Type':'application/json'},
@@ -796,7 +798,7 @@ async function pollStatus() {
     }
     const mode = document.getElementById('call-audio-mode');
     document.getElementById('hfp-mode').disabled = !!audio.disabled;
-    if (audio.disabled && mode.value === 'bluetooth') mode.value = 'local';
+    if (audio.disabled && mode.value === 'bluetooth') mode.value = '';
     const flag = x => x === true ? '就绪' : x === false ? '未就绪' : '未知';
     const duplex = audio.hfp_link_ready === true && pw.hfp_call_active === true;
     bBt.className = 'badge ' + (duplex ? 'ok' : 'warn');
@@ -806,6 +808,8 @@ async function pollStatus() {
       (bt.discoverable ? ' · 可发现配对中' : '');
 
     const m = d.models || {};
+    document.getElementById('call-panel').hidden = m.voice_supported === false ||
+      (audio.disabled && m.voice_configured === false);
     const manualOnly = m.api_configured === false && !m.mock;
     document.getElementById('b-model').textContent = manualOnly ? '手动 / MCP' : m.vision_backend || 'openai_ocr';
 
@@ -827,7 +831,7 @@ async function pollStatus() {
     const cb = document.getElementById('call-badge');
     cb.textContent = call.active ? `${call.state} (gate:${call.gate_state} rms:${call.caller_rms||0})` : (call.state || 'idle');
     cb.className = 'badge ' + (call.state === 'live' ? 'ok' : (call.active ? 'warn' : (call.state === 'error' ? 'err' : '')));
-    document.getElementById('btn-call-start').disabled = readOnly || !!call.active;
+    document.getElementById('btn-call-start').disabled = readOnly || m.voice_configured === false || !!call.active || (audio.disabled && !mode.value);
     document.getElementById('btn-call-stop').disabled = !call.active;
     document.getElementById('btn-call-gate').disabled = !(call.active && call.gate_state === 'armed');
 
