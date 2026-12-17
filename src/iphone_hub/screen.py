@@ -557,6 +557,9 @@ def generate_synthetic_iphone_screen(width: int = 1179, height: int = 2556) -> n
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]
+    if os.name == "nt":
+        fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+        font_candidates.extend(str(fonts / name) for name in ("msyh.ttc", "arial.ttf"))
     font_path = next((p for p in font_candidates if os.path.exists(p)), None)
     font_lg = ImageFont.truetype(font_path, 48) if font_path else ImageFont.load_default()
     font_md = ImageFont.truetype(font_path, 38) if font_path else ImageFont.load_default()

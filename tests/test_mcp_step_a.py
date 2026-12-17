@@ -31,7 +31,8 @@ def daemon(monkeypatch):
     hub = HubController(cfg, screen=screen, hid=MockHID(), mock=True)
     hub._get_tree_builder = Mock(side_effect=AssertionError("No OCR in Step A"))
     # A test runner's default temp root can itself be in a checkout (forbidden storage).
-    with tempfile.TemporaryDirectory(dir=os.path.realpath("/tmp")) as data_home, create_server(hub, port=0) as http:
+    temp_root = None if os.name == "nt" else os.path.realpath("/tmp")
+    with tempfile.TemporaryDirectory(dir=temp_root) as data_home, create_server(hub, port=0) as http:
         monkeypatch.setenv("XDG_DATA_HOME", data_home)
         cfg.web_port = http.server_port
         worker = threading.Thread(target=http.serve_forever, args=(.01,), daemon=True)
@@ -140,6 +141,7 @@ def test_independent_client_can_stop_an_in_flight_batch(daemon):
     asyncio.run(check())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Device notes require POSIX fcntl and dir_fd")
 def test_owner_locks_during_agent_edit(daemon):
     # Separate HTTP owner and SDK clients, synchronized by the owner response,
     # not by a timing assumption about file system or thread scheduling.

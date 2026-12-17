@@ -81,7 +81,9 @@
 
 ## 离线验证
 
-依赖已经缓存时，使用 `uv sync --offline --frozen --extra dev --extra mcp`，然后运行：
+Windows 本地测试建议使用 Python 3.13，在 PowerShell 中先设置 `$env:PYTHONUTF8 = "1"`，再运行 `uv sync --locked --python 3.13 --extra dev --extra all`。本机 Python 3.12 曾在动作缓存测试中报 `No new settled frame`。设备笔记依赖 POSIX 文件锁和目录描述符，相关测试及伪终端测试在 Windows 跳过，由 Linux CI 覆盖。
+
+依赖已经缓存时，使用 `uv sync --offline --frozen --extra dev --extra mcp --extra ocr`，然后运行：
 
 ```sh
 uv run --no-sync python -m pytest -q tests
@@ -92,4 +94,4 @@ git diff --check
 
 保护文件逐字节对照使用原公开基准 `0494018`，测试替换真实屏幕、HID、语音和模型连接，不需要访问 iPhone 或调用模型。
 
-Step A 的动作后取屏、列表、租约和设备笔记不调用 OCR。标准安装仍包含现有 OCR 依赖；CI 的 `mcp-no-ocr` 独立环境专门排除 RapidOCR 和 ONNX Runtime 运行这些入口的测试，并不代表 Step B 的本机点按缓存能脱离 OCR 工作。
+Step A 的动作后取屏、列表、租约和设备笔记不调用 OCR。默认安装和 `--extra mcp` 都不包含 RapidOCR 或 ONNX Runtime。CI 的 `mcp-no-ocr` 在轻量环境验证这些入口。Step B 的本机点按缓存需要 OCR，请用 `uv sync --extra mcp --extra ocr`。

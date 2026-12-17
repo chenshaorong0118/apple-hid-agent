@@ -14,7 +14,7 @@ TO_PHONE_SINK = "iphone_hub_to_phone"
 
 def _pw_env() -> dict[str, str]:
     env = dict(os.environ)
-    if "XDG_RUNTIME_DIR" not in env:
+    if "XDG_RUNTIME_DIR" not in env and hasattr(os, "getuid"):
         env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
     return env
 

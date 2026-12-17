@@ -232,7 +232,15 @@ class UITreeBuilder:
 
     def _ensure_ocr(self):
         if self._ocr is None:
-            from rapidocr_onnxruntime import RapidOCR
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+            except ModuleNotFoundError as exc:
+                if exc.name != "rapidocr_onnxruntime":
+                    raise
+                raise RuntimeError(
+                    "Local OCR requires RapidOCR. Run 'uv sync --extra ocr' "
+                    "or set VISION_BACKEND=live or VISION_BACKEND=flash_grid."
+                ) from exc
 
             self._ocr = RapidOCR(use_cls=False, intra_op_num_threads=4, inter_op_num_threads=1)
         return self._ocr

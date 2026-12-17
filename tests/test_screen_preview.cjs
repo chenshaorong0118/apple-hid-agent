@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {execFileSync} = require('node:child_process');
-const html = execFileSync('python3', ['-I', '-c',
+const html = execFileSync('python3', ['-I', '-X', 'utf8', '-c',
   "import runpy,sys; print(runpy.run_path(sys.argv[1])['WEB_UI_HTML'])",
   require.resolve('../src/iphone_hub/web_ui.py')], {encoding: 'utf8'});
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];

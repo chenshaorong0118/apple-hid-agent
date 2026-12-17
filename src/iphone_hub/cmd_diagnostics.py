@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import grp
 import json
 import os
 import shutil
@@ -34,10 +33,11 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     from . import cli
 
     vm = psutil.virtual_memory()
+    grp = cli.grp
     user_groups = sorted(
         {grp.getgrgid(g).gr_name for g in os.getgroups()}
         | {g.gr_name for g in grp.getgrall() if os.getenv("USER", "") in g.gr_mem}
-    )
+    ) if grp is not None else []
 
     va_rc, va_out = cli._run_quick(["vainfo", "--display", "drm", "--device", "/dev/dri/renderD128"])
     va_h264 = va_rc == 0 and "VAProfileH264" in va_out

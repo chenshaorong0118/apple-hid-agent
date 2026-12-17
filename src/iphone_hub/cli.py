@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import errno
-import grp
 import json
 import os
 import shutil
@@ -16,6 +15,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+try:
+    import grp
+except ImportError:  # Windows
+    grp = None
 
 import cv2
 import psutil

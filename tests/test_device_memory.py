@@ -12,6 +12,8 @@ import pytest
 from iphone_hub.config import Config
 from iphone_hub.device_memory import DeviceMemory
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="Device notes require POSIX fcntl and dir_fd")
+
 
 @pytest.fixture
 def base(monkeypatch):
