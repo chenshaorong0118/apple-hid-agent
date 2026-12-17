@@ -48,12 +48,29 @@ uv run --no-sync hub serve
 
 | 实测任务 / 时间线 | 设备 | 关键指标 | 结果 |
 | :--- | :--- | :--- | :--- |
+| **Settings → General → About（Gemini 4 Live MEDIUM · 5 轮连跑）** | iPhone（竖屏 · 零本地 OCR · 遮罩 KVM） | 5/5 通关 · 落地目标页 P50 **`6.71 s`**（最快 `6.10 s`）· 确认闭环 P50 **`7.94 s`**（最快 `7.00 s`） | **5/5 `done` · 0 重试** |
 | [备忘录多语言 + Emoji](docs/benchmarks/2026-12-10/run-20261210-001443-ipad-notes.json) | iPad mini A17 Pro（横屏） | 5 轮 · **22.5 s** · 峰值 RSS 428.5 MB | `done` · 0 错误 |
 | [设置 → 关于本机（Cloud Jev）](docs/benchmarks/2026-12-10/run-20261210-002525-ipad-jev-about.json) | iPad mini A17 Pro（横屏） | 5 轮 · **23.6 s** · Jev P50 **`428.8 ms`**（最低 `315.6 ms`，0 输出 token） | `done` · 0 错误 |
 | [微信自动找人拨打语音](docs/benchmarks/2026-12-10/run-20261210-231148-wechat-dial-23s.json) | iPhone（竖屏） | 7 轮 · **23.7 s** · Jev P50 **`390.4 ms`** | `done` · 0 错误 |
 | [全自动 AI 电话 + 3 次通话中实时搜索](docs/benchmarks/2026-12-10/call-20261211-001156-excavator-sales-3x-search.json) | iPhone（经典蓝牙 HFP） | 3 次 `web_search` · 自动挂断 | `ai_completed` |
 
+**真机演示视频（Give AI Hands v2.1 — 双机五指合奏 + 通话中并发多语言 Unicode 输入）：** [720p 高清版（9.7 MB）](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [网页极速版（8.6 MB）](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
+
 [演示截图](assets/ipad-notes-demo.jpg) · [JSON 记录](docs/benchmarks/2026-12-10/) · [12 月 9 日工作日志](docs/archive/WORKLOG_2026-12-09.md) · [12 月 10 日工作日志](docs/archive/WORKLOG_2026-12-10.md) · [历史状态](docs/archive/STATUS.md)
+
+## 底层技术支持与关联自研开源项目
+
+本项目底层协议与控制底座均为自研开源实现（非套壳 WDA / XCTest），由以下协议研究与生态项目共同支撑：
+
+| 关联项目 | 技术职责 |
+| :--- | :--- |
+| [`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode) | BLE HID `0x10` 原生 UTF-16LE Unicode / Emoji 输入（零 App / 零剪贴板 / 论文 [DOI `10.5281/zenodo.25009719`](https://doi.org/10.5281/zenodo.25009719)） |
+| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | BLE HID `0x0D` 原生五指绝对坐标多点触控与四方向旋转映射 |
+| [`ios-ble-hid-telephony`](https://github.com/chenshaorong0118/ios-ble-hid-telephony) | BLE HID `0x0B` 通话与 `0x0C` 系统控制协议探测与 iOS 兼容矩阵 |
+| [`ios-ble-ancs`](https://github.com/chenshaorong0118/ios-ble-ancs) | 零依赖 NimBLE 2.x ANCS 通知/来电客户端，与 HID `0x10` 共存 |
+| [`ios-ble-hid-bci`](https://github.com/chenshaorong0118/ios-ble-hid-bci) | ESP32-S3 双向 Apple BCI HID (`0x60`) 协议研究 |
+| [`audio-use`](https://github.com/chenshaorong0118/audio-use) & [`audio-use-esp32`](https://github.com/audio-use/audio-use-esp32) | 跨平台 AI 实时语音通话底座、桌面原生抓音与独立 USB-C UAC 硬件固件 |
+| [`voicebridge`](https://github.com/chenshaorong0118/voicebridge) | 零 API Key 48 kHz 原生 macOS 桌面语音桥 |
 
 [Unicode 协议研究](https://doi.org/10.5281/zenodo.25009719) · [AGPL-3.0-or-later](LICENSE) · 单独商业授权请联系 @chenshaorong0118。
 
