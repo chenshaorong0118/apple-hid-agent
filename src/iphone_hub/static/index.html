@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iPhone Hub — Zero-App Hardware AI &amp; BT Voice Console</title>
+<style>
+/*__STYLE__*/</style>
+</head>
+<body>
+<header>
+  <h1>iPhone Hub · 零 App 硬件控屏 + 传统蓝牙 HFP AI 电话</h1>
+  <div class="badges">
+    <span id="b-lease" class="badge warn" role="status" hidden></span>
+    <span id="b-airplay" class="badge">AirPlay: 检查中…</span>
+    <span id="b-ble" class="badge">BLE HID: 检查中…</span>
+    <span id="b-bt" class="badge">BT HFP: 检查中…</span>
+    <span id="b-model" class="badge info">Models: …</span>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="row">
+      <button id="kvm-toggle" class="primary">手动 KVM · 无需模型 Key</button>
+      <button id="kvm-stop" class="danger">■ 急停</button>
+    </div>
+    <h2>
+      <span id="screen-label">实时屏幕（点击 = Tap · 拖拽 = Swipe · 长按 = Hold）</span>
+      <span id="coord-hud" class="muted">x: — y: —</span>
+    </h2>
+    <div class="stage-wrap" id="stage">
+      <img id="screen" style="display:none" alt="Live iOS Screen" draggable="false" />
+      <div id="offline" class="offline-msg" style="display:block">
+        <span id="ap-help">正在检查 AirPlay 画面…</span><br>
+        若镜像已断开，请在 iPhone / iPad 控制中心打开 <b>屏幕镜像</b> 并选择 <b id="ap-name">iPhoneHub</b>。<br>
+        控制蓝牙请连接 <b>iHIDCore-Hub</b>；通话音频透传请在手机蓝牙连接 <b id="bt-name">your-linux-host</b>。
+      </div>
+    </div>
+    <div class="row" id="legacy-keys">
+      <button onclick="hidAct({action:'home'})">Home</button>
+      <button onclick="hidAct({action:'back'})">Back</button>
+      <button onclick="hidAct({action:'key', combo:'cmd+space'})">Spotlight</button>
+      <button onclick="hidAct({action:'key', combo:'enter'})">Enter</button>
+      <button onclick="hidAct({action:'key', combo:'backspace'})">⌫</button>
+      <button onclick="hidAct({action:'clear'})">清空</button>
+      <button onclick="hidAct({action:'auto_orient'})">自动旋转</button>
+      <button onclick="hidAct({action:'orient', value:0})">竖屏 0</button>
+      <button onclick="hidAct({action:'orient', value:1})">横屏 1</button>
+    </div>
+    <div class="row" id="legacy-text">
+      <input id="type-input" type="text" style="flex:1" placeholder="直接输入中文 / 日文 / Emoji（经 HID 0x10 绕过输入法直出）" onkeydown="if(event.key==='Enter'){sendText(false);}" />
+      <button class="primary" onclick="sendText(false)">发送</button>
+      <button onclick="sendText(true)">+Enter</button>
+    </div>
+  </section>
+
+  <section class="card" id="kvm-panel" style="display:none">
+    <h2>手动 KVM · 不调用模型</h2>
+    <div class="row">
+      <button id="kvm-home" disabled>Home</button>
+      <span class="muted">黑屏时可尝试唤醒；请在手机上完成解锁。</span>
+    </div>
+    <label for="kvm-text">原生 HID 0x10 · 不使用剪贴板，不附加回车</label>
+    <textarea id="kvm-text" rows="3" autocomplete="off" spellcheck="false"
+      placeholder="先点手机上的输入框，确认焦点，再输入中文或 Emoji"></textarea>
+    <div class="row">
+      <button id="kvm-send" class="primary" disabled>发送文字</button>
+      <span class="muted">单行，最多 128 个 UTF-16 单元，保留空格</span>
+    </div>
+    <div role="status" id="kvm-note"></div>
+    <div class="muted">画面失效时暂停点按、拖拽和输入。急停不能撤回已经送达手机的操作，也不保证电话已挂断。</div>
+  </section>
+
+  <section id="console-panel" style="display:flex; flex-direction:column; gap:14px;">
+    <details class="card" id="setup">
+      <summary>Quick Setup · 快速配置（AI 后端 &amp; API Key）<span id="setup-status" class="badge">…</span></summary>
+      <p class="muted">手动 Web KVM 和 MCP 均无需 API Key。密钥留空可保留原值。</p>
+      <fieldset id="setup-fields" disabled>
+        <label>VISION_BACKEND
+          <select id="setup-backend">
+            <option value="openai_ocr">OpenAI + OCR</option>
+            <option value="live">Gemini Live</option>
+            <option value="flash_grid">Gemini Flash Grid</option>
+          </select>
+        </label>
+        <label>SERIAL_PORT<input type="text" id="setup-port" placeholder="自动检测" /></label>
+        <label>GEMINI_API_KEY<input type="password" id="setup-gemini" autocomplete="new-password" /></label>
+        <label>OPENAI_API_KEY<input type="password" id="setup-openai" autocomplete="new-password" /></label>
+        <button class="primary" id="setup-save">保存 Save</button>
+      </fieldset>
+      <p id="setup-result" class="muted" role="status"></p>
+    </details>
+    <div class="card">
+      <h2>
+        <span>📞 AI 拨打电话 · 传统蓝牙 HFP 透传 + 实时联网搜索</span>
+        <span id="call-badge" class="badge">idle</span>
+      </h2>
+      <div class="row">
+        <button onclick="enableBtPair()">📡 开启蓝牙配对 (3分钟)</button>
+        <button onclick="routeBtNow()">🔀 刷新 HFP 音频路由</button>
+        <button onclick="testWebSearch()">🌐 测试联网搜索</button>
+        <span id="bt-detail" class="muted"></span>
+      </div>
+      <div class="row">
+        <input id="call-target" type="text" style="flex:1; min-width:140px" placeholder="号码或联系人（如 10086 / 张三）" />
+        <select id="call-channel">
+          <option value="phone">电话自动拨号</option>
+          <option value="wechat">微信语音</option>
+          <option value="facetime">FaceTime 语音</option>
+          <option value="manual">仅接管通话音频(不操作屏幕)</option>
+        </select>
+        <select id="call-audio-mode">
+          <option value="bluetooth">传统蓝牙 HFP 透传</option>
+          <option value="local">本机麦/扬声器测试</option>
+          <option value="usb">USB 音频 (ESP32 UAC)</option>
+        </select>
+      </div>
+      <textarea id="call-brief" placeholder="给 AI 的通话任务（例如：打给餐厅订今晚7点两人的位置；如果对方问到天气或地址，直接联网搜索回答，订好后礼貌告别）"></textarea>
+      <div class="row" style="justify-content:space-between;">
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="call-search" checked /> 联网搜索 (web_search)</label>
+          <label class="chk"><input type="checkbox" id="call-wait" checked /> 等对方接听再开口</label>
+          <select id="call-voice" title="音色">
+            <option value="marin">音色: marin</option>
+            <option value="cedar">音色: cedar</option>
+            <option value="coral">音色: coral</option>
+            <option value="sage">音色: sage</option>
+            <option value="alloy">音色: alloy</option>
+            <option value="shimmer">音色: shimmer</option>
+          </select>
+        </div>
+        <div class="row">
+          <button id="btn-call-start" class="ok-btn" onclick="startCall()">📞 AI 拨打并接管</button>
+          <button id="btn-call-gate" onclick="openCallGate()" disabled>🎙 立即开口</button>
+          <button id="btn-call-stop" class="danger" onclick="stopCall(false)" disabled>■ 停止 AI</button>
+          <button class="danger" onclick="hangupDevice()">📵 挂断并补点</button>
+        </div>
+      </div>
+      <div class="row">
+        <input id="nudge-input" type="text" style="flex:1" placeholder="通话中耳语指令（如：改约明天中午 / 问一下能否停车）" onkeydown="if(event.key==='Enter'){sendNudge();}" />
+        <button onclick="sendNudge()">发耳语</button>
+        <input id="dtmf-input" type="text" style="width:76px" placeholder="DTMF 0#" onkeydown="if(event.key==='Enter'){sendDtmf();}" />
+        <button onclick="sendDtmf()">按键音</button>
+      </div>
+      <div id="call-log" class="log-box">待机。先点“开启蓝牙配对”在手机蓝牙连接 Linux 宿主机，再输入号码与通话任务即可由电脑一键拨打并 AI 接管通话（支持实时联网搜索）。</div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>🧠 AI 屏幕操控 Agent</span>
+        <span id="job-badge" class="badge">idle</span>
+      </h2>
+      <textarea id="goal-input" placeholder="输入自然语言任务，例如：打开备忘录新建一条记录写上你好世界；或打开设置查看关于本机"></textarea>
+      <div class="row" style="justify-content:space-between;">
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="use-jev" checked /> Cloud Jev (Decisions API)</label>
+          <label class="chk"><input type="checkbox" id="safe-chk" /> 拦截高风险点击</label>
+          <label class="chk">步数 <input type="number" id="max-steps" value="20" min="1" max="50" style="width:56px; padding:4px 6px;" /></label>
+        </div>
+        <div class="row">
+          <button id="btn-run" class="primary" onclick="startRun()">▶ 开始执行</button>
+          <button id="btn-stop" class="danger" onclick="stopRun()" disabled>■ 停止</button>
+        </div>
+      </div>
+      <div id="log-box" class="log-box">就绪。直接点屏幕手动操作，或在上方输入任务让 AI 接管。</div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>最近任务与通话记录</span>
+        <button onclick="loadRuns()" style="padding:3px 8px; font-size:11px;">刷新</button>
+      </h2>
+      <div id="runs-list" class="runs-list"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+/*__SCRIPT__*/</script>
+</body>
+</html>
