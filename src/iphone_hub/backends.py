@@ -50,5 +50,6 @@ def model_status(cfg: Config) -> dict:
         "decisions_model": cfg.public_value(model),
         "fast_model": cfg.public_value(fast),
         "plan_model": cfg.public_value(plan),
-        "api_configured": bool(cfg.openai_api_key if backend in {"openai_ocr", "openai_grid"} else cfg.gemini_api_key),
+        "api_configured": (cfg.openai_grid_key_configured if backend == "openai_grid"
+                           else bool(cfg.openai_api_key if backend == "openai_ocr" else cfg.gemini_api_key)),
     }

@@ -162,6 +162,23 @@ def test_failed_replace(api):
     assert list(path.parent.iterdir()) == [path]
 
 
+def test_grid_settings(api):
+    hub, path, call = api
+    assert not call()[1]["openai_grid_key_configured"]
+    url = "http://127.0.0.1:11434/v1"
+    status, result = call({"vision_backend": "openai_grid", "openai_grid_base_url": url})
+    assert status == 200 and result["openai_grid_base_url"] == url
+    assert result["openai_grid_key_configured"] and not result["openai_key_configured"]
+    assert call({"openai_grid_base_url": "http://user@localhost/v1"})[0] == 400
+    assert call() == (200, result)
+    key = "SECRET_SENTINEL_GRID"
+    status, result = call({"openai_grid_base_url": "https://vision.invalid/v1", "openai_grid_api_key": key})
+    assert status == 200 and result["openai_grid_key_configured"] and not result["openai_key_configured"]
+    assert "openai_grid_api_key" not in result and call() == (200, result)
+    assert hub.cfg.openai_grid_api_key == dotenv_values(path)["OPENAI_GRID_API_KEY"] == key
+    assert call({"airplay_name": "copied-" + key})[1]["airplay_name"] == ""
+
+
 def test_provider_settings(api):
     hub, path, call = api
     values = {"jev_api_key": "SECRET_SENTINEL_J", "gemini_thinking_level": "low",

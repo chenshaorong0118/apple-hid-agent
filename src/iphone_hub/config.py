@@ -74,15 +74,27 @@ class Config:
     gemini_plan_model: str = "gemini-3.8-flash"
     gemini_thinking_level: str = ""
     openai_grid_model: str = ""
+    openai_grid_base_url: str = ""
+    openai_grid_api_key: str = field(default="", repr=False)
     decisions_provider: str = "auto"
     gemini_decisions_model: str = "gemini-decision-2"
     jev_api_key: str = field(default="", repr=False)
     jev_base_url: str = JEV_URL
     jev_model: str = "~typesafe/jev-latest"
 
+    @property
+    def openai_grid_key_configured(self) -> bool:
+        if self.openai_grid_api_key or self.openai_api_key:
+            return True
+        try:
+            return urlsplit(self.openai_grid_base_url).hostname in {"127.0.0.1", "localhost", "::1"}
+        except ValueError:
+            return False
+
     def public_value(self, value: str) -> str:
         """Suppress a credential accidentally copied into a public setting."""
-        secrets = (self.jev_api_key, self.gemini_api_key, self.openai_api_key, self.web_api_token, self.mcp_bearer_token)
+        secrets = (self.jev_api_key, self.gemini_api_key, self.openai_api_key, self.openai_grid_api_key,
+                   self.web_api_token, self.mcp_bearer_token)
         return "" if any(key and key in value for key in secrets) else value
 
     @classmethod
@@ -118,6 +130,8 @@ class Config:
             gemini_plan_model=os.getenv("GEMINI_PLAN_MODEL", "").strip() or cls.gemini_plan_model,
             gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "").strip().upper(),
             openai_grid_model=os.getenv("OPENAI_GRID_MODEL", "").strip(),
+            openai_grid_base_url=os.getenv("OPENAI_GRID_BASE_URL", "").strip(),
+            openai_grid_api_key=os.getenv("OPENAI_GRID_API_KEY", "").strip(),
             gemini_decisions_model=os.getenv("GEMINI_DECISIONS_MODEL", "").strip() or cls.gemini_decisions_model,
             jev_base_url=jev_url,
             jev_api_key=resolve_jev_key(os.getenv("JEV_API_KEY", "").strip(), jev_url, provider),
