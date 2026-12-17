@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
@@ -14,12 +15,17 @@ from .brain import OpenAIBrain, BrainReply, ParsedAction, is_high_risk
 from .cache import ActionCache, TapStep, cache_veto, normalized_label
 from .decisions import LunaDecisionJev
 from .hid import HIDBackend
+from .live_brain import LiveRetry
 from .screen import (
     MAX_FRAME_AGE_S, Frame, FrameTimeout, LiveJPEG, ScreenBackend, ScreenUnavailable, encode_jpeg,
-    frames_changed, require_live_screen, resize_to_width, wait_settled_jpeg,
+    frames_changed, region_mad, require_live_screen, resize_to_width, wait_settled_jpeg,
 )
 from .telemetry import RunLogger
 from .uitree import UITree, UITreeBuilder, annotate_som
+
+
+class PageChanged(ScreenUnavailable):
+    """A proposal lost its visual reference before dispatch."""
 
 
 @dataclass
@@ -32,6 +38,8 @@ class LoopConfig:
     auto_orient: bool = True
     landscape_orient: int = 1
     action_cache_enabled: bool = False
+    use_ocr: bool = True
+    fast_settle: bool = False
 
 
 @dataclass(frozen=True)
@@ -62,7 +70,7 @@ class AgentLoop:
         screen: ScreenBackend,
         hid: HIDBackend,
         brain: OpenAIBrain,
-        tree_builder: UITreeBuilder,
+        tree_builder: UITreeBuilder | None,
         logger: RunLogger,
         cfg: LoopConfig | None = None,
         jev: LunaDecisionJev | None = None,
@@ -81,10 +89,11 @@ class AgentLoop:
         self.on_event = on_event
         self.confirm_fn = confirm_fn
         self.cache = ActionCache()
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="uitree-prep")
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="uitree-prep") if self.cfg.use_ocr else None
         self._prep: tuple[Frame, Future[UITree]] | None = None
         self._known_orient: int | None = None
         self._generation: str | None = None
+        self._tap_sent_ns: int | None = None
 
     def _emit(self, event: str, **payload: Any) -> None:
         if self.on_event is not None:
@@ -96,13 +105,32 @@ class AgentLoop:
     def _is_stopped(self) -> bool:
         return self.stop_event is not None and self.stop_event.is_set()
 
+    def _resume_static(self):
+        if self.cfg.use_ocr or not hasattr(self.screen, "wait_live_again"):
+            return False
+        state = self.screen.status()
+        if state.get("frame_state") != "stale" or not state.get("airplay_connected"):
+            return False
+        start = time.perf_counter()
+        # A suspended turn can outlive the Live socket deadline. Discard
+        # that session before re-planning, including any queued tool output.
+        if getattr(self.brain, "early", False) is True:
+            self.brain.close()
+        self._generation = self.screen.wait_live_again(cancelled=self._is_stopped)
+        self.logger.record_stage("static_wait_ms", (time.perf_counter()-start)*1000)
+        return True
+
     def _check_input(self, reference: Frame | None = None, *, threshold: float = 12) -> None:
+        started = time.perf_counter()
         if reference is not None:
             current = self.screen.grab(target_width=reference.bgr.shape[1])
-            if (reference.bgr.shape != current.bgr.shape or
-                    frames_changed(reference.bgr, current.bgr, threshold=threshold)[0]):
-                raise ScreenUnavailable("识别期间画面已改变，已停止旧指令。请确认屏幕后重试。")
+            if reference.bgr.shape != current.bgr.shape:
+                raise ScreenUnavailable("Screen size changed")
+            if frames_changed(reference.bgr, current.bgr, threshold=threshold)[0]:
+                require_live_screen(self.screen, self._generation)
+                raise PageChanged("识别期间画面已改变，已停止旧指令。请确认屏幕后重试。")
         require_live_screen(self.screen, self._generation)
+        self.logger.record_stage("guard_check_ms", (time.perf_counter()-started)*1000)
         if self._is_stopped():
             raise ScreenUnavailable("Stopped by user")
 
@@ -140,6 +168,8 @@ class AgentLoop:
                 self._emit("auto_orient", frame_w=w, frame_h=h, orient=0)
 
     def _start_prep(self, frame: Frame) -> None:
+        if self._pool is None:
+            return
         self._prep = (frame, self._pool.submit(self.tree_builder.build, frame.bgr))
 
     def _record_tree(self, tree: UITree) -> None:
@@ -158,6 +188,8 @@ class AgentLoop:
             return frame, tree
         frame = self.screen.grab(target_width=self.cfg.screen_width)
         self.logger.record_stage("frame_capture", frame.capture_ms)
+        if not self.cfg.use_ocr:
+            return frame, UITree(frame.bgr.shape[1], frame.bgr.shape[0])
         tree = self.tree_builder.build(frame.bgr, use_cache=False) if fresh else self.tree_builder.build(frame.bgr)
         self._record_tree(tree)
         return frame, tree
@@ -178,7 +210,7 @@ class AgentLoop:
                 return None, target, f'"{target}" found in several places: {locs} (pick one by tap #ID or tap X Y)'
             return None, target, f'"{target}" not visible on screen'
         if act.kind in {"tap", "tap_twice"}:
-            return (int(act.args["x"]), int(act.args["y"])), "", None
+            return (int(act.args["x"]), int(act.args["y"])), str(act.args.get("label", "")), None
         return None, "", None
 
     def _action_sig(self, act: ParsedAction, tree: UITree) -> tuple | None:
@@ -212,6 +244,12 @@ class AgentLoop:
         ans = input(f"[SAFETY] Confirm high-risk tap ({act.raw} / '{label}')? [y/N]: ").strip().lower()
         return ans == "y"
 
+    def _settle(self, after_ns=0):
+        if self.cfg.fast_settle:
+            return self.screen.wait_fast(timeout_s=self.cfg.settle_timeout_s,
+                                         target_width=self.cfg.screen_width, after_ns=after_ns)
+        return self.screen.wait_settled(timeout_s=self.cfg.settle_timeout_s)
+
     def _open_app(self, app_name: str) -> tuple[bool, str]:
         """Code-driven Spotlight app launcher adapted from esp32-iphone-agent AppOpener.swift."""
         t0 = time.perf_counter()
@@ -220,22 +258,30 @@ class AgentLoop:
         r_home = self.hid.home()
         if not r_home.ok:
             return False, f"open {app_name} -> home failed"
-        if pause > 0:
+        if self.cfg.fast_settle:
+            self._settle()
+        elif pause > 0:
             time.sleep(pause)
         self._check_input()
+        sent = time.time_ns()
         r_spot = self.hid.key("cmd+space")
         if not r_spot.ok:
             return False, f"open {app_name} -> Spotlight shortcut failed"
-        if pause > 0:
+        if self.cfg.fast_settle:
+            self._settle(sent)
+        elif pause > 0:
             time.sleep(pause)
         self._check_input()
+        sent = time.time_ns()
         r_type = self.hid.type_text(app_name)
         if not r_type.ok:
             return False, f"open {app_name} -> type failed"
-        if pause > 0:
-            time.sleep(pause * 1.2)
-
-        spot_frame = self.screen.grab(target_width=self.cfg.screen_width)
+        if self.cfg.fast_settle:
+            spot_frame = self._settle(sent)
+        else:
+            if pause > 0:
+                time.sleep(pause * 1.2)
+            spot_frame = self.screen.grab(target_width=self.cfg.screen_width)
         # Never trust a cached search field or Safari suggestion as the Top Hit.
         spot_tree = self.tree_builder.build(spot_frame.bgr, use_cache=False)
         hits = [e for e in spot_tree.elements
@@ -250,7 +296,7 @@ class AgentLoop:
         if not result.ok:
             return False, f"open {app_name}: tap failed"
         tapped_info = f"tapped #{elem.id} at {elem.cx} {elem.cy}"
-        if pause > 0:
+        if not self.cfg.fast_settle and pause > 0:
             time.sleep(0.85)
 
         ms = (time.perf_counter() - t0) * 1000.0
@@ -295,11 +341,12 @@ class AgentLoop:
             spot, label, err = self._resolve_target(act, tree)
             if err or spot is None:
                 return False, f"{act.raw} -> skipped ({err})", ""
-            if self.cfg.safety_confirm and is_high_risk(act, label):
+            if self.cfg.use_ocr and self.cfg.safety_confirm and is_high_risk(act, label):
                 self.logger.log("safety_pause", action=act.raw, label=label)
                 if not self._confirm_high_risk(act, label):
                     return False, f"{act.raw} -> blocked by safety_confirm", ""
             self._check_input(frame)
+            self._tap_sent_ns = time.time_ns()
             res = self.hid.tap(spot[0], spot[1])
             self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
             if act.kind == "tap_twice" and res.ok:
@@ -468,26 +515,56 @@ class AgentLoop:
         blocked_last_round = False
         same_still_count = 0
         recent_sigs: list[tuple] = []
+        recent_pages = []
         force_planner = False
         status = "max_steps"
         final_answer = ""
 
         # One run, one bounded evidence window. Replayed actions never train it.
-        enabled = self.cfg.action_cache_enabled is True
+        started = getattr(self.logger, "started_at", time.perf_counter())
+        live = not self.cfg.use_ocr and getattr(self.brain, "live_only", False) is True
+        submitted = False
+        last_text = None
+        search_tapped = False
+        search_field = re.compile(
+            r"\bsearch\s+(?:field|bar|box|input)\b|\bsearch for a city or airport\b|"
+            r"(?:搜索|搜尋|查找)(?:栏|框|欄|输入框)", re.I)
+        recovered_text = None
+        search_label = re.compile(r"\bsearch\b|搜索|搜尋|查找", re.I)
+        retries = consecutive = 0
+
+        def retry(cause, **details):
+            nonlocal retries, consecutive, refresh
+            retries += 1
+            consecutive += 1
+            refresh = True
+            self.logger.log("live_retry", step=step_idx, attempt=consecutive,
+                            model=self.brain.cfg.live_model, cause=cause, **details)
+            if consecutive > 3 or retries > 10:
+                raise ScreenUnavailable(f"Live recovery limit reached ({cause})")
+            history.append(f"{cause}. No new input sent. Reassess the latest image. Never repeat a submission.")
+            time.sleep(.15 * consecutive)
+
+        first_ack = False
+        enabled = self.cfg.use_ocr and self.cfg.action_cache_enabled is True
         self.cache.gap()
         pending: tuple[TapStep, ...] = ()
         settled = None
         refresh = False
         self._emit("start", run_id=self.logger.run_id, goal=goal)
         try:
-            if not self._is_stopped():
+            if not self._is_stopped() and not self._resume_static():
                 self._generation = require_live_screen(self.screen).get("frame_generation", "0")
-            for step_idx in range(1, self.cfg.max_steps + 1):
+            step_idx = 0
+            while step_idx - retries < self.cfg.max_steps:
+                step_idx += 1
                 if self._is_stopped():
                     status = "cancelled"
                     final_answer = "Stopped by user"
                     break
 
+                if step_idx > 1 and self._resume_static():
+                    refresh = True
                 self.logger.counters["rounds"] += 1
                 # Each candidate gets a normal round (including both guards and the
                 # step budget), never a hidden batch of extra hardware operations.
@@ -517,10 +594,11 @@ class AgentLoop:
                     refresh = False
                     require_live_screen(self.screen, self._generation)
                     self._sync_orientation(frame)
-                som_jpeg = encode_jpeg(annotate_som(frame.bgr, tree), quality=82)
-                self.logger.save_step_artifact(step_idx, "before.jpg", frame.jpeg)
-                self.logger.save_step_artifact(step_idx, "som.jpg", som_jpeg)
-                self.logger.save_step_artifact(step_idx, "tree.txt", tree.listing())
+                if self.cfg.use_ocr:
+                    som_jpeg = encode_jpeg(annotate_som(frame.bgr, tree), quality=82)
+                    self.logger.save_step_artifact(step_idx, "before.jpg", frame.jpeg)
+                    self.logger.save_step_artifact(step_idx, "som.jpg", som_jpeg)
+                    self.logger.save_step_artifact(step_idx, "tree.txt", tree.listing())
 
                 use_planner = (plan is None) or force_planner or (consecutive_no_change >= 2)
                 force_planner = False
@@ -579,14 +657,32 @@ class AgentLoop:
                     break
 
                 if reply is None:
-                    reply = self.brain.decide(
-                        goal=goal,
-                        plan=plan,
-                        history=history,
-                        tree_listing=tree.listing(),
-                        jpeg_bytes=frame.jpeg,
-                        use_planner=use_planner,
-                    )
+                    if self._is_stopped():
+                        raise ScreenUnavailable("Stopped by user")
+                    try:
+                        context = history
+                        if submitted:
+                            context = [*history, "Submission acknowledged. Verify only. Use done with evidence, wait_change or fail. Never submit again."]
+                        reply = self.brain.decide(
+                            goal=goal, plan=plan, history=context, tree_listing=tree.listing(),
+                            jpeg_bytes=frame.jpeg, use_planner=use_planner,
+                            **({"search_tapped": search_tapped} if live else {}),
+                        )
+                    except LiveRetry as exc:
+                        if not live:
+                            raise
+                        retry("Live observation failed", **exc.details)
+                        continue
+                    except ValueError as exc:
+                        if not live:
+                            raise
+                        raise ScreenUnavailable("Live proposal cancelled or conflicting") from exc
+                    if not self.cfg.use_ocr:
+                        proposal_ms = getattr(self.brain, "proposal_ms", None)
+                        if isinstance(proposal_ms, (int, float)):
+                            self.logger.record_stage("live_proposal_ms", proposal_ms)
+                        self.logger.record_stage("vision_ms", reply.total_ms, model=reply.model)
+                        self.logger.record_stage("grid_ms", getattr(self.brain, "grid_ms", 0.))
                     self.logger.record_stage("llm_call", reply.total_ms, model=reply.model, actions=len(reply.actions))
                     self.logger.record_tokens(reply.prompt_tokens, reply.completion_tokens)
 
@@ -609,7 +705,45 @@ class AgentLoop:
                     consecutive_no_change += 1
                     continue
 
+                # Never dispatch a model result against an expired still.
+                # Re-plan from the resumed frame, not the old ticket.
+                if self._resume_static():
+                    history.append("Static stream resumed. Previous proposal discarded, no action sent.")
+                    refresh = True
+                    continue
+                if not self.cfg.use_ocr and self._is_stopped():
+                    raise ScreenUnavailable("Stopped by user")
+                first = reply.actions[0]
+                if (live and first.kind == "type" and
+                        (search_label.search(first.args.get("label", "")) or first.args.get("empty_focused_search"))):
+                    if not search_tapped:
+                        retry("Tap the Search field first. Type was NOT sent. Propose a tap labelled Search field now")
+                        continue
+                if live and last_text and any(
+                        a.kind == "type" and a.args["text"] == last_text for a in reply.actions):
+                    # An ACK confirms delivery to the device, not the field. Permit
+                    # one correction after a new search tap and explicit visual evidence.
+                    if (len(reply.actions) != 1 or not search_tapped
+                            or not first.args.get("empty_focused_search")
+                            or recovered_text == last_text):
+                        retry("Input acknowledged. Verify text; only retry after focusing an empty search field")
+                        continue
+                    recovered_text = last_text
+                    self.logger.log("search_refocused", step=step_idx)
+                if submitted and (len(reply.actions) != 1 or first.kind not in {"done", "fail", "wait_change"}):
+                    retry("Submission already acknowledged")
+                    continue
+                if live and first.kind in {"done", "fail"}:
+                    try:
+                        self._check_input(frame)
+                    except PageChanged:
+                        retry("Page changed")
+                        continue
                 if reply.actions[0].kind == "done":
+                    if not self.cfg.use_ocr:
+                        if not live:
+                            self._check_input(frame)
+                        self.logger.record_stage("visual_completion_ms", (time.perf_counter()-started)*1000)
                     status = "done"
                     final_answer = str(reply.actions[0].args.get("answer", ""))
                     break
@@ -636,11 +770,17 @@ class AgentLoop:
                     self._emit("guard", kind="repeat_guard", step=step_idx, action=reply.actions[0].raw)
                     continue
 
+                # Repeated coordinates on distinct wizard pages aren't a cycle.
+                if live:
+                    gray = cv2.cvtColor(frame.bgr, cv2.COLOR_BGR2GRAY)
+                    page = cv2.resize(gray[gray.shape[0]//20:], (160, 280), interpolation=cv2.INTER_AREA)
+
                 # LoopGuard (A -> B -> A -> B)
                 if (
                     first_sig is not None
                     and not blocked_last_round
                     and len(recent_sigs) >= 3
+                    and (not live or np.mean(cv2.absdiff(page, recent_pages[-2]) > 32) < .0006)
                     and _same_sig(recent_sigs[-3], recent_sigs[-1])
                     and _same_sig(recent_sigs[-2], first_sig)
                     and not _same_sig(recent_sigs[-2], recent_sigs[-1])
@@ -662,6 +802,8 @@ class AgentLoop:
 
                 blocked_last_round = False
                 if first_sig is not None:
+                    if live:
+                        recent_pages = [*recent_pages[-2:], page]
                     recent_sigs.append(first_sig)
                     if len(recent_sigs) > 6:
                         recent_sigs.pop(0)
@@ -687,6 +829,9 @@ class AgentLoop:
                 if observed is None:
                     self.cache.gap()
                 sent_ns = 0
+                before_batch = frame
+                batch_count = 0
+                condition_frame = None
                 for act in reply.actions:
                     if self._is_stopped():
                         status = "cancelled"
@@ -694,9 +839,50 @@ class AgentLoop:
                         break
                     if act.kind in {"done", "fail"}:
                         break
+                    if act.kind in {"wait_keyboard", "wait_change"}:
+                        keyboard = act.kind == "wait_keyboard"
+                        roi = (0., .62, 1., .98) if keyboard else (0., 0., 1., 1.)
+                        wait_start = time.perf_counter()
+                        try:
+                            condition_frame = self.screen.wait_region_settled(
+                                roi, frame.bgr, timeout_s=float(act.args["seconds"]), after_ns=sent_ns)
+                        except FrameTimeout:
+                            if not live or keyboard or batch_count:
+                                raise
+                            require_live_screen(self.screen, self._generation)
+                            retry("No visible transition yet")
+                            break
+                        self.logger.record_stage("settle_ms", (time.perf_counter()-wait_start)*1000, roi=roi)
+                        if first_ack and "first_observation_ms" not in self.logger.stage_ms:
+                            self.logger.record_stage("first_observation_ms", (time.perf_counter()-started)*1000)
+                        if keyboard:
+                            a, b = frame.bgr, condition_frame.bgr
+                            if a.shape != b.shape or region_mad(
+                                    cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), cv2.cvtColor(b, cv2.COLOR_BGR2GRAY),
+                                    (0., .05, 1., .6)) >= 12:
+                                raise ScreenUnavailable("Unexpected change outside keyboard")
+                        frame = condition_frame
+                        self._check_input(frame)
+                        history.append(f"Step {step_idx}: {act.kind} observed")
+                        continue
+                    if not self.cfg.use_ocr:
+                        if act.kind not in {"tap", "swipe", "home", "back", "type", "key"}:
+                            raise ScreenUnavailable("Unexpected vision action")
+                        if self.logger.counters["actions"] >= self.cfg.max_steps:
+                            break
+                        label = str(act.args.get("label", ""))
+                        if is_high_risk(act, label) and not self._confirm_high_risk(act, label):
+                            raise ScreenUnavailable("Blocked by safety_confirm")
+                    condition_frame = None
                     # Taps check after the possibly blocking safety confirmation.
                     if act.kind not in {"tap_id", "tap_text", "tap", "tap_twice", "wait"}:
-                        self._check_input(frame)
+                        try:
+                            self._check_input(frame)
+                        except PageChanged:
+                            if not live or batch_count:
+                                raise
+                            retry("Page changed")
+                            break
                     if observed is not None:
                         if not replay:
                             self._check_input(frame)
@@ -711,7 +897,37 @@ class AgentLoop:
                         point = observed.target
                         desc = f"{'Cached ' if replay else ''}tap {point.x} {point.y}"
                     else:
-                        ok, desc, _ = self._execute_one(act, tree, frame)
+                        sent_ns = time.time_ns()
+                        self._tap_sent_ns = None
+                        try:
+                            ok, desc, _ = self._execute_one(act, tree, frame)
+                        except PageChanged:
+                            if not live or batch_count or act.kind != "tap":
+                                raise
+                            retry("Page changed")
+                            break
+                        if live and ok:
+                            consecutive = 0
+                            search_tapped = act.kind == "tap" and bool(search_field.search(label))
+                            if act.kind == "type":
+                                last_text = act.args["text"]
+                            elif act.kind in {"home", "back", "key"}:
+                                last_text = None
+                            if act.kind == "tap" and re.search(
+                                    r"(?:提交|发布|发表)(?:好评|评价|评论)|^(?:提交|发布|发表|submit|publish)$|"
+                                    r"(?:submit|post|publish) (?:a )?review",
+                                    label, re.I):
+                                submitted = True
+                        sent_ns = self._tap_sent_ns or sent_ns
+                        if not self.cfg.use_ocr and ok:
+                            if not first_ack:
+                                first_ack = True
+                                elapsed = (time.perf_counter()-started)*1000
+                                self.logger.record_stage("first_action_ms", elapsed-(time.time_ns()-sent_ns)/1e6)
+                                self.logger.record_stage("first_action_ack_ms", elapsed)
+                            if batch_count:
+                                self.logger.counters["batch_saved_calls"] = self.logger.counters.get("batch_saved_calls", 0)+1
+                            batch_count += 1
                     self.logger.counters["actions"] += 1
                     history.append(f"Step {step_idx}: {desc} ({'ok' if ok else 'err'})")
                     self._emit("action", step=step_idx, desc=desc, ok=ok)
@@ -720,6 +936,8 @@ class AgentLoop:
                         pending = ()
                         refresh = force_planner = observed is not None
                         self.logger.counters["errors"] += 1
+                        if not self.cfg.use_ocr:
+                            raise ScreenUnavailable("HID rejected or outcome uncertain; no replay")
                         break
 
                 if status == "cancelled":
@@ -737,10 +955,27 @@ class AgentLoop:
                     top = before.shape[0] // 20
                     changed, mad = frames_changed(before[top:], after.bgr[top:])
                 else:
-                    after = self.screen.wait_settled(timeout_s=self.cfg.settle_timeout_s)
-                    changed, mad = frames_changed(frame.bgr, after.bgr)
+                    try:
+                        after = condition_frame or self._settle(sent_ns)
+                    except FrameTimeout:
+                        if not live or not batch_count:
+                            raise
+                        # ACK is recorded. Only observe again if a newer frame exists.
+                        self._resume_static()
+                        require_live_screen(self.screen, self._generation)
+                        sample = self._live()
+                        if sample.mtime_ns <= sent_ns:
+                            raise
+                        after = self._action_frame(sample)
+                        self.logger.log("settle_recovered", step=step_idx)
+                    if not self.cfg.use_ocr and condition_frame is None:
+                        self.logger.record_stage("settle_ms", (time.perf_counter()-t_settle0)*1000)
+                        if first_ack and "first_observation_ms" not in self.logger.stage_ms:
+                            self.logger.record_stage("first_observation_ms", (time.perf_counter()-started)*1000)
+                    changed, mad = frames_changed(before_batch.bgr, after.bgr)
                 self.logger.record_stage("settle", (time.perf_counter() - t_settle0) * 1000.0)
-                self.logger.save_step_artifact(step_idx, "after.jpg", after.jpeg)
+                if self.cfg.use_ocr:
+                    self.logger.save_step_artifact(step_idx, "after.jpg", after.jpeg)
                 history[-1] += f" -> screen {'changed' if changed else 'did NOT change'} (mad={mad})"
                 self._emit("settled", step=step_idx, changed=changed, mad=mad)
 
@@ -778,9 +1013,19 @@ class AgentLoop:
         except (ScreenUnavailable, FrameTimeout) as exc:
             status = "cancelled" if self._is_stopped() else "interrupted"
             final_answer = str(exc)
+        except Exception as exc:
+            status = "error"
+            final_answer = type(exc).__name__
+            raise
         finally:
             self.cache.gap()
-            self._pool.shutdown(wait=False)
+            if self._pool is not None:
+                self._pool.shutdown(wait=False)
+            if not self.cfg.use_ocr and hasattr(self.brain, "close"):
+                try:
+                    self.brain.close()
+                except Exception:
+                    self.logger.log("vision_close_failed")
             summary = self.logger.finalize(status=status, answer=final_answer)
             self._emit("finished", status=status, answer=final_answer, summary=summary)
         return summary

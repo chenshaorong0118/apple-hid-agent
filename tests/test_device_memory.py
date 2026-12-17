@@ -16,7 +16,7 @@ from iphone_hub.device_memory import DeviceMemory
 @pytest.fixture
 def base(monkeypatch):
     # CI can put TMPDIR inside the worktree, where device notes must never go.
-    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+    with tempfile.TemporaryDirectory(dir=os.path.realpath("/tmp")) as tmp:
         path = Path(tmp) / "data"
         monkeypatch.setenv("XDG_DATA_HOME", str(path))
         yield path
