@@ -1,4 +1,7 @@
-"""Task-scoped Gemini vision clients. Both routes share an action validator."""
+"""Validate action proposals from task-scoped Gemini Live and Flash Grid clients."""
+
+from __future__ import annotations
+
 import base64
 import json
 import re
@@ -10,6 +13,7 @@ import numpy as np
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from .brain import BrainReply, ParsedAction, VISION_SYSTEM_PROMPT
+from .config import Config
 from .screen import draw_coord_grid, encode_jpeg
 from .text_live import Gemini
 
@@ -28,12 +32,12 @@ TOOL = {"name": "propose", "description": "One action or a conditional input seq
             "steps": {"type": "ARRAY", "items": STEP}}, "required": ["action"]}}
 
 
-def _step(d):
+def _step(d: object) -> ParsedAction:
     if not isinstance(d, dict) or d.get("action") not in KINDS:
         raise ValueError("Invalid action")
     kind = d["action"]
     coords = POINTS[:2] if kind == "tap" else POINTS[2:] if kind == "swipe" else ()
-    args = {}
+    args: dict[str, object] = {}
     for k in coords:
         v = d.get(k)
         if type(v) is not int or not 0 <= v <= 1000:
@@ -62,7 +66,7 @@ def _step(d):
     return ParsedAction(kind, raw, {**args, "label": label})
 
 
-def actions(proposal):
+def actions(proposal: object) -> list[ParsedAction]:
     if not isinstance(proposal, dict):
         raise ValueError("No proposal")
     if proposal.get("action") != "sequence":
@@ -82,12 +86,12 @@ def actions(proposal):
     return batch
 
 
-def instruction(goal, history):
+def instruction(goal: str, history: list[str]) -> str:
     return json.dumps({"goal": goal, "recent_results": history[-5:]}, ensure_ascii=False)
 
 
 class GeminiFlashGridBrain:
-    def __init__(self, cfg):
+    def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         if not cfg.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY is required for Gemini vision")
@@ -96,10 +100,10 @@ class GeminiFlashGridBrain:
         self.http = HTTPSConnection("generativelanguage.googleapis.com", timeout=12)
         self.grid_ms = 0.
 
-    def close(self):
+    def close(self) -> None:
         self.http.close()
 
-    def decide(self, *, goal, history, jpeg_bytes, **kwargs):
+    def decide(self, *, goal: str, history: list[str], jpeg_bytes: bytes, **kwargs: object) -> BrainReply:
         start = time.perf_counter()
         img = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
@@ -137,7 +141,7 @@ class GeminiFlashGridBrain:
 class LiveRetry(Exception):
     """A failed observation, never an instruction to replay an input."""
 
-    def __init__(self, phase, exc, start):
+    def __init__(self, phase: str, exc: Exception, start: float) -> None:
         super().__init__(f"{phase}: {type(exc).__name__}")
         reason = type(exc).__name__
         if isinstance(exc, ValueError) and phase == "validate":
@@ -152,13 +156,13 @@ class GeminiLiveBrain:
     grid_ms = 0.
     live_only = True
 
-    def __init__(self, cfg, *, via_mcp=False):
+    def __init__(self, cfg: Config, *, via_mcp: bool = False) -> None:
         self.cfg = cfg
         if not cfg.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY is required for Gemini vision")
-        self.client = None
+        self.client: Gemini | None = None
         self.drain_ms = self._pre_drain_ms = 0.0
-        self.proposal_ms = None
+        self.proposal_ms: float | None = None
         self.early = False
         self.tool = TOOL
         self.prompt = VISION_SYSTEM_PROMPT + """
@@ -182,7 +186,7 @@ Always tap the search field first (label: Search field), even if it appears focu
 the field and set empty_focused_search=true only if visibly focused and empty.
 An input ACK is not proof of text appearing. If the query is visible, select the result."""
 
-    def close(self):
+    def close(self) -> None:
         client, self.client = self.client, None
         if client:
             client.ws.close()
@@ -199,7 +203,7 @@ An input ACK is not proof of text appearing. If the query is visible, select the
                 raise error from exc
         return self.drain_ms
 
-    def decide(self, *, goal, history, jpeg_bytes, **kwargs):
+    def decide(self, *, goal: str, history: list[str], jpeg_bytes: bytes, **kwargs: object) -> BrainReply:
         start = time.perf_counter()
         self.drain_ms, self._pre_drain_ms = self._pre_drain_ms, 0.0
         self.early = False
@@ -239,7 +243,7 @@ An input ACK is not proof of text appearing. If the query is visible, select the
         return BrainReply(self.cfg.live_model, "", "", None, batch, (time.perf_counter()-start)*1000)
 
 
-def make_vision_brain(cfg):
+def make_vision_brain(cfg: Config) -> GeminiLiveBrain | GeminiFlashGridBrain:
     if cfg.vision_backend == "live":
         return GeminiLiveBrain(cfg)
     if cfg.vision_backend == "flash_grid":

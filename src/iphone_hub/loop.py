@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 import re
-import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
-
-import cv2
-import numpy as np
 
 from .brain import OpenAIBrain, BrainReply, ParsedAction, is_high_risk
 from .cache import ActionCache, TapStep, cache_veto, normalized_label
@@ -25,6 +21,13 @@ from .uitree import UITree, UITreeBuilder, annotate_som
 from .loop_actions import LoopActions
 from .loop_cache import LoopCache, _ObservedTap
 from .loop_decisions import LoopDecisions, RepetitionGuard, _same_sig
+
+# The extracted loop helpers resolve these dependencies through this module.
+__all__ = [
+    "AgentLoop", "LoopConfig", "PageChanged", "RepetitionGuard", "_same_sig", "_ineligible_target", "_ObservedTap",
+    "MAX_FRAME_AGE_S", "LiveJPEG", "encode_jpeg", "frames_changed", "region_mad", "require_live_screen",
+    "resize_to_width", "wait_settled_jpeg", "annotate_som",
+]
 
 
 class PageChanged(ScreenUnavailable):

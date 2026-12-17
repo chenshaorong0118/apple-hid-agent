@@ -1,16 +1,24 @@
-"""Task-scoped WebSocket for Live action proposals. Never dispatches input."""
+"""Task-scoped Gemini Live BidiGenerateContent WebSocket client.
+
+Despite the legacy text_live name, each turn pairs text with a JPEG and
+returns a proposal without dispatching input.
+"""
+
+from __future__ import annotations
+
 import base64
 import json
 import time
+from typing import Any
 
 from websockets.sync.client import connect
 
 
 class Gemini:
-    def __init__(self, model, *, key, prompt, tool, resolution):
-        self.pending_end = None
+    def __init__(self, model: str, *, key: str, prompt: str, tool: dict[str, Any], resolution: str) -> None:
+        self.pending_end: float | None = None
         self.last_drain_ms = 0.0
-        self.receive_stats = {}
+        self.receive_stats: dict[str, Any] = {}
         self.ws = connect("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
                           additional_headers={"x-goog-api-key":key}, open_timeout=8, close_timeout=1)
         try:
@@ -24,10 +32,10 @@ class Gemini:
             self.ws.close()
             raise
 
-    def send(self, **message):
+    def send(self, **message: object) -> None:
         self.ws.send(json.dumps(message, ensure_ascii=False))
 
-    def _finish_previous(self):
+    def _finish_previous(self) -> None:
         # Never let an old turnComplete, cancellation or second tool call leak
         # into the next image. The previous action may already be on the wire.
         deadline = min(self.pending_end, time.monotonic() + 1.5)
@@ -57,7 +65,7 @@ class Gemini:
                 self.last_drain_ms = (time.perf_counter() - start) * 1000.0
         return self.last_drain_ms
 
-    def turn(self, text, jpg):
+    def turn(self, text: str, jpg: bytes) -> dict[str, Any] | None:
         self.last_drain_ms = 0.0
         if self.pending_end is not None:
             self.drain()
@@ -65,7 +73,7 @@ class Gemini:
         self.send(clientContent={"turns":[{"role":"user","parts":[
             {"inlineData":{"mimeType":"image/jpeg","data":base64.b64encode(jpg).decode()}},
             {"text":text}]}],"turnComplete":True})
-        self.proposal_ms = None
+        self.proposal_ms: float | None = None
         started = time.monotonic()
         self.phase = "receive"
         # One absolute proposal deadline. Audio and metadata cannot extend it.

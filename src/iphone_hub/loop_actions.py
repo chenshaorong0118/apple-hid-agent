@@ -6,7 +6,6 @@ import sys
 import time
 
 import cv2
-import numpy as np
 
 from .brain import ParsedAction
 from .screen import Frame

@@ -33,11 +33,15 @@ from .voice import AudioStreamFactory, VoiceCallConfig, VoiceCallSession, perfor
 
 # Keep legacy server overrides live even when applied after construction.
 _DEFAULTS = {
-    name: globals()[name]
-    for name in (
-        "collect_audio_status", "enable_bt_pairing", "ensure_hfp_routing", "inspect_pipewire_hfp",
-        "RunLogger", "VoiceCallSession", "build_dial_goal", "detect_call_timer_on_screen", "find_red_hangup_button",
-    )
+    "collect_audio_status": collect_audio_status,
+    "enable_bt_pairing": enable_bt_pairing,
+    "ensure_hfp_routing": ensure_hfp_routing,
+    "inspect_pipewire_hfp": inspect_pipewire_hfp,
+    "RunLogger": RunLogger,
+    "VoiceCallSession": VoiceCallSession,
+    "build_dial_goal": build_dial_goal,
+    "detect_call_timer_on_screen": detect_call_timer_on_screen,
+    "find_red_hangup_button": find_red_hangup_button,
 }
 
 

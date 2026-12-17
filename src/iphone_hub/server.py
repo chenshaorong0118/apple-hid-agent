@@ -29,6 +29,12 @@ from .manual_control import ControlDenied
 from .settings_store import SettingsStore
 from .web_ui import WEB_UI_HTML
 
+__all__ = [
+    "HubController", "create_server", "RunLogger", "VoiceCallSession",
+    "build_dial_goal", "detect_call_timer_on_screen", "find_red_hangup_button",
+    "collect_audio_status", "enable_bt_pairing", "ensure_hfp_routing", "inspect_pipewire_hfp",
+]
+
 
 def create_server(controller: HubController, host: str = "127.0.0.1", port: int = 8765,
                   *, settings_path: Path | None = None) -> ThreadingHTTPServer:

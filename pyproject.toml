@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "iphone-hub"
-version = "0.3.2"
-description = "Zero-App hardware AI screen & Bluetooth HFP voice-call agent for unjailbroken iPhone, iPad, and Mac (Linux + ESP32-S3 BLE HID 0x0D+0x10 + UxPlay + OpenAI Decisions & Realtime API)"
+version = "0.3.3"
+description = "Zero-App hardware AI agent for unjailbroken iPhone & iPad — AirPlay + Gemini Live + MCP/Web KVM + single ESP32-S3 (native 5-finger 0x0D, Unicode 0x10, optional BT HFP calls)"
 requires-python = ">=3.11"
 dependencies = [
     "openai>=1.70.0",
@@ -24,6 +24,7 @@ ocr = ["rapidocr-onnxruntime>=1.4.0"]
 all = ["mcp>=2.3,<3", "rapidocr-onnxruntime>=1.4.0"]
 dev = [
     "pytest>=8.3.0",
+    "ruff>=0.8.0",
 ]
 
 [project.scripts]
@@ -33,3 +34,15 @@ apple-hid-agent = "iphone_hub.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/iphone_hub"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [
+    "src/iphone_hub/hid.py",
+    "tests/test_hid_serial.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E701", "E702"]

@@ -1,0 +1,44 @@
+name: Hardware compatibility report
+description: Share test results for an ESP32 or BLE board, an SBC, or an iOS or iPadOS version.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Omit keys, tokens, serial numbers, Wi-Fi names and private screen content.
+        Report security issues privately as described in SECURITY.md.
+  - type: dropdown
+    id: target
+    attributes:
+      label: What did you test?
+      multiple: true
+      options:
+        - ESP32 or other BLE board
+        - Single-board computer (SBC)
+        - iOS or iPadOS version
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and revision or OS version
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Test setup
+      description: Include hub release or commit, host OS and architecture, board and firmware, and phone or tablet model and OS.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Checks and observed results
+      description: Mark each relevant check as working, failing or untested. Cover USB serial, BLE pairing, touch, typing, AirPlay and optional HFP calls.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Setup steps and workarounds
+      description: Include any wiring, build flags, configuration changes or redacted errors needed to reproduce the result.
