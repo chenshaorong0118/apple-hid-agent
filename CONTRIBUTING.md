@@ -2,6 +2,8 @@
 
 See the [English README](README.md) or [中文说明](README.zh-CN.md) for hardware setup. Use only devices you own or have permission to control.
 
+See the [architecture map](docs/architecture.md) for module responsibilities and safety checks.
+
 ## Development
 
 Use Python 3.11 or newer, uv and Node.js. For MCP development without local OCR, run `uv sync --extra dev --extra mcp`. For the full test suite, include both MCP and OCR.
