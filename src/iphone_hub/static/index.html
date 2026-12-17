@@ -80,13 +80,25 @@
         <label>VISION_BACKEND
           <select id="setup-backend">
             <option value="openai_ocr">OpenAI + OCR</option>
-            <option value="live">Gemini Live</option>
-            <option value="flash_grid">Gemini Flash Grid</option>
+            <option value="gemini_ocr">Gemini + OCR (3.8 Flash + Decisions)</option>
+            <option value="flash_grid">Gemini Flash Grid (免 OCR 省钱)</option>
+            <option value="openai_grid">OpenAI Grid (免 OCR 兼容中转)</option>
+            <option value="live">Gemini Live (免 OCR 极速)</option>
+          </select>
+        </label>
+        <label>DECISIONS_PROVIDER
+          <select id="setup-decisions">
+            <option value="auto">auto</option>
+            <option value="openai">openai</option>
+            <option value="gemini">gemini</option>
+            <option value="jev">jev</option>
+            <option value="none">none</option>
           </select>
         </label>
         <label>SERIAL_PORT<input type="text" id="setup-port" placeholder="自动检测" /></label>
         <label>GEMINI_API_KEY<input type="password" id="setup-gemini" autocomplete="new-password" /></label>
         <label>OPENAI_API_KEY<input type="password" id="setup-openai" autocomplete="new-password" /></label>
+        <label>JEV_API_KEY<input type="password" id="setup-jev" autocomplete="new-password" /></label>
         <button class="primary" id="setup-save">保存 Save</button>
       </fieldset>
       <p id="setup-result" class="muted" role="status"></p>

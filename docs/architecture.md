@@ -11,7 +11,7 @@ Python filenames are relative to `src/iphone_hub/`. Firmware and test paths star
 ## Vision & Agent Loop
 
 - `loop.py` coordinates observation, decisions and execution. `loop_decisions.py` handles proposals and repetition guards. `loop_actions.py` checks the screen, dispatches input and waits for settling.
-- `uitree.py` builds the OCR UI tree. `brain.py` plans actions and `decisions.py` calls the Decisions API. `live_brain.py` validates Live and Flash Grid proposals. `text_live.py` carries text and JPEGs over the Gemini Live socket.
+- `uitree.py` builds the OCR UI tree. `backends.py` selects the same providers for CLI and daemon runs. `brain.py` plans from OCR with OpenAI or Gemini. Only OCR runs attach `decisions.py` for OpenAI, Gemini or Jev (TypeSafe, Jagent or OpenRouter). `provider_http.py` handles Gemini and Jev REST requests. `live_brain.py` validates Gemini Live and both grid providers without OCR. `text_live.py` carries text and JPEGs over the Gemini Live socket.
 - `loop_cache.py` coordinates replay and recording. `cache.py` stores action sequences and checks for risky targets.
 
 ## Web Console, KVM & MCP

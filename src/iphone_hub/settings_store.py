@@ -10,15 +10,20 @@ import tempfile
 import threading
 import unicodedata
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from dotenv.parser import parse_stream
 
-from .config import REPO_ROOT, Config
+from .config import (
+    DECISIONS_PROVIDERS, JEV_URL, OCR_BACKENDS, REPO_ROOT, THINKING_LEVELS, VISION_BACKENDS,
+    Config, resolve_jev_key,
+)
+from .provider_http import endpoint, validate_model
 
-_PUBLIC = {"vision_backend", "openai_base_url", "live_model", "flash_grid_model",
-           "serial_port", "airplay_name"}
-_FIELDS = _PUBLIC | {"gemini_api_key", "openai_api_key"}
+_MODELS = {"gemini_fast_model", "gemini_plan_model", "openai_grid_model", "gemini_decisions_model", "jev_model"}
+_URLS = {"openai_base_url", "gemini_base_url", "jev_base_url"}
+_PUBLIC = _MODELS | _URLS | {"vision_backend", "live_model", "flash_grid_model", "serial_port",
+                             "airplay_name", "decisions_provider", "gemini_thinking_level"}
+_FIELDS = _PUBLIC | {"gemini_api_key", "openai_api_key", "jev_api_key"}
 
 
 def _validate(values: dict[str, object]) -> dict[str, str]:
@@ -30,16 +35,23 @@ def _validate(values: dict[str, object]) -> dict[str, str]:
         if (not isinstance(value, str) or "${" in value
                 or any(unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in value)):
             raise ValueError
+        if name in _MODELS and (value or name != "openai_grid_model"):
+            validate_model(value)
         value = value.strip()
-        if name == "vision_backend" and value not in {"openai_ocr", "live", "flash_grid"}:
+        if name == "decisions_provider" and value not in DECISIONS_PROVIDERS:
+            raise ValueError
+        if name == "gemini_thinking_level":
+            value = value.upper()
+            if value not in THINKING_LEVELS:
+                raise ValueError
+        if name == "vision_backend" and value not in OCR_BACKENDS | VISION_BACKENDS:
             raise ValueError
         if name in {"live_model", "flash_grid_model"} and not re.fullmatch(r"[a-zA-Z0-9._-]+", value):
             raise ValueError
-        if name == "openai_base_url" and value:
-            url = urlsplit(value)
-            if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
-                    or url.port == 0 or "\\" in value or any(c.isspace() for c in value)):
-                raise ValueError
+        if name in _URLS and value:
+            endpoint(value)
+        if name == "jev_base_url" and not value:
+            value = JEV_URL
         clean[name] = value or ("iPhoneHub" if name == "airplay_name" else "")
     return clean
 
@@ -102,19 +114,21 @@ class SettingsStore:
         self.path = path if path is not None else (cwd if cwd.exists() or not repo.exists() else repo)
         self.cfg = cfg
         self._initial = (cfg.serial_port, cfg.airplay_name)
+        self._jev_key = cfg.jev_api_key
+        if not os.getenv("JEV_API_KEY", "").strip() and cfg.jev_api_key == resolve_jev_key(
+            "", cfg.jev_base_url, cfg.decisions_provider
+        ):
+            self._jev_key = ""
         self._lock = threading.RLock()
 
     def read(self) -> dict[str, str | bool]:
         with self._lock:
             cfg = self.cfg
-            secrets = (cfg.gemini_api_key, cfg.openai_api_key, cfg.web_api_token, cfg.mcp_bearer_token)
-            public = {}
-            for field in _PUBLIC:
-                value = getattr(cfg, field)
-                public[field] = "" if any(key and key in value for key in secrets) else value
+            public = {name: cfg.public_value(getattr(cfg, name)) for name in _PUBLIC}
             return {
                 "ok": True,
                 **public,
+                "jev_key_configured": bool(cfg.jev_api_key),
                 "gemini_key_configured": bool(cfg.gemini_api_key),
                 "openai_key_configured": bool(cfg.openai_api_key),
                 "ocr_installed": importlib.util.find_spec("rapidocr_onnxruntime") is not None,
@@ -128,4 +142,9 @@ class SettingsStore:
             for name, value in clean.items():
                 os.environ[name.upper()] = value
                 setattr(self.cfg, name, value)
+            if clean.keys() & {"jev_api_key", "jev_base_url", "decisions_provider"}:
+                self._jev_key = clean.get("jev_api_key", self._jev_key)
+                self.cfg.jev_api_key = resolve_jev_key(
+                    self._jev_key, self.cfg.jev_base_url, self.cfg.decisions_provider
+                )
             return self.read()

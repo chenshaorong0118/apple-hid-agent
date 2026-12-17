@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .backends import make_backends
 from .config import Config
 
 
@@ -102,37 +103,19 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
                 return 2
 
         logger = cli.RunLogger(cfg.runs_dir, goal=args.goal)
-        from .live_brain import GeminiLiveBrain, make_vision_brain
-        vision = cfg.vision_backend != "openai_ocr"
-        if via_mcp:
-            brain = GeminiLiveBrain(cfg, via_mcp=True)
-        elif vision:
-            brain = make_vision_brain(cfg)
-        else:
-            brain = cli.OpenAIBrain(
-                api_key=cfg.openai_api_key,
-                base_url=cfg.openai_base_url,
-                fast_model=cfg.fast_model,
-                plan_model=cfg.plan_model,
-            )
-        jev = None
-        if not vision and cfg.decisions_enabled and not args.no_jev:
-            jev = cli.LunaDecisionJev(
-                api_key=cfg.openai_api_key,
-                base_url=cfg.openai_base_url,
-                model=cfg.decisions_model,
-                confidence_threshold=cfg.decisions_threshold,
-                done_threshold=cfg.decisions_done_threshold,
-            )
+        brain, jev, use_ocr = make_backends(
+            cfg, use_jev=not args.no_jev, via_mcp=via_mcp,
+            openai_brain=cli.OpenAIBrain, luna=cli.LunaDecisionJev,
+        )
         loop = cli.AgentLoop(
             screen=screen,
             hid=hid,
             brain=brain,
-            tree_builder=None if vision else cli.UITreeBuilder(),
+            tree_builder=cli.UITreeBuilder() if use_ocr else None,
             logger=logger,
             cfg=cli.LoopConfig(
-                use_ocr=not vision,
-                fast_settle=cfg.fast_settle_enabled or vision,
+                use_ocr=use_ocr,
+                fast_settle=cfg.fast_settle_enabled or not use_ocr,
                 save_debug_frames=cfg.save_debug_frames,
                 max_steps=args.max_steps,
                 screen_width=cfg.screen_width,

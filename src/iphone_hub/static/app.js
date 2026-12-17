@@ -7,7 +7,8 @@ async function syncSettings(save) {
   const options = {redirect:'error', mode:'same-origin'};
   if (save) {
     const body = {vision_backend:setupField('backend').value, serial_port:setupField('port').value};
-    for (const provider of ['gemini', 'openai']) {
+    if (setupField('decisions').value) body.decisions_provider = setupField('decisions').value;
+    for (const provider of ['gemini', 'openai', 'jev']) {
       const key = setupField(provider).value.trim();
       if (key) body[provider + '_api_key'] = key;
     }
@@ -23,9 +24,10 @@ async function syncSettings(save) {
     const d = await r.json();
     setupField('backend').value = d.vision_backend;
     setupField('port').value = d.serial_port;
-    setupField('gemini').value = setupField('openai').value = '';
-    const ocr = d.vision_backend === 'openai_ocr';
-    const configured = ocr ? d.openai_key_configured : d.gemini_key_configured;
+    setupField('decisions').value = d.decisions_provider || '';
+    setupField('jev').value = setupField('gemini').value = setupField('openai').value = '';
+    const ocr = ['openai_ocr', 'gemini_ocr'].includes(d.vision_backend);
+    const configured = d.vision_backend.startsWith('openai_') ? d.openai_key_configured : d.gemini_key_configured;
     badge.className = configured ? 'badge ok' : 'badge warn';
     badge.textContent = d.vision_backend + (configured ? ' · Key 已配置' : ' · 缺少 Key');
     note.textContent = (save ? '已保存。' : '') + (ocr && !d.ocr_installed ? '请安装 OCR。' : '') +
@@ -635,7 +637,8 @@ async function pollStatus() {
       (bt.discoverable ? ' · 可发现配对中' : '');
 
     const m = d.models || {};
-    document.getElementById('b-model').textContent = `${m.decisions_model} Jev + ${m.plan_model} + ${m.voice_model}`;
+    const decisions = m.decisions_enabled && m.decisions_model ? m.decisions_model + ' Decisions' : '';
+    document.getElementById('b-model').textContent = [decisions, m.plan_model, m.voice_model].filter(Boolean).join(' + ');
 
     const job = d.job || {};
     const jb = document.getElementById('job-badge');

@@ -7,11 +7,11 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .brain import OpenAIBrain, BrainReply, ParsedAction, is_high_risk
+from .brain import GeminiOCRBrain, OpenAIBrain, BrainReply, ParsedAction, is_high_risk
 from .cache import ActionCache, TapStep, cache_veto, normalized_label
-from .decisions import LunaDecisionJev
+from .decisions import GeminiDecisionJev, JevOfficialDecisionClient, LunaDecisionJev
 from .hid import HIDBackend
-from .live_brain import LiveRetry
+from .live_brain import GeminiFlashGridBrain, GeminiLiveBrain, LiveRetry, OpenAIGridBrain
 from .screen import (
     MAX_FRAME_AGE_S, Frame, FrameTimeout, LiveJPEG, ScreenBackend, ScreenUnavailable, encode_jpeg,
     frames_changed, region_mad, require_live_screen, resize_to_width, wait_settled_jpeg,
@@ -60,11 +60,11 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
         self,
         screen: ScreenBackend,
         hid: HIDBackend,
-        brain: OpenAIBrain,
+        brain: OpenAIBrain | GeminiOCRBrain | GeminiFlashGridBrain | OpenAIGridBrain | GeminiLiveBrain,
         tree_builder: UITreeBuilder | None,
         logger: RunLogger,
         cfg: LoopConfig | None = None,
-        jev: LunaDecisionJev | None = None,
+        jev: LunaDecisionJev | GeminiDecisionJev | JevOfficialDecisionClient | None = None,
         stop_event: threading.Event | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         confirm_fn: Callable[[ParsedAction, str], bool] | None = None,
@@ -462,7 +462,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
             self.cache.gap()
             if self._pool is not None:
                 self._pool.shutdown(wait=False)
-            if not self.cfg.use_ocr and hasattr(self.brain, "close"):
+            if hasattr(self.brain, "close"):
                 try:
                     self.brain.close()
                 except Exception:

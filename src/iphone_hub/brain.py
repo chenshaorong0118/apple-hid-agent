@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 
 from openai import OpenAI
 
+from .config import Config
+from .provider_http import GeminiContent
+
 ACTOR_SYSTEM_PROMPT = """You control a real iPhone through an ESP32-S3 BLE HID hub (native 1:1 absolute multi-touch Page 0x0D + native UTF-16LE Unicode & Emoji input Page 0x10).
 Reply strictly in this format, nothing else:
 THINK: <one short sentence: first check whether your last action worked on this screen, then state what you do now and why>
@@ -165,6 +168,35 @@ def is_high_risk(action: ParsedAction, label: str = "") -> bool:
     return bool(HIGH_RISK_RE.search(action.raw) or HIGH_RISK_RE.search(label))
 
 
+def context_text(goal: str, plan: str | None, history: list[str], tree_listing: str) -> str:
+    user_parts = [f"Goal: {goal}"]
+    if plan:
+        user_parts.append(f"Current PLAN:\n{plan}")
+    if history:
+        user_parts.append("Recent actions:\n" + "\n".join(history[-8:]))
+    user_parts.append(tree_listing)
+    return "\n\n".join(user_parts)
+
+
+class GeminiOCRBrain(GeminiContent):
+    def __init__(self, cfg: Config):
+        super().__init__(cfg)
+        self.fast_model = cfg.gemini_fast_model
+        self.plan_model = cfg.gemini_plan_model
+
+    def decide(self, goal: str, plan: str | None, history: list[str], tree_listing: str,
+               jpeg_bytes: bytes, use_planner: bool = False) -> BrainReply:
+        model = self.plan_model if use_planner else self.fast_model
+        start = time.perf_counter()
+        parts, prompt, completion = self.generate(
+            model, ACTOR_SYSTEM_PROMPT, context_text(goal, plan, history, tree_listing), jpeg_bytes
+        )
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        think, new_plan, actions = parse_reply(text)
+        return BrainReply(model, text, think, new_plan, actions, (time.perf_counter()-start)*1000,
+                          prompt, completion)
+
+
 class OpenAIBrain:
     """OpenAI-compatible multimodal decision client supporting fast/planner model routing."""
 
@@ -194,13 +226,7 @@ class OpenAIBrain:
     ) -> BrainReply:
         model = self.plan_model if use_planner else self.fast_model
         b64 = base64.b64encode(jpeg_bytes).decode("ascii")
-        user_parts = [f"Goal: {goal}"]
-        if plan:
-            user_parts.append(f"Current PLAN:\n{plan}")
-        if history:
-            user_parts.append("Recent actions:\n" + "\n".join(history[-8:]))
-        user_parts.append(tree_listing)
-        user_text = "\n\n".join(user_parts)
+        user_text = context_text(goal, plan, history, tree_listing)
 
         t0 = time.perf_counter()
         req_kwargs = {
