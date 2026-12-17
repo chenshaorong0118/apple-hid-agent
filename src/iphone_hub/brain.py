@@ -68,6 +68,7 @@ class BrainReply:
     total_ms: float
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    sent_jpeg: bytes | None = field(default=None, repr=False, compare=False)
 
 
 def parse_do_line(line: str) -> ParsedAction | None:

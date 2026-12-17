@@ -111,7 +111,8 @@ class GeminiFlashGridBrain:
         t = time.perf_counter()
         grid = draw_coord_grid(img)
         self.grid_ms = (time.perf_counter()-t)*1000
-        data = base64.b64encode(encode_jpeg(grid)).decode()
+        grid_jpeg = encode_jpeg(grid)
+        data = base64.b64encode(grid_jpeg).decode()
         payload = {
             "systemInstruction": {"parts": [{"text": VISION_SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [
@@ -135,7 +136,8 @@ class GeminiFlashGridBrain:
             raise ValueError("Expected one proposal")
         usage = body.get("usageMetadata", {})
         return BrainReply(model, "", "", None, actions(calls[0]["args"]), (time.perf_counter()-start)*1000,
-                          usage.get("promptTokenCount", 0), usage.get("candidatesTokenCount", 0))
+                          usage.get("promptTokenCount", 0), usage.get("candidatesTokenCount", 0),
+                          sent_jpeg=grid_jpeg)
 
 
 class LiveRetry(Exception):

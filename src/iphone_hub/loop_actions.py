@@ -212,6 +212,14 @@ class LoopActions:
                 return True, f'find "{target}" -> reached end of list, not found'
         return True, f'find "{target}" -> not found after 5 scrolls'
 
+    def _record_hid(self, result, cmd):
+        from .screen import ScreenUnavailable
+
+        unknown = getattr(result, "outcome_unknown", False) is True
+        self.logger.record_stage("hid_act", result.rtt_ms, cmd=cmd, ok=result.ok and not unknown)
+        if unknown:
+            raise ScreenUnavailable("HID outcome unknown; no replay")
+
     def _execute_one(self, act: ParsedAction, tree: UITree, frame: Frame) -> tuple[bool, str, str]:
         """Returns (ok, summary_text, tapped_label)."""
         from . import loop
@@ -235,56 +243,56 @@ class LoopActions:
             self._check_input(frame)
             self._tap_sent_ns = time.time_ns()
             res = self.hid.tap(spot[0], spot[1])
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
+            self._record_hid(res, res.cmd)
             if act.kind == "tap_twice" and res.ok:
                 time.sleep(0.12)
                 self._check_input(frame)
                 res = self.hid.tap(spot[0], spot[1])
-                self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
+                self._record_hid(res, res.cmd)
             return res.ok, f"tap {spot[0]} {spot[1]} ({label or 'coord'})", label
 
         if act.kind == "hold":
             res = self.hid.hold(int(act.args["x"]), int(act.args["y"]), int(act.args["ms"]))
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
+            self._record_hid(res, res.cmd)
             return res.ok, act.raw, ""
 
         if act.kind == "swipe":
             res = self.hid.swipe(
                 int(act.args["x1"]), int(act.args["y1"]), int(act.args["x2"]), int(act.args["y2"])
             )
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
+            self._record_hid(res, res.cmd)
             return res.ok, act.raw, ""
 
         if act.kind == "pinch":
             res = self.hid.pinch(
                 int(act.args["cx"]), int(act.args["cy"]), int(act.args["r1"]), int(act.args["r2"])
             )
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
+            self._record_hid(res, res.cmd)
             return res.ok, act.raw, ""
 
         if act.kind == "type":
             res = self.hid.type_text(str(act.args["text"]))
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd="type", ok=res.ok)
+            self._record_hid(res, "type")
             return res.ok, f'type "{act.args["text"]}"', ""
 
         if act.kind == "clear":
             res = self.hid.clear()
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd="clear", ok=res.ok)
+            self._record_hid(res, "clear")
             return res.ok, "clear", ""
 
         if act.kind == "key":
             res = self.hid.key(str(act.args["combo"]))
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd=res.cmd, ok=res.ok)
+            self._record_hid(res, res.cmd)
             return res.ok, act.raw, ""
 
         if act.kind == "home":
             res = self.hid.home()
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd="home", ok=res.ok)
+            self._record_hid(res, "home")
             return res.ok, "home", ""
 
         if act.kind == "back":
             res = self.hid.back()
-            self.logger.record_stage("hid_act", res.rtt_ms, cmd="back", ok=res.ok)
+            self._record_hid(res, "back")
             return res.ok, "back", ""
 
         if act.kind == "wait":
@@ -304,25 +312,30 @@ class LoopActions:
         try:
             condition_frame = self.screen.wait_region_settled(
                 roi, frame.bgr, timeout_s=float(act.args["seconds"]), after_ns=sent_ns)
-        except loop.FrameTimeout:
+        except loop.FrameTimeout as exc:
+            if keyboard and batch_count and not self.cfg.use_ocr:
+                raise loop.PageChanged("Keyboard wait timed out") from exc
             if not live or keyboard or batch_count:
                 raise
             loop.require_live_screen(self.screen, self._generation)
             return None
-        self.logger.record_stage("settle_ms", (time.perf_counter()-wait_start)*1000, roi=roi)
+        self.logger.record_stage("settle_ms", (time.perf_counter()-wait_start)*1000, roi=roi,
+                                 mode=getattr(self.screen, "last_settle_mode", None))
         if first_ack and "first_observation_ms" not in self.logger.stage_ms:
             self.logger.record_stage("first_observation_ms", (time.perf_counter()-started)*1000)
         if keyboard:
             a, b = frame.bgr, condition_frame.bgr
-            if a.shape != b.shape or loop.region_mad(
+            if a.shape != b.shape:
+                raise loop.ScreenUnavailable("Screen size changed")
+            if loop.region_mad(
                     cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), cv2.cvtColor(b, cv2.COLOR_BGR2GRAY),
                     (0., .05, 1., .6)) >= 12:
-                raise loop.ScreenUnavailable("Unexpected change outside keyboard")
+                raise loop.PageChanged("Unexpected change outside keyboard")
         return condition_frame
 
     def _settle_batch(
         self, observed, sent_ns, condition_frame, before_batch, live, batch_count,
-        first_ack, started, step_idx, history, settled,
+        first_ack, started, step_idx, history, settled, first_after, sent_jpeg,
     ):
         from . import loop
 
@@ -350,13 +363,26 @@ class LoopActions:
                 after = self._action_frame(sample)
                 self.logger.log("settle_recovered", step=step_idx)
             if not self.cfg.use_ocr and condition_frame is None:
-                self.logger.record_stage("settle_ms", (time.perf_counter()-t_settle0)*1000)
+                mode = getattr(self.screen, "last_settle_mode", None) if self.cfg.fast_settle else None
+                self.logger.record_stage("settle_ms", (time.perf_counter()-t_settle0)*1000, mode=mode)
                 if first_ack and "first_observation_ms" not in self.logger.stage_ms:
                     self.logger.record_stage("first_observation_ms", (time.perf_counter()-started)*1000)
+            if not self.cfg.use_ocr and before_batch.bgr.shape != after.bgr.shape:
+                raise loop.ScreenUnavailable("Screen size changed")
             changed, mad = loop.frames_changed(before_batch.bgr, after.bgr)
         self.logger.record_stage("settle", (time.perf_counter() - t_settle0) * 1000.0)
         if self.cfg.use_ocr:
             self.logger.save_step_artifact(step_idx, "after.jpg", after.jpeg)
+        if self.cfg.save_debug_frames and observed is None:
+            if first_after is None and (self.cfg.fast_settle or condition_frame is not None):
+                first_after = getattr(self.screen, "last_first_after", None)
+            self.logger.save_step_artifact(step_idx, "sent.jpg", sent_jpeg or before_batch.jpeg)
+            if first_after is not None:
+                self.logger.save_step_artifact(step_idx, "first_after.jpg", first_after.raw)
+            self.logger.save_step_artifact(step_idx, "settled.jpg", after.jpeg)
+            self.logger.log("frame_alignment", step=step_idx, sent_ts=before_batch.captured_at,
+                            first_after_ts=first_after.mtime_ns / 1e9 if first_after else None,
+                            settled_ts=after.captured_at, mad=mad)
         history[-1] += f" -> screen {'changed' if changed else 'did NOT change'} (mad={mad})"
         self._emit("settled", step=step_idx, changed=changed, mad=mad)
         return after, changed, settled

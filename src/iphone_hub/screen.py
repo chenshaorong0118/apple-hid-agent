@@ -204,6 +204,9 @@ def draw_coord_grid(bgr, step=100):
 
 
 class VideoProbe:
+    last_first_after: LiveJPEG | None = None
+    last_settle_mode: str | None = None
+
     def wait_region_settled(self, roi, baseline_bgr, *, min_change_mad=10., quiet_frames=2,
                             timeout_s=1.5, after_ns=0):
         return self.wait_fast(timeout_s=timeout_s, target_width=baseline_bgr.shape[1],
@@ -214,7 +217,10 @@ class VideoProbe:
                   after_ns=0, baseline_bgr=None, roi=(0., 0., 1., 1.), min_change_mad=0.):
         start = time.perf_counter()
         deadline = start + timeout_s
-        ref = base = identity = None
+        self.last_first_after = self.last_settle_mode = None
+        ambient_since = start
+        ambient_frames = 0
+        ref = prev_gray = base = identity = None
         previous = -1
         quiet = 0
         stable_at = deadline
@@ -232,21 +238,34 @@ class VideoProbe:
                 gray = cv2.imdecode(np.frombuffer(f.raw, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
                 if gray is None or gray.max() < 8:
                     raise ScreenUnavailable("Invalid video frame")
+                if self.last_first_after is None:
+                    self.last_first_after = f  # Retain producer bytes without another decode.
                 if baseline_bgr is not None and base is None:
                     base = cv2.resize(cv2.cvtColor(baseline_bgr, cv2.COLOR_BGR2GRAY),
                                       gray.shape[::-1], interpolation=cv2.INTER_AREA)
                 if base is not None and region_mad(base, gray, roi) < min_change_mad:
-                    ref = None
+                    ref = prev_gray = None
                     quiet = 0
-                elif ref is None or region_mad(ref, gray, roi) >= 2.2:
-                    ref = gray
-                    quiet = 0
-                    stable_at = time.perf_counter() + stable_ms / 1000
+                    ambient_frames = 0
                 else:
-                    quiet += 1
+                    if ref is None or region_mad(ref, gray, roi) >= 2.2:
+                        ref = gray
+                        quiet = 0
+                        stable_at = time.perf_counter() + stable_ms / 1000
+                    else:
+                        quiet += 1
+                    if min_change_mad == 0:
+                        step_motion = float("inf") if prev_gray is None else region_mad(prev_gray, gray, roi)
+                        prev_gray = gray
+                        if step_motion >= 6:
+                            ambient_since = time.perf_counter()
+                            ambient_frames = 0
+                        else:
+                            ambient_frames += 1
                 previous = f.mtime_ns
             now = time.perf_counter()
-            if ref is not None and (quiet >= quiet_frames or now >= stable_at):
+            ambient = ambient_frames >= 2 and now - ambient_since >= max(stable_ms / 1000, .45)
+            if ref is not None and (quiet >= quiet_frames or now >= stable_at or ambient):
                 image = cv2.imdecode(np.frombuffer(f.raw, np.uint8), cv2.IMREAD_COLOR)
                 if image is None or image.shape[:2] != (f.height, f.width):
                     raise ScreenUnavailable("Invalid frame dimensions")
@@ -256,6 +275,8 @@ class VideoProbe:
                         not 0 <= time.time_ns()-f.mtime_ns <= MAX_FRAME_AGE_S*1e9 or
                         getattr(self, "observed_generation", f.generation) != f.generation):
                     break
+                self.last_settle_mode = ("quiet" if quiet >= quiet_frames else
+                                         "stable_window" if now >= stable_at else "ambient_motion")
                 return Frame(bgr, jpg, f.mtime_ns/1e9, (time.perf_counter()-start)*1000)
             time.sleep(max(0, min(tick+1/30, deadline)-now))
         raise FrameTimeout("No fresh settled frame satisfying the visual condition")
