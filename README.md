@@ -21,7 +21,7 @@
 <p align="center"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4"><img src="assets/demo-live-cover.jpg" width="620" alt="Play the Gemini Live iPhone weather demo"></a></p>
 
 - **[Gemini Live · 6.6 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)** · One prompt checks London weather and finds the rain window. Uncut at 1× speed, with no local OCR, Developer Mode or automation banner.
-- **Feature Hardware Demo** (dual-device native 5-finger touch `0x0D`, Classic BT HFP live calling, and concurrent multilingual / Emoji Unicode `0x10` input without clipboard mutation) · [720p · 9.7 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [Web · 8.6 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
+- **[Feature Hardware Demo · 8.6 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)** · Dual-device native 5-finger touch (`0x0D`), Classic BT HFP live calling, and concurrent multilingual / Emoji Unicode (`0x10`) input without clipboard mutation.
 
 <p align="center"><a href="assets/ipad-notes-demo.jpg"><img src="assets/ipad-notes-demo.jpg" width="480" alt="Multilingual text and emoji in iPad Notes"></a><br><sub>iPad mini A17 Pro (landscape): 5 rounds · 22.5 s · native UTF-16LE CJK + Emoji with zero clipboard mutation</sub></p>
 
