@@ -56,3 +56,5 @@ Each row describes one archived run. Synthetic tests do not establish real-devic
 [Demo image](assets/ipad-notes-demo.jpg) · [JSON traces](docs/benchmarks/2026-12-10/) · [Dec 9 log](docs/archive/WORKLOG_2026-12-09.md) · [Dec 10 log](docs/archive/WORKLOG_2026-12-10.md) · [Archived status](docs/archive/STATUS.md)
 
 [Unicode research](https://doi.org/10.5281/zenodo.25009719) · [AGPL-3.0-or-later](LICENSE) · Contact @chenshaorong0118 for separate commercial licensing.
+
+Community: Thanks to the [LINUX DO](https://linux.do/) community for open-source discussion and support.

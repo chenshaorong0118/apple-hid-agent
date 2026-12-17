@@ -56,3 +56,5 @@ uv run --no-sync hub serve
 [演示截图](assets/ipad-notes-demo.jpg) · [JSON 记录](docs/benchmarks/2026-12-10/) · [12 月 9 日工作日志](docs/archive/WORKLOG_2026-12-09.md) · [12 月 10 日工作日志](docs/archive/WORKLOG_2026-12-10.md) · [历史状态](docs/archive/STATUS.md)
 
 [Unicode 协议研究](https://doi.org/10.5281/zenodo.25009719) · [AGPL-3.0-or-later](LICENSE) · 单独商业授权请联系 @chenshaorong0118。
+
+社区认可与致谢：感谢 [LINUX DO 社区](https://linux.do/) 的开源交流与支持。
