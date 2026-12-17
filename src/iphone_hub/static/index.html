@@ -99,6 +99,9 @@
         <label>GEMINI_API_KEY<input type="password" id="setup-gemini" autocomplete="new-password" /></label>
         <label>OPENAI_API_KEY<input type="password" id="setup-openai" autocomplete="new-password" /></label>
         <label>JEV_API_KEY<input type="password" id="setup-jev" autocomplete="new-password" /></label>
+        <label>OPENAI_GRID_BASE_URL<input type="text" id="setup-grid-url" placeholder="可选：自定义视觉地址 (如 http://127.0.0.1:11434/v1)" /></label>
+        <label>OPENAI_GRID_MODEL<input type="text" id="setup-grid-model" placeholder="可选：视觉模型名" /></label>
+        <label>OPENAI_GRID_API_KEY<input type="password" id="setup-grid-key" autocomplete="new-password" placeholder="留空保留原值，未设置时沿用 OPENAI_API_KEY" /></label>
         <button class="primary" id="setup-save">保存 Save</button>
       </fieldset>
       <p id="setup-result" class="muted" role="status"></p>

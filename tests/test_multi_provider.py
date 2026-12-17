@@ -3,20 +3,27 @@
 import base64
 import json
 import os
+import threading
 from unittest.mock import Mock, patch
 
+import cv2
+import numpy as np
 import pytest
 
 from iphone_hub import cli
 from iphone_hub.backends import make_backends, model_status
 from iphone_hub.brain import ACTOR_SYSTEM_PROMPT, VISION_SYSTEM_PROMPT, GeminiOCRBrain
 from iphone_hub.config import Config, JEV_URL
+from iphone_hub.controller import HubController
 from iphone_hub.decisions import (
     JEV_SYSTEM_PROMPT, GeminiDecisionJev, JevOfficialDecisionClient, LunaDecisionJev, make_decisions_client,
 )
+from iphone_hub.hid import MockHID
 from iphone_hub.live_brain import GeminiFlashGridBrain, OpenAIGridBrain, make_vision_brain
+from iphone_hub.loop import AgentLoop, LoopConfig
 from iphone_hub.loop_decisions import LoopDecisions
 from iphone_hub.screen import MockScreen
+from iphone_hub.telemetry import RunLogger
 from iphone_hub.uitree import UIElement, UITree
 
 TREE = UITree(100, 100, [UIElement(1, "button", "Inbox", (0, 0, 10, 10), 50, 50)])
@@ -173,6 +180,7 @@ def test_openai_grid(model):
         brain = make_vision_brain(cfg)
         assert isinstance(brain, OpenAIGridBrain)
         assert sdk.call_args.kwargs["base_url"] == cfg.openai_base_url
+        assert sdk.call_args.kwargs["api_key"] == cfg.openai_api_key
         create = sdk.return_value.chat.completions.create
         call = Mock()
         call.function.name = "propose"
@@ -188,11 +196,116 @@ def test_openai_grid(model):
         assert args["tools"][0]["function"]["parameters"]["type"] == "object"
         assert args["messages"][0]["content"] == VISION_SYSTEM_PROMPT
         image = args["messages"][1]["content"][1]["image_url"]["url"]
+        assert "detail" not in args["messages"][1]["content"][1]["image_url"]
         assert base64.b64decode(image.split(",")[1]) == reply.sent_jpeg != raw
         assert brain.grid_ms > 0 and reply.actions[0].kind == "tap"
         call.function.arguments = '{"action":"tap","x":1001,"y":2,"label":"bad"}'
         with pytest.raises(ValueError, match="coordinate"):
             brain.decide(goal="read", history=[], jpeg_bytes=raw)
+
+
+def test_grid_endpoint_isolated_from_voice(tmp_path):
+    env = {"OPENAI_BASE_URL": "https://voice.invalid/v1", "OPENAI_API_KEY": "voice-key",
+           "OPENAI_GRID_BASE_URL": "https://vision.invalid/v1", "OPENAI_GRID_API_KEY": "grid-secret"}
+    with patch.dict(os.environ, env, clear=True):
+        cfg = Config.load(tmp_path / "empty")
+    cfg.runs_dir = tmp_path
+    assert "grid-secret" not in repr(cfg)
+    with patch("iphone_hub.live_brain.OpenAI") as sdk, patch("iphone_hub.controller.VoiceCallSession") as session:
+        OpenAIGridBrain(cfg).close()
+        assert sdk.call_args.kwargs["base_url"] == env["OPENAI_GRID_BASE_URL"]
+        assert sdk.call_args.kwargs["api_key"] == env["OPENAI_GRID_API_KEY"]
+        hub = HubController(cfg, screen=MockScreen(), hid=MockHID(), mock=True)
+        try:
+            assert hub.start_call(brief="test", audio_mode="bluetooth", auto_dial=False)["ok"]
+            voice = session.call_args.args[0]
+            assert (voice.base_url, voice.api_key) == (env["OPENAI_BASE_URL"], env["OPENAI_API_KEY"])
+        finally:
+            hub.close()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "[::1]"])
+def test_grid_requires_explicit_loopback_without_key(host):
+    url = f"http://{host}:11434/v1"
+    cfg = Config(vision_backend="openai_grid", openai_grid_base_url=url)
+    with patch("iphone_hub.live_brain.OpenAI") as sdk:
+        OpenAIGridBrain(cfg).close()
+        assert model_status(cfg)["api_configured"]
+        assert sdk.call_args.kwargs["api_key"] == "local-no-key"
+        assert sdk.call_args.kwargs["base_url"] == url
+        cfg.openai_base_url = url
+        for cfg.openai_grid_base_url in ("", "https://localhost.invalid/v1"):
+            assert not model_status(cfg)["api_configured"]
+            with pytest.raises(RuntimeError, match="OPENAI_GRID_API_KEY or OPENAI_API_KEY"):
+                OpenAIGridBrain(cfg)
+        cfg.openai_grid_base_url = "file://localhost/v1"
+        with pytest.raises(ValueError, match="endpoint"):
+            OpenAIGridBrain(cfg)
+        sdk.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["left", "right", "malformed", "timeout", "transport", "changed", "stop"])
+def test_grid_loop(tmp_path, case):
+    screen, hid, stop = MockScreen(), MockHID(), threading.Event()
+    screen._full = np.full((480, 320, 3), 60, np.uint8)
+    red, blue = (0, 0, 255), (255, 0, 0)
+    screen._full[180:300, 32:128] = blue if case == "right" else red
+    screen._full[180:300, 192:288] = red if case == "right" else blue
+
+    def respond(**request):
+        if case == "timeout":
+            raise TimeoutError
+        if case == "transport":
+            raise ConnectionError
+        # Locate the red button using only the actual gridded request JPEG.
+        image = request["messages"][1]["content"][1]["image_url"]
+        assert set(image) == {"url"}
+        data = base64.b64decode(image["url"].split(",")[1])
+        frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        mask = cv2.inRange(frame, (0, 0, 160), (90, 90, 255))
+        y, x = np.nonzero(mask)
+        proposal = {"action": "tap", "label": "red", "x": round(x.mean()*1000/frame.shape[1]),
+                    "y": round(y.mean()*1000/frame.shape[0])}
+        if case == "changed":
+            screen._full[:] = 220
+        if case == "stop":
+            stop.set()
+        call = Mock()
+        call.function.name = "propose"
+        call.function.arguments = "{" if case == "malformed" else json.dumps(proposal)
+        choice = Mock()
+        choice.message.tool_calls = [call]
+        return Mock(choices=[choice], usage=None)
+
+    cfg = Config(vision_backend="openai_grid", openai_grid_base_url="http://127.0.0.1:11434/v1")
+    with patch("iphone_hub.live_brain.OpenAI") as sdk, patch("iphone_hub.backends.make_decisions_client") as decisions, \
+            patch("iphone_hub.live_brain.GeminiFlashGridBrain") as flash, patch("iphone_hub.live_brain.GeminiLiveBrain") as live:
+        create = sdk.return_value.chat.completions.create
+        create.side_effect = respond
+        brain, jev, ocr = make_backends(cfg)
+        assert isinstance(brain, OpenAIGridBrain) and jev is None and not ocr
+        loop = AgentLoop(screen, hid, brain, None, RunLogger(tmp_path),
+                         LoopConfig(max_steps=1, use_ocr=ocr, fast_settle=True), stop_event=stop)
+        error = {"malformed": json.JSONDecodeError, "timeout": TimeoutError, "transport": ConnectionError}.get(case)
+        if error:
+            with pytest.raises(error):
+                loop.run("tap red")
+        else:
+            result = loop.run("tap red")
+            if case in {"changed", "stop"}:
+                assert result["status"] == ("cancelled" if case == "stop" else "interrupted")
+        sdk.assert_called_once()
+        create.assert_called_once()
+        for other in (decisions, flash, live):
+            other.assert_not_called()
+    if case in {"left", "right"}:
+        command, = hid.history
+        kind, x, y, _ = command.split()
+        assert kind == "tap"
+        assert int(x) == pytest.approx(250 if case == "left" else 750, abs=10)
+        assert int(y) == pytest.approx(500, abs=10)
+    else:
+        assert hid.history == []
 
 
 @pytest.mark.parametrize("backend", ["live", "flash_grid", "openai_grid", "gemini_ocr", "openai_ocr"])

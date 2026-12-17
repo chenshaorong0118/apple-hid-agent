@@ -21,6 +21,8 @@
 
 ## 工具边界
 
+MCP 客户端（如启用 `use_structured_content=True` 的 OpenAI Agents SDK）请确认将 `ImageContent` 图像块传给视觉模型，避免只传结构化 JSON 而丢失截图。
+
 | 工具 | 行为 |
 | --- | --- |
 | `phone_screen`、`phone_status` | 返回有效屏幕和最小设备状态；`phone_status` 不返回通话转录、密钥或输入原文。 |

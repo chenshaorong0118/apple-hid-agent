@@ -9,6 +9,49 @@ const html = execFileSync('python3', ['-I', '-X', 'utf8', '-c',
   require.resolve('../src/iphone_hub/web_ui.py')], {encoding: 'utf8'});
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 
+test('Quick Setup saves Grid overrides and never resubmits a saved key', async () => {
+  const fields = new Map(), requests = [];
+  function field(id) {
+    assert.ok(html.includes('id="' + id + '"'));
+    if (!fields.has(id)) fields.set(id, {value:'', addEventListener(event, fn) { this[event] = fn; }});
+    return fields.get(id);
+  }
+  assert.match(html, /type="password" id="setup-grid-key" autocomplete="new-password"/);
+  const settings = {vision_backend:'openai_grid', serial_port:'', openai_key_configured:false,
+    openai_grid_key_configured:true, openai_grid_base_url:'http://localhost:11434/v1', openai_grid_model:'old'};
+  const ctx = vm.createContext({
+    document:{getElementById:field},
+    async fetch(path, options) {
+      assert.equal(path, '/api/settings');
+      if (options.body) {
+        const body = JSON.parse(options.body);
+        requests.push(body);
+        settings.openai_grid_base_url = body.openai_grid_base_url;
+        settings.openai_grid_model = body.openai_grid_model;
+      }
+      return {ok:true, json:async () => settings};
+    },
+  });
+  const start = script.indexOf('function setupField(');
+  vm.runInContext(script.slice(start, script.indexOf('syncSettings(false);', start)), ctx);
+  await ctx.syncSettings(false);
+  assert.equal(field('setup-status').className, 'badge ok');
+  assert.equal(field('setup-grid-url').value, settings.openai_grid_base_url);
+  assert.equal(field('setup-grid-model').value, 'old');
+  field('setup-grid-url').value = 'https://vision.invalid/v1';
+  field('setup-grid-model').value = 'vendor/vision';
+  field('setup-grid-key').value = 'GRID_SENTINEL';
+  await field('setup-save').click();
+  assert.deepEqual(requests[0], {vision_backend:'openai_grid', serial_port:'',
+    openai_grid_base_url:'https://vision.invalid/v1', openai_grid_model:'vendor/vision',
+    openai_grid_api_key:'GRID_SENTINEL'});
+  assert.equal(field('setup-grid-key').value, '');
+  field('setup-grid-url').value = '';
+  await field('setup-save').click();
+  assert.equal(requests[1].openai_grid_base_url, '');
+  assert.ok(!('openai_grid_api_key' in requests[1]));
+});
+
 test('Quick Setup keeps saved keys blank and submits only new keys', async () => {
   const fields = new Map(), requests = [];
   function field(id) {

@@ -5,9 +5,16 @@ async function syncSettings(save) {
   fields.disabled = true;
   note.textContent = '';
   const options = {redirect:'error', mode:'same-origin'};
+  const gridFields = {'grid-url':'openai_grid_base_url', 'grid-model':'openai_grid_model'};
   if (save) {
     const body = {vision_backend:setupField('backend').value, serial_port:setupField('port').value};
     if (setupField('decisions').value) body.decisions_provider = setupField('decisions').value;
+    for (const [id, name] of Object.entries(gridFields)) {
+      const input = setupField(id);
+      if (input.value.trim() !== input.defaultValue) body[name] = input.value.trim();
+    }
+    const gridKey = setupField('grid-key').value.trim();
+    if (gridKey) body.openai_grid_api_key = gridKey;
     for (const provider of ['gemini', 'openai', 'jev']) {
       const key = setupField(provider).value.trim();
       if (key) body[provider + '_api_key'] = key;
@@ -25,11 +32,17 @@ async function syncSettings(save) {
     setupField('backend').value = d.vision_backend;
     setupField('port').value = d.serial_port;
     setupField('decisions').value = d.decisions_provider || '';
+    for (const [id, name] of Object.entries(gridFields)) {
+      const input = setupField(id);
+      input.value = input.defaultValue = d[name] || '';
+    }
+    setupField('grid-key').value = '';
     setupField('jev').value = setupField('gemini').value = setupField('openai').value = '';
     const ocr = ['openai_ocr', 'gemini_ocr'].includes(d.vision_backend);
-    const configured = d.vision_backend.startsWith('openai_') ? d.openai_key_configured : d.gemini_key_configured;
+    const configured = d.vision_backend === 'openai_grid' ? (d.openai_grid_key_configured ?? d.openai_key_configured)
+      : d.vision_backend === 'openai_ocr' ? d.openai_key_configured : d.gemini_key_configured;
     badge.className = configured ? 'badge ok' : 'badge warn';
-    badge.textContent = d.vision_backend + (configured ? ' · Key 已配置' : ' · 缺少 Key');
+    badge.textContent = d.vision_backend + (configured ? ' · 已配置' : ' · 缺少 Key');
     note.textContent = (save ? '已保存。' : '') + (ocr && !d.ocr_installed ? '请安装 OCR。' : '') +
       (d.restart_required ? '设备配置已更改，请重启相关服务。' : '');
     fields.disabled = false;

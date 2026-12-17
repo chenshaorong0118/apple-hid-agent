@@ -20,10 +20,10 @@ from .config import (
 from .provider_http import endpoint, validate_model
 
 _MODELS = {"gemini_fast_model", "gemini_plan_model", "openai_grid_model", "gemini_decisions_model", "jev_model"}
-_URLS = {"openai_base_url", "gemini_base_url", "jev_base_url"}
+_URLS = {"openai_base_url", "openai_grid_base_url", "gemini_base_url", "jev_base_url"}
 _PUBLIC = _MODELS | _URLS | {"vision_backend", "live_model", "flash_grid_model", "serial_port",
                              "airplay_name", "decisions_provider", "gemini_thinking_level"}
-_FIELDS = _PUBLIC | {"gemini_api_key", "openai_api_key", "jev_api_key"}
+_FIELDS = _PUBLIC | {"gemini_api_key", "openai_api_key", "openai_grid_api_key", "jev_api_key"}
 
 
 def _validate(values: dict[str, object]) -> dict[str, str]:
@@ -131,6 +131,7 @@ class SettingsStore:
                 "jev_key_configured": bool(cfg.jev_api_key),
                 "gemini_key_configured": bool(cfg.gemini_api_key),
                 "openai_key_configured": bool(cfg.openai_api_key),
+                "openai_grid_key_configured": cfg.openai_grid_key_configured,
                 "ocr_installed": importlib.util.find_spec("rapidocr_onnxruntime") is not None,
                 "restart_required": self._initial != (cfg.serial_port, cfg.airplay_name),
             }
