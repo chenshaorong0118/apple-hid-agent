@@ -21,7 +21,7 @@
 <p align="center"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4"><img src="assets/demo-live-cover.jpg" width="620" alt="播放 Gemini Live 操控 iPhone 查天气的视频"></a></p>
 
 - **[Gemini Live · 6.6 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)** · 一句话查伦敦天气和降雨时段。1× 原速未剪辑，无本地 OCR、无需开发者模式、无自动化横幅。
-- **Give AI Hands v2.1** · [720p · 9.7 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [Web · 8.6 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4) · 双机五指触控，通话中同步输入多语言文字。
+- **功能实机演示**（包含双机原生五指触控 `0x0D`、经典蓝牙 HFP 实时通话，以及通话中免剪贴板并发输入多语言文字与 Emoji `0x10`）· [720p · 9.7 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [网页版 · 8.6 MB](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
 
 <p align="center"><a href="assets/ipad-notes-demo.jpg"><img src="assets/ipad-notes-demo.jpg" width="480" alt="iPad 备忘录中的多语言文字与 Emoji"></a><br><sub>iPad mini A17 Pro（横屏）：5 轮 · 22.5 s · 原生 UTF-16LE 直输多语种与 Emoji，零剪贴板改写</sub></p>
 
