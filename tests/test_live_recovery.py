@@ -1,4 +1,6 @@
+import base64
 import json
+import time
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -85,14 +87,20 @@ def test_device_ticket(monkeypatch):
         (dict(ok=True, control_epoch="a"), None),
         (dict(ok=True, control_epoch="a", frame_id="checked", age_ms=10), frame.jpeg),
         (dict(ok=True), None),
+        (dict(ok=True, control_epoch="a", frame_id="next", age_ms=10), frame.jpeg),
+        (dict(ok=True, outcome_unknown=True), None),
         (dict(ok=True, control_epoch="b"), frame.jpeg)])
     monkeypatch.setattr(live_device, "invoke", invoke)
     device = live_device.LiveDevice(cfg)
     device.grab()
     assert device.tap(100, 200).ok
-    assert invoke.call_args.args[-1]["frame_id"] == "checked"
+    assert invoke.call_args.args[-1] == dict(x=100, y=200, frame_id="checked", control_epoch="a")
     with pytest.raises(ScreenUnavailable):
         device.tap(100, 200)
+    device.grab()
+    result = device.home()
+    assert not result.ok and result.outcome_unknown
+    assert invoke.call_args.args[-1] == dict(control_epoch="a")
     with pytest.raises(ScreenUnavailable):
         device.grab()
 
@@ -119,6 +127,67 @@ def test_cli_live_uses_device_only(tmp_path, monkeypatch):
     assert cli.cmd_run(cli.build_parser().parse_args(["run", "核验", "--precise-scroll"]), cfg) == 0
     factory.assert_called_once_with(cfg, precise_scroll=True)
     assert len(list(tmp_path.glob("*/summary.json"))) == 1
+
+
+@pytest.mark.parametrize("age,expected", [(0.125, 125.0), (-1, 0.0)])
+def test_drain_before_capture_and_live_metrics(tmp_path, monkeypatch, age, expected):
+    screen = MockScreen()
+    original = screen.grab
+    order = []
+
+    def grab(**kwargs):
+        order.append("grab")
+        frame = original(**kwargs)
+        frame.captured_at = time.time() - age
+        frame.jpeg = b"fresh" if order[0] == "drain" else b"stale"
+        return frame
+
+    def finish():
+        order.append("drain")
+        client.pending_end = None
+
+    monkeypatch.setattr(screen, "grab", grab)
+    ws = MagicMock()
+    ws.recv.side_effect = [setup, done]
+    monkeypatch.setattr(text_live, "connect", lambda *a, **kw: ws)
+    brain = GeminiLiveBrain(Config(gemini_api_key="test"))
+    client = brain.client = text_live.Gemini("fake", key="test", prompt="", tool={}, resolution="test")
+    client.pending_end = time.monotonic() + 12
+    monkeypatch.setattr(client, "_finish_previous", finish)
+    monkeypatch.setattr(text_live, "time", MagicMock(monotonic=time.monotonic,
+                                                   perf_counter=MagicMock(side_effect=[1, 1.25])))
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    logger = RunLogger(tmp_path)
+    result = AgentLoop(screen, MockHID(), brain, None, logger, LoopConfig(
+        use_ocr=False, auto_orient=False)).run("verify")
+    assert result["status"] == "done" and order[:2] == ["drain", "grab"]
+    parts = json.loads(ws.send.call_args_list[1].args[0])["clientContent"]["turns"][0]["parts"]
+    assert base64.b64decode(parts[0]["inlineData"]["data"]) == b"fresh"
+    assert logger.stage_ms["live_drain_ms"] == [250.0]
+    assert logger.stage_ms["live_frame_age_ms"] == [expected]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_drain_cancellation_prevents_capture(tmp_path, cancel):
+    screen, stop = MockScreen(), MagicMock()
+    screen.grab = MagicMock()
+    stop.is_set.return_value = False
+    brain = GeminiLiveBrain(Config(gemini_api_key="test"))
+    client = brain.client = MagicMock()
+
+    def drain():
+        if cancel:
+            raise ValueError("conflicting calls")
+        stop.is_set.return_value = True
+        return 0.0
+
+    client.drain.side_effect = drain
+    result = AgentLoop(screen, MockHID(), brain, None, RunLogger(tmp_path), LoopConfig(
+        use_ocr=False, auto_orient=False), stop_event=stop).run("verify")
+    assert result["status"] == ("interrupted" if cancel else "cancelled")
+    client.drain.assert_called_once()
+    screen.grab.assert_not_called()
+    client.turn.assert_not_called()
 
 
 def test_drain_go_away(tmp_path, monkeypatch):
