@@ -1,28 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import errno
-import json
-import os
-import shutil
-import signal
-import socket
-import subprocess
 import sys
-import tempfile
-import time
-import urllib.error
-import urllib.request
-from pathlib import Path
-from typing import Any
 
 try:
     import grp
 except ImportError:  # Windows
     grp = None
-
-import cv2
-import psutil
 
 from .brain import OpenAIBrain
 from .bt_audio import collect_audio_status, enable_bt_pairing, ensure_hfp_routing
@@ -52,6 +36,17 @@ from .cmd_diagnostics import (
 from .cmd_device import _build_hid_payload, cmd_hid, cmd_bt
 from .cmd_call import cmd_search, cmd_call, cmd_call_ctl
 from .cmd_agent import _run_via_daemon, cmd_run, cmd_serve
+
+__all__ = [
+    "main", "build_parser", "Config", "cmd_doctor", "cmd_status", "cmd_bench", "cmd_tree", "cmd_hid", "cmd_bt",
+    "cmd_search", "cmd_call", "cmd_call_ctl", "cmd_run", "cmd_serve", "collect_doctor",
+    "_daemon_base", "_daemon_request", "_cmd_exists", "_run_quick", "_print_status", "_bench_ffmpeg_h264",
+    "_build_hid_payload", "_run_via_daemon",
+    "OpenAIBrain", "collect_audio_status", "enable_bt_pairing", "ensure_hfp_routing",
+    "LunaDecisionJev", "MockHID", "SerialHID", "discover_serial_port", "AgentLoop", "LoopConfig",
+    "MockScreen", "UxPlayScreen", "encode_jpeg", "frames_changed", "generate_synthetic_iphone_screen", "resize_to_width",
+    "HubController", "create_server", "RunLogger", "UITreeBuilder", "perform_web_search",
+]
 
 
 def build_parser() -> argparse.ArgumentParser:

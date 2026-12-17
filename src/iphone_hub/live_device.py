@@ -1,9 +1,14 @@
-"""Run Live in the dispatching process. The existing Linux hub owns the serial port."""
+"""Route Live screen capture and frame-bound input through the MCP daemon."""
+
+from __future__ import annotations
+
 import time
+from typing import Any
 
 import cv2
 import numpy as np
 
+from .config import Config
 from .daemon_client import MCPDaemon
 from .hid import HIDResult
 from .mcp_tools import invoke
@@ -13,21 +18,21 @@ from .screen import Frame, ScreenUnavailable, UxPlayScreen, encode_jpeg, resize_
 class LiveDevice(UxPlayScreen):
     """Use the exact ticket of the last visually checked frame, once."""
 
-    def __init__(self, cfg, *, precise_scroll=False):
+    def __init__(self, cfg: Config, *, precise_scroll: bool = False) -> None:
         self.precise_scroll = precise_scroll
         super().__init__(cfg.airplay_name, auto_start=False)
         self.cfg = cfg
         self.daemon = MCPDaemon(cfg)
-        self.ticket = None
+        self.ticket: str | None = None
         status = self.status_info()
         if not status.get("ok") or status.get("busy"):
             raise ScreenUnavailable("Hub unavailable or busy")
         self.epoch = status["control_epoch"]
 
-    def status_info(self):
+    def status_info(self) -> dict[str, Any]:
         return invoke(self.cfg, self.daemon, "phone_status", {})[0]
 
-    def grab(self, target_width=540):
+    def grab(self, target_width: int = 540) -> Frame:
         self.ticket = None
         start = time.perf_counter()
         info, raw = invoke(self.cfg, self.daemon, "phone_screen", {})
@@ -41,7 +46,7 @@ class LiveDevice(UxPlayScreen):
         return Frame(image, encode_jpeg(image), time.time()-info["age_ms"]/1000,
                      (time.perf_counter()-start)*1000)
 
-    def _input(self, method, **params):
+    def _input(self, method: str, **params: int | str) -> HIDResult:
         ticket, self.ticket = self.ticket, None
         if not ticket:
             raise ScreenUnavailable("Missing checked frame")
@@ -54,10 +59,10 @@ class LiveDevice(UxPlayScreen):
         return HIDResult(info.get("ok") is True and not unknown, method, "",
                          (time.perf_counter()-start)*1000, unknown)
 
-    def tap(self, x, y):
+    def tap(self, x: int, y: int) -> HIDResult:
         return self._input("tap", x=x, y=y)
 
-    def swipe(self, x1, y1, x2, y2):
+    def swipe(self, x1: int, y1: int, x2: int, y2: int) -> HIDResult:
         ms = 280
         if self.precise_scroll and abs(y2-y1) > 2*abs(x2-x1):
             # Bound vertical list scrolling without changing horizontal navigation.
@@ -67,8 +72,8 @@ class LiveDevice(UxPlayScreen):
             ms = max(ms, 2*abs(distance))
         return self._input("swipe", x1=x1, y1=y1, x2=x2, y2=y2, ms=ms)
 
-    def type_text(self, text):
+    def type_text(self, text: str) -> HIDResult:
         return self._input("type", text=text)
 
-    def home(self):
+    def home(self) -> HIDResult:
         return self._input("home")

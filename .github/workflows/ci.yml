@@ -21,6 +21,8 @@ jobs:
           node-version: "24"
       - name: Install dependencies
         run: uv sync --locked --extra dev --extra mcp --extra ocr --python 3.12
+      - name: Lint (ruff)
+        run: uv run --no-sync ruff check src tests
       - name: Run unit tests (including MCP transports)
         run: uv run --no-sync pytest -v
       - name: Run Web Console regressions

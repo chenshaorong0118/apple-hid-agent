@@ -27,6 +27,13 @@ from .voice_dsp import (
 )
 from .voice_prompts import VoiceCallConfig, build_call_instructions, perform_web_search
 
+__all__ = [
+    "VoiceCallConfig", "VoiceCallSession", "AudioStreamFactory", "build_call_instructions", "perform_web_search",
+    "DTMF_FREQS", "FRAME_BYTES", "FRAME_MS", "FRAME_SAMPLES", "SAMPLE_RATE", "SmartAnswerGate",
+    "generate_dtmf_pcm24", "is_narrowband_ringback", "pcm16_rms",
+    "collect_audio_status", "enable_bt_pairing", "ensure_hfp_routing", "inspect_pipewire_hfp",
+]
+
 _RETRY_DELAY_S = 5.0
 
 # The worker owns the returned stream; the bridge may be shared across calls.

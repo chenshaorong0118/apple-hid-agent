@@ -1,4 +1,6 @@
-"""Local console settings with write-only credentials."""
+"""Validate and persist local console settings while keeping credentials write-only."""
+
+from __future__ import annotations
 
 import importlib.util
 import io
@@ -19,7 +21,7 @@ _PUBLIC = {"vision_backend", "openai_base_url", "live_model", "flash_grid_model"
 _FIELDS = _PUBLIC | {"gemini_api_key", "openai_api_key"}
 
 
-def _validate(values: dict) -> dict[str, str]:
+def _validate(values: dict[str, object]) -> dict[str, str]:
     if not values or values.keys() - _FIELDS:
         raise ValueError
     clean = {}
@@ -94,7 +96,7 @@ def _persist(path: Path, values: dict[str, str]) -> None:
 
 
 class SettingsStore:
-    def __init__(self, cfg: Config, path: Path | None = None):
+    def __init__(self, cfg: Config, path: Path | None = None) -> None:
         cwd = Path.cwd() / ".env"
         repo = REPO_ROOT / ".env"
         self.path = path if path is not None else (cwd if cwd.exists() or not repo.exists() else repo)
@@ -102,7 +104,7 @@ class SettingsStore:
         self._initial = (cfg.serial_port, cfg.airplay_name)
         self._lock = threading.RLock()
 
-    def read(self) -> dict:
+    def read(self) -> dict[str, str | bool]:
         with self._lock:
             cfg = self.cfg
             secrets = (cfg.gemini_api_key, cfg.openai_api_key, cfg.web_api_token, cfg.mcp_bearer_token)
@@ -119,7 +121,7 @@ class SettingsStore:
                 "restart_required": self._initial != (cfg.serial_port, cfg.airplay_name),
             }
 
-    def save(self, values: dict) -> dict:
+    def save(self, values: dict[str, object]) -> dict[str, str | bool]:
         clean = _validate(values)
         with self._lock:
             _persist(self.path, clean)
