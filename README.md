@@ -54,7 +54,9 @@ Each row describes one archived run. Synthetic tests do not establish real-devic
 | [WeChat Auto-Dial (from WeChat)](docs/benchmarks/2026-12-10/run-20261210-231148-wechat-dial-23s.json) | iPhone (Portrait) | 7 rounds · **23.7 s** · Jev P50 **`390.4 ms`** | `done` · 0 errors |
 | [Full Hands-Free AI Sales Call + 3× Live `web_search`](docs/benchmarks/2026-12-10/call-20261211-001156-excavator-sales-3x-search.json) | iPhone (Classic Bluetooth HFP) | 3 `web_search` calls · automatic hang-up | `ai_completed` |
 
-**Demo video (Give AI Hands v2.1 — dual-device 5-finger touch + live call multilingual Unicode):** [720p HD (9.7 MB)](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [Web edition (8.6 MB)](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
+**Demo videos:**
+- **Gemini Live real-time iPhone control (1× real speed — one-prompt London weather & rain-window check):** [Watch / Download (6.6 MB)](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)
+- **Give AI Hands v2.1 (dual-device 5-finger touch + live call multilingual Unicode):** [720p HD (9.7 MB)](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [Web edition (8.6 MB)](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
 
 [Demo image](assets/ipad-notes-demo.jpg) · [JSON traces](docs/benchmarks/2026-12-10/) · [Dec 9 log](docs/archive/WORKLOG_2026-12-09.md) · [Dec 10 log](docs/archive/WORKLOG_2026-12-10.md) · [Archived status](docs/archive/STATUS.md)
 

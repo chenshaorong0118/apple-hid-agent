@@ -54,7 +54,9 @@ uv run --no-sync hub serve
 | [微信自动找人拨打语音](docs/benchmarks/2026-12-10/run-20261210-231148-wechat-dial-23s.json) | iPhone（竖屏） | 7 轮 · **23.7 s** · Jev P50 **`390.4 ms`** | `done` · 0 错误 |
 | [全自动 AI 电话 + 3 次通话中实时搜索](docs/benchmarks/2026-12-10/call-20261211-001156-excavator-sales-3x-search.json) | iPhone（经典蓝牙 HFP） | 3 次 `web_search` · 自动挂断 | `ai_completed` |
 
-**真机演示视频（Give AI Hands v2.1 — 双机五指合奏 + 通话中并发多语言 Unicode 输入）：** [720p 高清版（9.7 MB）](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [网页极速版（8.6 MB）](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
+**真机演示视频：**
+- **Gemini Live 视频流实时操控真机（1× 原速无加速 · 一句话查伦敦天气并定位降水时段）：** [观看 / 下载（6.6 MB）](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)
+- **Give AI Hands v2.1（双机五指合奏 + 通话中并发多语言 Unicode 输入）：** [720p 高清版（9.7 MB）](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-720p.mp4) · [网页极速版（8.6 MB）](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
 
 [演示截图](assets/ipad-notes-demo.jpg) · [JSON 记录](docs/benchmarks/2026-12-10/) · [12 月 9 日工作日志](docs/archive/WORKLOG_2026-12-09.md) · [12 月 10 日工作日志](docs/archive/WORKLOG_2026-12-10.md) · [历史状态](docs/archive/STATUS.md)
 
