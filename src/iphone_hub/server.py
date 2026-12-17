@@ -10,6 +10,7 @@ import time
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -25,10 +26,12 @@ from .controller import (
 )
 from .device_memory import DeviceMemory
 from .manual_control import ControlDenied
+from .settings_store import SettingsStore
 from .web_ui import WEB_UI_HTML
 
 
-def create_server(controller: HubController, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def create_server(controller: HubController, host: str = "127.0.0.1", port: int = 8765,
+                  *, settings_path: Path | None = None) -> ThreadingHTTPServer:
     token = controller.cfg.web_api_token.strip()
     loopback = host.lower() in {"127.0.0.1", "::1", "localhost"}
     if not loopback and not token and not controller.cfg.web_allow_insecure_no_auth:
@@ -36,6 +39,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
     session_key = secrets.token_urlsafe(32)
     stopping = threading.Event()
     memory = DeviceMemory(controller.cfg)
+    settings = SettingsStore(controller.cfg, settings_path)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -138,7 +142,24 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 result = memory.handle(op, payload)
             self._send_json(result, HTTPStatus.OK if result["ok"] else HTTPStatus.CONFLICT)
 
-        def _kvm(self, path: str) -> None:
+        def _settings(self) -> None:
+            try:
+                if self.command == "POST":
+                    payload = self._kvm_json(limit=16 * 1024)
+                    with controller.lease.mutation():
+                        result = settings.save(payload)
+                else:
+                    result = settings.read()
+            except ControlDenied:
+                self._send_json({"ok": False, "error": "Control denied"}, HTTPStatus.CONFLICT)
+            except (ValueError, RecursionError):
+                self._send_json({"ok": False, "error": "Invalid settings"}, HTTPStatus.BAD_REQUEST)
+            except Exception:
+                self._send_json({"ok": False, "error": "Settings unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
+            else:
+                self._send_json(result)
+
+        def _console_request(self, path: str) -> None:
             # Keep the existing Web session/Bearer flow, but never accept a query credential
             # or rely on the legacy insecure non-loopback opt-out. No model key is required.
             self.close_connection = True
@@ -148,12 +169,18 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             local_hosts = {f"{h}:{bound_port}" for h in ("localhost", "127.0.0.1", "[::1]")}
             if bound_port == 80:
                 local_hosts.update({"localhost", "127.0.0.1", "[::1]"})
+            is_settings = path == "/api/settings"
             if (self.path != path or not host_header or len(self.headers.get_all("Host", [])) != 1
                     or len(self.headers.get_all("Origin", [])) > 1
                     or origin not in (None, f"http://{host_header}", f"https://{host_header}")
                     or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
-                    or (not token and (not loopback or host_header.lower() not in local_hosts))):
-                self._send_json({"ok": False, "error": "Invalid KVM origin or credentials"}, HTTPStatus.FORBIDDEN)
+                    or len(self.headers.get_all("Sec-Fetch-Site", [])) > 1
+                    or (is_settings and self.client_address[0] not in {"127.0.0.1", "::1"})
+                    or ((is_settings or not token) and (not loopback or host_header.lower() not in local_hosts))):
+                self._send_json({"ok": False, "error": "Invalid origin or credentials"}, HTTPStatus.FORBIDDEN)
+                return
+            if is_settings:
+                self._settings()
                 return
             try:
                 if self.command == "GET" and path == "/api/kvm/frame":
@@ -213,8 +240,8 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             if not self._check_request():
                 return
             path = urlparse(self.path).path
-            if path.startswith("/api/kvm/"):
-                self._kvm(path)
+            if path == "/api/settings" or path.startswith("/api/kvm/"):
+                self._console_request(path)
                 return
             if path in ("/", "/index.html"):
                 body = WEB_UI_HTML.encode("utf-8")
@@ -294,8 +321,8 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             if not self._check_request():
                 return
             path = urlparse(self.path).path
-            if path.startswith("/api/kvm/"):
-                self._kvm(path)
+            if path == "/api/settings" or path.startswith("/api/kvm/"):
+                self._console_request(path)
                 return
             try:
                 payload = self._read_json()

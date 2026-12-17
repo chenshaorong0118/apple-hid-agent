@@ -6,28 +6,34 @@ Control an iPhone or iPad from a browser or an AI client **without installing an
 
 ## Quick start in three steps
 
-Use a Linux host with Python 3.11+, uv, UxPlay and GStreamer. Run the commands from the repository root. **You can try manual control without an API key.**
+On Linux with Python 3.11+, UxPlay and GStreamer, install the lightweight MCP environment (includes uv setup if needed). **You can try manual control without an API key.**
+
+~~~sh
+curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash
+cd ~/apple-hid-agent
+~~~
+
+From an existing checkout, run `bash install.sh`. Add `--with-ocr` for local OCR.
 
 ### 1. Connect the board and mirror the screen
 
-1. [Flash the ESP32-S3](docs/hardware-and-protocol.md) and connect its USB data port to the host.
+1. Connect the ESP32-S3 over USB. For the reference board, download the merged image from [GitHub Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases) and run `esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin`. See [board settings and Arduino IDE instructions](docs/hardware-and-protocol.md).
 2. On the phone or tablet, enable **Settings → Accessibility → Zoom** at **1×**. Pair **iHIDCore-Hub** in Bluetooth settings.
 3. On the same network, run `bash scripts/uxplay-runner.sh` on the host. Leave it running and select **iPhoneHub** under **Control Center → Screen Mirroring**.
 
 ### 2. Try the remote control
 
-In a second terminal, copy [.env.example](.env.example) to `.env` if you need to set `SERIAL_PORT`. Keep existing settings if you already have a file.
+In a second terminal at the repository root, start the server. The installer copies [.env.example](.env.example) only if `.env` is missing.
 
 ```sh
-uv sync --extra mcp
 uv run --no-sync hub serve
 ```
 
-Open [the console](http://127.0.0.1:8765/) on the host. Check that the picture follows the phone, then tap Settings in the preview and verify it opens on the device. If only the picture works, check the board pairing and [serial permissions](docs/hardware-and-protocol.md). Run just one server per board.
+Open [the console](http://127.0.0.1:8765/) on the host. Use **Quick Setup** to set API keys and the backend without editing `.env`. Changes apply to the next agent run. Restart the hub after changing `SERIAL_PORT`. Check that the picture follows the phone, then tap Settings in the preview and verify it opens on the device. If only the picture works, check the board pairing and [serial permissions](docs/hardware-and-protocol.md). Run just one server per board.
 
 ### 3. Choose an optional integration
 
-- **Gemini Live (recommended)**. Set `VISION_BACKEND=live` and `GEMINI_API_KEY` in `.env`. Restart the server after configuration changes. Try `uv run --no-sync hub run "Open Settings"` in another terminal. [Live setup and screen privacy](docs/gemini-live.md).
+- **Gemini Live (recommended)**. Set `VISION_BACKEND=live` and `GEMINI_API_KEY` in Quick Setup. Try `uv run --no-sync hub run "Open Settings"` in another terminal. [Live setup and screen privacy](docs/gemini-live.md).
 - **OpenAI + local OCR (unchanged default)**. Keep `VISION_BACKEND=openai_ocr`, set `OPENAI_API_KEY` and run `uv sync --extra mcp --extra ocr` (or `uv sync --extra all`) before starting the server.
 - **Claude Code or Codex**. Configure the client to launch `uv run --no-sync hub mcp --transport stdio` from this checkout alongside the server. [MCP setup and access controls](docs/mcp-kvm.md).
 - **Voice calls**. Pair the Linux host separately for Classic Bluetooth HFP. [Set up audio and OpenAI Realtime](docs/hardware-and-protocol.md) before calling with consent.

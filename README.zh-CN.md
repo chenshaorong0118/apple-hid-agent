@@ -6,28 +6,34 @@
 
 ## 3 步快速开始
 
-准备一台装有 Python 3.11+、uv、UxPlay 和 GStreamer 的 Linux 主机。在仓库根目录执行以下命令。**先试手动遥控，全程无需 API Key。**
+在装有 Python 3.11+、UxPlay 和 GStreamer 的 Linux 主机上安装轻量 MCP 环境，缺少 uv 时会自动安装。**先试手动遥控，全程无需 API Key。**
+
+~~~sh
+curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash
+cd ~/apple-hid-agent
+~~~
+
+已有仓库可在根目录运行 `bash install.sh`，需要本地 OCR 时加 `--with-ocr`。
 
 ### 第 1 步　连接开发板并投屏
 
-1. 按[刷机指南](docs/hardware-and-protocol.md)给 ESP32-S3 刷入固件，用 USB 数据线连接主机。
+1. 用 USB 数据线连接 ESP32-S3。参考板可从 [GitHub Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases) 下载合并固件，运行 `esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin`。板型参数及 Arduino IDE 编译方法见[刷机指南](docs/hardware-and-protocol.md)。
 2. 在手机或平板的「设置 → 辅助功能 → 缩放」中开启缩放，保持 **1×**。进入蓝牙设置，配对 **iHIDCore-Hub**。
 3. 主机和手机连入同一局域网。在主机运行 `bash scripts/uxplay-runner.sh`，保持终端开启。在手机「控制中心 → 屏幕镜像」选择 **iPhoneHub**。
 
 ### 第 2 步　打开浏览器试一次遥控
 
-另开终端。如果需要指定串口，把 [.env.example](.env.example) 复制为 `.env` 并填写 `SERIAL_PORT`。已有配置可直接编辑。
+另开终端，在仓库根目录启动服务。安装脚本仅在缺少 `.env` 时复制 [.env.example](.env.example)。
 
 ```sh
-uv sync --extra mcp
 uv run --no-sync hub serve
 ```
 
-在主机打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。确认画面跟着手机变化，再点击预览里的「设置」，看看手机是否打开了设置页。有画面却点不动时，检查蓝牙配对和[串口权限](docs/hardware-and-protocol.md)。一块板只运行一个服务进程。
+在主机打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。通过 **Quick Setup · 快速配置** 设置后端和 API Key，无需手改 `.env`，下次运行 AI 任务即生效。修改 `SERIAL_PORT` 后需重启服务。确认画面跟着手机变化，再点击预览里的「设置」，看看手机是否打开了设置页。有画面却点不动时，检查蓝牙配对和[串口权限](docs/hardware-and-protocol.md)。一块板只运行一个服务进程。
 
 ### 第 3 步　按需接入 AI 或通话
 
-- **推荐 Gemini Live**。在 `.env` 填写 `VISION_BACKEND=live` 和 `GEMINI_API_KEY`，改完配置重启服务。另开终端运行 `uv run --no-sync hub run "打开设置"`。详见 [Live 配置与截图隐私](docs/gemini-live.md)。
+- **推荐 Gemini Live**。在快速配置中选择 `live` 并填写 `GEMINI_API_KEY`。另开终端运行 `uv run --no-sync hub run "打开设置"`。详见 [Live 配置与截图隐私](docs/gemini-live.md)。
 - **原有 OpenAI + 本地 OCR**。默认仍为 `VISION_BACKEND=openai_ocr`。填写 `OPENAI_API_KEY`，启动服务前运行 `uv sync --extra mcp --extra ocr`，也可用 `uv sync --extra all`。
 - **Claude Code 或 Codex**。保持服务运行，让客户端在仓库根目录启动 `uv run --no-sync hub mcp --transport stdio`。详见 [MCP 接入与权限](docs/mcp-kvm.md)。
 - **蓝牙通话**。将手机与 Linux 主机另行配对，按[音频指南](docs/hardware-and-protocol.md)配置经典蓝牙 HFP 和 OpenAI Realtime，取得对方同意后再通话。

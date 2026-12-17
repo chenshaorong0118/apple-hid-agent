@@ -29,7 +29,12 @@ WEB_UI_HTML = """<!doctype html>
   .ripple { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid #60a5fa; border-radius: 50%; pointer-events: none; animation: pop 0.45s ease-out forwards; }
   @keyframes pop { from { transform: scale(0.4); opacity: 1; } to { transform: scale(1.9); opacity: 0; } }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  input[type="text"], textarea, input[type="number"], select {
+  #setup summary { cursor: pointer; font-size: 14px; }
+  #setup .badge { font-size: 12px; margin-left: 6px; }
+  #setup-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(165px,1fr)); gap: 10px; padding: 0; border: 0; }
+  #setup-fields label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+  #setup-fields input { min-width: 0; width: 100%; }
+  input[type="password"], input[type="text"], textarea, input[type="number"], select {
     background: #0d131f; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 10px; font-size: 13px; font-family: inherit;
   }
   textarea { width: 100%; min-height: 58px; resize: vertical; }
@@ -118,6 +123,24 @@ WEB_UI_HTML = """<!doctype html>
   </section>
 
   <section id="console-panel" style="display:flex; flex-direction:column; gap:14px;">
+    <details class="card" id="setup">
+      <summary>Quick Setup · 快速配置（AI 后端 &amp; API Key）<span id="setup-status" class="badge">…</span></summary>
+      <p class="muted">手动 Web KVM 和 MCP 均无需 API Key。密钥留空可保留原值。</p>
+      <fieldset id="setup-fields" disabled>
+        <label>VISION_BACKEND
+          <select id="setup-backend">
+            <option value="openai_ocr">OpenAI + OCR</option>
+            <option value="live">Gemini Live</option>
+            <option value="flash_grid">Gemini Flash Grid</option>
+          </select>
+        </label>
+        <label>SERIAL_PORT<input type="text" id="setup-port" placeholder="自动检测" /></label>
+        <label>GEMINI_API_KEY<input type="password" id="setup-gemini" autocomplete="new-password" /></label>
+        <label>OPENAI_API_KEY<input type="password" id="setup-openai" autocomplete="new-password" /></label>
+        <button class="primary" id="setup-save">保存 Save</button>
+      </fieldset>
+      <p id="setup-result" class="muted" role="status"></p>
+    </details>
     <div class="card">
       <h2>
         <span>📞 AI 拨打电话 · 传统蓝牙 HFP 透传 + 实时联网搜索</span>
@@ -205,6 +228,48 @@ WEB_UI_HTML = """<!doctype html>
 
 <script>
 if (new URLSearchParams(location.search).has('token')) history.replaceState(null, '', location.pathname);
+function setupField(id) { return document.getElementById('setup-' + id); }
+async function syncSettings(save) {
+  const fields = setupField('fields'), note = setupField('result'), badge = setupField('status');
+  fields.disabled = true;
+  note.textContent = '';
+  const options = {redirect:'error', mode:'same-origin'};
+  if (save) {
+    const body = {vision_backend:setupField('backend').value, serial_port:setupField('port').value};
+    for (const provider of ['gemini', 'openai']) {
+      const key = setupField(provider).value.trim();
+      if (key) body[provider + '_api_key'] = key;
+    }
+    Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  }
+  try {
+    const r = await fetch('/api/settings', options);
+    if (!r.ok) {
+      note.textContent = r.status === 409 ? '只读任务进行中，结束后再保存。' :
+        r.status === 403 ? '请在主机上通过回环地址访问。' : '配置请求失败，请检查输入和服务状态。';
+      return;
+    }
+    const d = await r.json();
+    setupField('backend').value = d.vision_backend;
+    setupField('port').value = d.serial_port;
+    setupField('gemini').value = setupField('openai').value = '';
+    const ocr = d.vision_backend === 'openai_ocr';
+    const configured = ocr ? d.openai_key_configured : d.gemini_key_configured;
+    badge.className = configured ? 'badge ok' : 'badge warn';
+    badge.textContent = d.vision_backend + (configured ? ' · Key 已配置' : ' · 缺少 Key');
+    note.textContent = (save ? '已保存。' : '') + (ocr && !d.ocr_installed ? '请安装 OCR。' : '') +
+      (d.restart_required ? '设备配置已更改，请重启相关服务。' : '');
+    fields.disabled = false;
+  } catch {
+    note.textContent = '无法确认配置，请刷新页面。';
+  } finally {
+    if (save) fields.disabled = false;
+    else if (fields.disabled) badge.textContent = '不可用';
+  }
+}
+setupField('save').addEventListener('click', () => syncSettings(true));
+syncSettings(false);
+
 let img = document.getElementById('screen');
 const bAp = document.getElementById('b-airplay');
 const stage = document.getElementById('stage');
