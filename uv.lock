@@ -315,20 +315,27 @@ dependencies = [
     { name = "psutil" },
     { name = "pyserial" },
     { name = "python-dotenv" },
-    { name = "rapidocr-onnxruntime" },
     { name = "websockets" },
 ]
 
 [package.optional-dependencies]
+all = [
+    { name = "mcp" },
+    { name = "rapidocr-onnxruntime" },
+]
 dev = [
     { name = "pytest" },
 ]
 mcp = [
     { name = "mcp" },
 ]
+ocr = [
+    { name = "rapidocr-onnxruntime" },
+]
 
 [package.metadata]
 requires-dist = [
+    { name = "mcp", marker = "extra == 'all'", specifier = ">=2.3,<3" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3,<3" },
     { name = "numpy", specifier = ">=1.26.0" },
     { name = "openai", specifier = ">=1.70.0" },
@@ -338,10 +345,11 @@ requires-dist = [
     { name = "pyserial", specifier = ">=3.5" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.0" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
-    { name = "rapidocr-onnxruntime", specifier = ">=1.4.0" },
+    { name = "rapidocr-onnxruntime", marker = "extra == 'all'", specifier = ">=1.4.0" },
+    { name = "rapidocr-onnxruntime", marker = "extra == 'ocr'", specifier = ">=1.4.0" },
     { name = "websockets", specifier = ">=14.0" },
 ]
-provides-extras = ["mcp", "dev"]
+provides-extras = ["mcp", "ocr", "all", "dev"]
 
 [[package]]
 name = "jiter"

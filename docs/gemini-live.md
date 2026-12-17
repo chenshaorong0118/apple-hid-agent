@@ -4,7 +4,7 @@ Use the Linux host, the paired BLE HID board and the existing UxPlay receiver. N
 
 ## Run a task
 
-1. Follow the [hardware setup](../README.md) and start the AirPlay mirror. Install the MCP extra in this checkout with `uv sync --locked --extra mcp`.
+1. Follow the [hardware setup](hardware-and-protocol.md) and start the AirPlay mirror. Install the MCP extra in this checkout with `uv sync --locked --extra mcp`.
 2. Keep a single `uv run --no-sync hub serve` process running on the same Linux host. An existing service owning the serial port can stay running. Check `uv run --no-sync hub status` for the mirror and BLE connection.
 3. Provide `GEMINI_API_KEY` in the CLI environment or the local ignored `.env`. The account needs access to the configured Live model. Run from the project root in another terminal.
 

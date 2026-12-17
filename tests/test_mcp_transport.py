@@ -34,7 +34,9 @@ CMD = ["-m", "iphone_hub.cli", "mcp"]
 
 def _environment(tmp_path, **values):
     (tmp_path / ".env").write_text("# synthetic test environment\n")
-    return {"PATH": os.environ["PATH"], "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+    # Windows needs SystemRoot to initialize Winsock in an isolated child.
+    system = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+    return {**system, "PATH": os.environ["PATH"], "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
             "HOME": str(tmp_path), "WEB_API_TOKEN": WEB, **values}
 
 

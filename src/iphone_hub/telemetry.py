@@ -84,7 +84,7 @@ class ResourceMonitor:
         vm = psutil.virtual_memory()
         try:
             load1 = os.getloadavg()[0]
-        except OSError:
+        except (AttributeError, OSError):
             load1 = 0.0
         return ResourceSample(
             ts=_utc_now(),
