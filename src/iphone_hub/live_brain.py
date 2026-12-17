@@ -157,6 +157,7 @@ class GeminiLiveBrain:
         if not cfg.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY is required for Gemini vision")
         self.client = None
+        self.drain_ms = self._pre_drain_ms = 0.0
         self.proposal_ms = None
         self.early = False
         self.tool = TOOL
@@ -186,8 +187,21 @@ An input ACK is not proof of text appearing. If the query is visible, select the
         if client:
             client.ws.close()
 
+    def drain_pending(self) -> float:
+        self.drain_ms = self._pre_drain_ms = 0.0
+        if self.client is not None:
+            start = time.perf_counter()
+            try:
+                self.drain_ms = self._pre_drain_ms = self.client.drain()
+            except (OSError, ConnectionClosed, InvalidHandshake, RuntimeError, HTTPException) as exc:
+                error = LiveRetry(getattr(self.client, "phase", "drain"), exc, start)
+                self.close()
+                raise error from exc
+        return self.drain_ms
+
     def decide(self, *, goal, history, jpeg_bytes, **kwargs):
         start = time.perf_counter()
+        self.drain_ms, self._pre_drain_ms = self._pre_drain_ms, 0.0
         self.early = False
         self.proposal_ms = None
         phase = "setup"
@@ -203,6 +217,7 @@ An input ACK is not proof of text appearing. If the query is visible, select the
                          else "No search field tap yet. For search, tap the field before typing.")
                 prompt += "\n" + state + " Return one propose call immediately, without narration."
             proposal = self.client.turn(prompt, jpeg_bytes)
+            self.drain_ms += self.client.last_drain_ms
             phase = "validate"
             batch = actions(proposal)
             if proposal["action"] not in self.tool["parameters"]["properties"]["action"]["enum"]:

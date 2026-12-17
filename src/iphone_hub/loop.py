@@ -590,6 +590,16 @@ class AgentLoop:
                         reply = BrainReply("local-action-cache", "", "", None, [act], 0)
                 replay = observed is not None
                 if not replay:
+                    if live and (drain := getattr(self.brain, "drain_pending", None)):
+                        try:
+                            drain()
+                        except LiveRetry as exc:
+                            retry("Live observation failed", **exc.details)
+                            continue
+                        except ValueError as exc:
+                            raise ScreenUnavailable("Live proposal cancelled or conflicting") from exc
+                        if self._is_stopped():
+                            raise ScreenUnavailable("Stopped by user")
                     frame, tree = self._get_frame_and_tree(fresh=refresh)
                     refresh = False
                     require_live_screen(self.screen, self._generation)
@@ -663,6 +673,8 @@ class AgentLoop:
                         context = history
                         if submitted:
                             context = [*history, "Submission acknowledged. Verify only. Use done with evidence, wait_change or fail. Never submit again."]
+                        if live:
+                            frame_age_ms = max(0.0, (time.time() - frame.captured_at) * 1000.0)
                         reply = self.brain.decide(
                             goal=goal, plan=plan, history=context, tree_listing=tree.listing(),
                             jpeg_bytes=frame.jpeg, use_planner=use_planner,
@@ -677,6 +689,9 @@ class AgentLoop:
                         if not live:
                             raise
                         raise ScreenUnavailable("Live proposal cancelled or conflicting") from exc
+                    if live:
+                        self.logger.record_stage("live_drain_ms", getattr(self.brain, "drain_ms", 0.0))
+                        self.logger.record_stage("live_frame_age_ms", frame_age_ms)
                     if not self.cfg.use_ocr:
                         proposal_ms = getattr(self.brain, "proposal_ms", None)
                         if isinstance(proposal_ms, (int, float)):

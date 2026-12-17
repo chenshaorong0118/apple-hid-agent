@@ -49,7 +49,7 @@ class LiveDevice(UxPlayScreen):
             params["frame_id"] = ticket
         start = time.perf_counter()
         info, _ = invoke(self.cfg, self.daemon, "phone_"+method,
-                         dict(params, control_epoch=self.epoch, return_screen=True))
+                         dict(params, control_epoch=self.epoch))
         unknown = info.get("outcome_unknown", False)
         return HIDResult(info.get("ok") is True and not unknown, method, "",
                          (time.perf_counter()-start)*1000, unknown)

@@ -9,6 +9,7 @@ from websockets.sync.client import connect
 class Gemini:
     def __init__(self, model, *, key, prompt, tool, resolution):
         self.pending_end = None
+        self.last_drain_ms = 0.0
         self.receive_stats = {}
         self.ws = connect("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
                           additional_headers={"x-goog-api-key":key}, open_timeout=8, close_timeout=1)
@@ -45,10 +46,21 @@ class Gemini:
             if data.get("turnComplete"):
                 self.pending_end = None
 
-    def turn(self, text, jpg):
+    def drain(self) -> float:
+        self.last_drain_ms = 0.0
         if self.pending_end is not None:
             self.phase = "drain"
-            self._finish_previous()
+            start = time.perf_counter()
+            try:
+                self._finish_previous()
+            finally:
+                self.last_drain_ms = (time.perf_counter() - start) * 1000.0
+        return self.last_drain_ms
+
+    def turn(self, text, jpg):
+        self.last_drain_ms = 0.0
+        if self.pending_end is not None:
+            self.drain()
         self.phase = "send"
         self.send(clientContent={"turns":[{"role":"user","parts":[
             {"inlineData":{"mimeType":"image/jpeg","data":base64.b64encode(jpg).decode()}},

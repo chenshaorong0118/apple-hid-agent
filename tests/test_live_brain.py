@@ -73,8 +73,25 @@ def test_early_tap_then_drain_before_next_image(monkeypatch):
     def decide():
         return brain.decide(goal="设置", history=[], jpeg_bytes=b"demo").actions[0].args["x"]
     assert decide() == 100 and brain.early and ws.recv.call_count == 2
+    assert brain.drain_ms == 0.0
     assert decide() == 200 and ws.recv.call_count == 4
+    assert brain.drain_ms == brain.client.last_drain_ms > 0
+    assert brain.drain_pending() == brain.drain_ms == brain.client.last_drain_ms > 0
+    assert brain.drain_pending() == brain.drain_ms == brain.client.last_drain_ms == 0.0
     brain.close()
+
+
+def test_drain_timeout_closes_client():
+    brain = GeminiLiveBrain(Config(gemini_api_key="fake"))
+    assert brain.drain_pending() == 0.0
+    client = brain.client = MagicMock(phase="drain")
+    client.drain.side_effect = TimeoutError()
+    with pytest.raises(LiveRetry) as err:
+        brain.drain_pending()
+    assert err.value.details["phase"] == "drain"
+    assert err.value.details["reason"] == "TimeoutError"
+    assert brain.client is None
+    client.ws.close.assert_called_once()
 
 
 @pytest.mark.parametrize("late", [True, False])
