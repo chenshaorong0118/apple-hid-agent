@@ -1,19 +1,20 @@
-"""Validate action proposals from task-scoped Gemini Live and Flash Grid clients."""
+"""Validate action proposals from task-scoped Live and grid clients."""
 
 from __future__ import annotations
 
 import base64
 import json
-import re
 import time
-from http.client import HTTPSConnection, HTTPException
+from http.client import HTTPException
 
 import cv2
 import numpy as np
+from openai import OpenAI
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from .brain import BrainReply, ParsedAction, VISION_SYSTEM_PROMPT
 from .config import Config
+from .provider_http import GeminiContent, validate_model
 from .screen import draw_coord_grid, encode_jpeg
 from .text_live import Gemini
 
@@ -90,53 +91,80 @@ def instruction(goal: str, history: list[str]) -> str:
     return json.dumps({"goal": goal, "recent_results": history[-5:]}, ensure_ascii=False)
 
 
-class GeminiFlashGridBrain:
-    def __init__(self, cfg: Config) -> None:
-        self.cfg = cfg
-        if not cfg.gemini_api_key:
-            raise RuntimeError("GEMINI_API_KEY is required for Gemini vision")
-        if not re.fullmatch(r"[a-zA-Z0-9._-]+", cfg.flash_grid_model):
-            raise ValueError("Bad model name")
-        self.http = HTTPSConnection("generativelanguage.googleapis.com", timeout=12)
-        self.grid_ms = 0.
+class _GridBrain:
+    grid_ms = 0.0
 
-    def close(self) -> None:
-        self.http.close()
-
-    def decide(self, *, goal: str, history: list[str], jpeg_bytes: bytes, **kwargs: object) -> BrainReply:
-        start = time.perf_counter()
+    def grid(self, jpeg_bytes: bytes) -> bytes:
         img = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             raise ValueError("Bad input image")
         t = time.perf_counter()
         grid = draw_coord_grid(img)
         self.grid_ms = (time.perf_counter()-t)*1000
-        grid_jpeg = encode_jpeg(grid)
-        data = base64.b64encode(grid_jpeg).decode()
-        payload = {
-            "systemInstruction": {"parts": [{"text": VISION_SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": data}},
-                {"text": instruction(goal, history)}]}],
-            "generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}},
-            "tools": [{"functionDeclarations": [TOOL]}],
-            "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
-        }
-        model = self.cfg.flash_grid_model
-        self.http.request("POST", f"/v1beta/models/{model}:generateContent", json.dumps(payload),
-                          {"x-goog-api-key": self.cfg.gemini_api_key, "Content-Type": "application/json"})
-        response = self.http.getresponse()
-        raw = response.read()
-        if response.status != 200:
-            raise RuntimeError(f"Flash Grid HTTP {response.status}")
-        body = json.loads(raw)
-        parts = body["candidates"][0]["content"]["parts"]
+        return encode_jpeg(grid)
+
+
+class GeminiFlashGridBrain(GeminiContent, _GridBrain):
+    def __init__(self, cfg: Config) -> None:
+        super().__init__(cfg, timeout=12)
+        validate_model(cfg.flash_grid_model)
+        self.model = cfg.flash_grid_model
+
+    def decide(self, *, goal: str, history: list[str], jpeg_bytes: bytes, **kwargs: object) -> BrainReply:
+        start = time.perf_counter()
+        grid_jpeg = self.grid(jpeg_bytes)
+        parts, prompt, completion = self.generate(
+            self.model, VISION_SYSTEM_PROMPT, instruction(goal, history), grid_jpeg, TOOL
+        )
         calls = [p["functionCall"] for p in parts if "functionCall" in p]
         if len(calls) != 1 or calls[0]["name"] != "propose":
             raise ValueError("Expected one proposal")
-        usage = body.get("usageMetadata", {})
-        return BrainReply(model, "", "", None, actions(calls[0]["args"]), (time.perf_counter()-start)*1000,
-                          usage.get("promptTokenCount", 0), usage.get("candidatesTokenCount", 0),
+        return BrainReply(self.model, "", "", None, actions(calls[0]["args"]), (time.perf_counter()-start)*1000,
+                          prompt, completion, sent_jpeg=grid_jpeg)
+
+
+def _json_schema(value):
+    """Gemini uses uppercase schema types. OpenAI expects lowercase JSON Schema."""
+    if isinstance(value, dict):
+        return {k: v.lower() if k == "type" and isinstance(v, str) else _json_schema(v)
+                for k, v in value.items()}
+    return value
+
+
+class OpenAIGridBrain(_GridBrain):
+    def __init__(self, cfg: Config):
+        if not cfg.openai_api_key:
+            raise RuntimeError("OPENAI_API_KEY is required for OpenAI Grid")
+        self.model = cfg.openai_grid_model or cfg.fast_model
+        self.client = OpenAI(api_key=cfg.openai_api_key, base_url=cfg.openai_base_url or "https://api.openai.com/v1",
+                             timeout=30)
+
+    def close(self):
+        self.client.close()
+
+    def decide(self, *, goal: str, history: list[str], jpeg_bytes: bytes, **kwargs: object) -> BrainReply:
+        start = time.perf_counter()
+        grid_jpeg = self.grid(jpeg_bytes)
+        image = "data:image/jpeg;base64," + base64.b64encode(grid_jpeg).decode()
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": VISION_SYSTEM_PROMPT},
+                {"role": "user", "content": [
+                    {"type": "text", "text": instruction(goal, history)},
+                    {"type": "image_url", "image_url": {"url": image}},
+                ]},
+            ],
+            tools=[{"type": "function", "function": _json_schema(TOOL)}],
+            tool_choice={"type": "function", "function": {"name": "propose"}},
+        )
+        calls = response.choices[0].message.tool_calls or []
+        if len(calls) != 1 or calls[0].function.name != "propose":
+            raise ValueError("Expected one proposal")
+        batch = actions(json.loads(calls[0].function.arguments))
+        usage = response.usage
+        return BrainReply(self.model, "", "", None, batch, (time.perf_counter()-start)*1000,
+                          usage.prompt_tokens if usage else 0, usage.completion_tokens if usage else 0,
                           sent_jpeg=grid_jpeg)
 
 
@@ -245,9 +273,11 @@ An input ACK is not proof of text appearing. If the query is visible, select the
         return BrainReply(self.cfg.live_model, "", "", None, batch, (time.perf_counter()-start)*1000)
 
 
-def make_vision_brain(cfg: Config) -> GeminiLiveBrain | GeminiFlashGridBrain:
+def make_vision_brain(cfg: Config) -> GeminiLiveBrain | GeminiFlashGridBrain | OpenAIGridBrain:
     if cfg.vision_backend == "live":
         return GeminiLiveBrain(cfg)
     if cfg.vision_backend == "flash_grid":
         return GeminiFlashGridBrain(cfg)
-    raise ValueError("VISION_BACKEND must be live, flash_grid or openai_ocr")
+    if cfg.vision_backend == "openai_grid":
+        return OpenAIGridBrain(cfg)
+    raise ValueError("Invalid vision-only backend")

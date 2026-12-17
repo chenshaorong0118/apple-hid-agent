@@ -3,9 +3,28 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
+
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+OCR_BACKENDS = {"openai_ocr", "gemini_ocr"}
+VISION_BACKENDS = {"live", "flash_grid", "openai_grid"}
+DECISIONS_PROVIDERS = {"auto", "openai", "gemini", "jev", "none"}
+THINKING_LEVELS = {"", "MINIMAL", "LOW", "MEDIUM", "HIGH"}
+GEMINI_URL = "https://generativelanguage.googleapis.com"
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+
+
+def resolve_jev_key(key: str, url: str, provider: str) -> str:
+    if key:
+        return key
+    host = urlsplit(url).hostname or ""
+    if provider == "jev" or host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+        return os.getenv("OPENROUTER_API_KEY", "").strip()
+    return ""
 
 
 @dataclass
@@ -50,6 +69,22 @@ class Config:
     fast_settle_enabled: bool = False
     save_debug_frames: bool = False
 
+    gemini_base_url: str = ""
+    gemini_fast_model: str = "gemini-3.8-flash"
+    gemini_plan_model: str = "gemini-3.8-flash"
+    gemini_thinking_level: str = ""
+    openai_grid_model: str = ""
+    decisions_provider: str = "auto"
+    gemini_decisions_model: str = "gemini-decision-2"
+    jev_api_key: str = field(default="", repr=False)
+    jev_base_url: str = JEV_URL
+    jev_model: str = "~typesafe/jev-latest"
+
+    def public_value(self, value: str) -> str:
+        """Suppress a credential accidentally copied into a public setting."""
+        secrets = (self.jev_api_key, self.gemini_api_key, self.openai_api_key, self.web_api_token, self.mcp_bearer_token)
+        return "" if any(key and key in value for key in secrets) else value
+
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
         loaded_from: Path | None = None
@@ -74,7 +109,19 @@ class Config:
 
         # Only the HTTP MCP transport should fail on an invalid MCP port.
         mcp_port = os.getenv("MCP_PORT", "8766").strip()
+        provider = os.getenv("DECISIONS_PROVIDER", "").strip().lower() or "auto"
+        jev_url = os.getenv("JEV_BASE_URL", "").strip() or JEV_URL
         return cls(
+            decisions_provider=provider,
+            gemini_base_url=os.getenv("GEMINI_BASE_URL", "").strip(),
+            gemini_fast_model=os.getenv("GEMINI_FAST_MODEL", "").strip() or cls.gemini_fast_model,
+            gemini_plan_model=os.getenv("GEMINI_PLAN_MODEL", "").strip() or cls.gemini_plan_model,
+            gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "").strip().upper(),
+            openai_grid_model=os.getenv("OPENAI_GRID_MODEL", "").strip(),
+            gemini_decisions_model=os.getenv("GEMINI_DECISIONS_MODEL", "").strip() or cls.gemini_decisions_model,
+            jev_base_url=jev_url,
+            jev_api_key=resolve_jev_key(os.getenv("JEV_API_KEY", "").strip(), jev_url, provider),
+            jev_model=os.getenv("JEV_MODEL", "").strip() or cls.jev_model,
             gemini_api_key=(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip(),
             vision_backend=os.getenv("VISION_BACKEND", "openai_ocr").strip().lower(),
             live_model=os.getenv("LIVE_MODEL", "gemini-4-live"),

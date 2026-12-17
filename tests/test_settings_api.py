@@ -160,3 +160,25 @@ def test_failed_replace(api):
     assert path.read_text() == "KEEP=1"
     assert hub.cfg.vision_backend == "openai_ocr" and os.getenv("VISION_BACKEND") == before
     assert list(path.parent.iterdir()) == [path]
+
+
+def test_provider_settings(api):
+    hub, path, call = api
+    values = {"jev_api_key": "SECRET_SENTINEL_J", "gemini_thinking_level": "low",
+              "gemini_fast_model": "flash", "gemini_plan_model": "plan", "gemini_decisions_model": "decision",
+              "jev_model": "~typesafe/jev-latest", "openai_grid_model": "vendor/model:free",
+              "gemini_base_url": "http://localhost:8123", "jev_base_url": "https://openrouter.ai/api/v1/decisions"}
+    status, result = call(values)
+    assert status == 200 and result["jev_key_configured"] and "jev_api_key" not in result
+    assert result["gemini_thinking_level"] == "LOW"
+    assert hub.cfg.jev_api_key == dotenv_values(path)["JEV_API_KEY"] == "SECRET_SENTINEL_J"
+    assert call() == (200, result)
+    assert call({"airplay_name": "SECRET_SENTINEL_J"})[1]["airplay_name"] == ""
+    for backend, provider in zip(("gemini_ocr", "openai_grid", "live", "flash_grid", "openai_ocr"),
+                                 ("gemini", "jev", "none", "auto", "openai")):
+        status, result = call({"vision_backend": backend, "decisions_provider": provider})
+        assert status == 200 and (result["vision_backend"], result["decisions_provider"]) == (backend, provider)
+    for bad in ({"gemini_thinking_level": "huge"}, {"decisions_provider": "other"}, {"jev_model": "a b"},
+                {"jev_base_url": "file:///tmp"}, {"gemini_base_url": "http://user@host"},
+                {"gemini_fast_model": "../path"}, {"openai_grid_model": "a" + "$" + "{KEY}"}):
+        assert call(bad)[0] == 400

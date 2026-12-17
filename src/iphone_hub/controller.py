@@ -17,6 +17,7 @@ from .call_detection import (
     _CALL_TIMER_RE as _CALL_TIMER_RE, _HANGUP_LABELS as _HANGUP_LABELS,
     build_dial_goal, detect_call_timer_on_screen, find_red_hangup_button,
 )
+from .backends import make_backends, model_status
 from .config import Config
 from .controller_call import ControllerCall, _voice_write as _voice_write
 from .decisions import LunaDecisionJev
@@ -144,15 +145,10 @@ class HubController(ControllerCall):
             "ready": bool(screen_st.get("airplay_connected") is True and screen_st.get("has_frame") is True
                           and hid_st.get("ble_connected")),
             "models": {
-                "decisions_enabled": self.cfg.decisions_enabled,
-                "decisions_model": self.cfg.decisions_model,
-                "fast_model": self.cfg.fast_model,
-                "plan_model": self.cfg.plan_model,
+                **model_status(self.cfg),
                 "voice_model": self.cfg.voice_model,
                 "voice_web_search": self.cfg.voice_web_search,
                 "voice_search_model": self.cfg.voice_search_model,
-                "api_configured": bool(self.cfg.openai_api_key if self.cfg.vision_backend == "openai_ocr"
-                                       else self.cfg.gemini_api_key),
             },
             "job": job,
             "events": events,
@@ -311,33 +307,20 @@ class HubController(ControllerCall):
                     if not hid_info.get("ble_connected"):
                         raise RuntimeError("ESP32-S3 未通过蓝牙连接到手机/iPad（请在设备蓝牙设置里连接 iHIDCore-Hub）")
 
-                from .live_brain import make_vision_brain
-                vision = self.cfg.vision_backend != "openai_ocr" and not call_id
-                use_brain = brain or (make_vision_brain(self.cfg) if vision else OpenAIBrain(
-                    api_key=self.cfg.openai_api_key,
-                    base_url=self.cfg.openai_base_url,
-                    fast_model=self.cfg.fast_model,
-                    plan_model=self.cfg.plan_model,
-                ))
-                use_jev_obj = None if vision else jev
-                if not vision and use_jev_obj is None and use_jev and self.cfg.decisions_enabled and self.cfg.openai_api_key:
-                    use_jev_obj = LunaDecisionJev(
-                        api_key=self.cfg.openai_api_key,
-                        base_url=self.cfg.openai_base_url,
-                        model=self.cfg.decisions_model,
-                        confidence_threshold=self.cfg.decisions_threshold,
-                        done_threshold=self.cfg.decisions_done_threshold,
-                    )
+                use_brain, use_jev_obj, use_ocr = make_backends(
+                    self.cfg, use_jev=use_jev, auto_dial=bool(call_id), brain=brain, jev=jev,
+                    openai_brain=OpenAIBrain, luna=LunaDecisionJev,
+                )
 
                 loop = AgentLoop(
                     screen=self._screen,
                     hid=hid,
                     brain=use_brain,
-                    tree_builder=None if vision else self._get_tree_builder(),
+                    tree_builder=self._get_tree_builder() if use_ocr else None,
                     logger=logger,
                     cfg=LoopConfig(
-                        use_ocr=not vision,
-                        fast_settle=self.cfg.fast_settle_enabled or vision,
+                        use_ocr=use_ocr,
+                        fast_settle=self.cfg.fast_settle_enabled or not use_ocr,
                         save_debug_frames=self.cfg.save_debug_frames,
                         max_steps=max(1, min(60, int(max_steps))),
                         screen_width=self.cfg.screen_width,

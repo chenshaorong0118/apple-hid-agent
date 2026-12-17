@@ -67,6 +67,7 @@ class LoopDecisions:
                 self.logger.counters["jev_escalations"] = self.logger.counters.get("jev_escalations", 0) + 1
                 use_planner = True
         except Exception as exc:
+            use_planner = True
             self.logger.log("jev_error", step=step_idx, error=str(exc))
         return reply, use_planner
 
