@@ -46,6 +46,7 @@ class LoopConfig:
     action_cache_enabled: bool = False
     use_ocr: bool = True
     fast_settle: bool = False
+    save_debug_frames: bool = False
 
 
 def _ineligible_target(label: str) -> bool:
@@ -131,6 +132,16 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                 raise ScreenUnavailable(f"Live recovery limit reached ({cause})")
             history.append(f"{cause}. No new input sent. Reassess the latest image. Never repeat a submission.")
             time.sleep(.15 * consecutive)
+
+        def interrupt_batch(reason):
+            if self.cfg.use_ocr or not batch_count or self._is_stopped():
+                raise reason
+            require_live_screen(self.screen, self._generation)
+            self.logger.log("batch_interrupted", step=step_idx, completed=batch_count,
+                            pending_kind=act.kind, reason=str(reason))
+            history.append(f"Step {step_idx}: batch stopped before {act.kind} ({reason}). "
+                           f"{batch_count} earlier action(s) already executed. "
+                           "Do NOT replay them. Inspect the latest screen and continue.")
 
         first_ack = False
         enabled = self.cfg.use_ocr and self.cfg.action_cache_enabled is True
@@ -294,6 +305,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                 sent_ns = 0
                 before_batch = frame
                 batch_count = 0
+                first_after = None
                 condition_frame = None
                 for act in reply.actions:
                     if self._is_stopped():
@@ -303,14 +315,22 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     if act.kind in {"done", "fail"}:
                         break
                     if act.kind in {"wait_keyboard", "wait_change"}:
-                        condition_frame = self._wait_condition(
-                            act, frame, sent_ns, live, batch_count, first_ack, started,
-                        )
-                        if condition_frame is None:
-                            retry("No visible transition yet")
+                        try:
+                            condition_frame = self._wait_condition(
+                                act, frame, sent_ns, live, batch_count, first_ack, started,
+                            )
+                            if condition_frame is None:
+                                retry("No visible transition yet")
+                                break
+                            frame = condition_frame
+                            self._check_input(frame)
+                        except PageChanged as exc:
+                            interrupt_batch(exc)
+                            condition_frame = None
                             break
-                        frame = condition_frame
-                        self._check_input(frame)
+                        finally:
+                            if self.cfg.save_debug_frames and batch_count and first_after is None:
+                                first_after = getattr(self.screen, "last_first_after", None)
                         history.append(f"Step {step_idx}: {act.kind} observed")
                         continue
                     if not self.cfg.use_ocr:
@@ -326,10 +346,11 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     if act.kind not in {"tap_id", "tap_text", "tap", "tap_twice", "wait"}:
                         try:
                             self._check_input(frame)
-                        except PageChanged:
-                            if not live or batch_count:
-                                raise
-                            retry("Page changed")
+                        except PageChanged as exc:
+                            if live and not batch_count:
+                                retry("Page changed")
+                            else:
+                                interrupt_batch(exc)
                             break
                     if observed is not None:
                         if not replay:
@@ -345,14 +366,15 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                         point = observed.target
                         desc = f"{'Cached ' if replay else ''}tap {point.x} {point.y}"
                     else:
-                        sent_ns = time.time_ns()
+                        dispatch_ns = time.time_ns()
                         self._tap_sent_ns = None
                         try:
                             ok, desc, _ = self._execute_one(act, tree, frame)
-                        except PageChanged:
-                            if not live or batch_count or act.kind != "tap":
-                                raise
-                            retry("Page changed")
+                        except PageChanged as exc:
+                            if live and not batch_count and act.kind == "tap":
+                                retry("Page changed")
+                            else:
+                                interrupt_batch(exc)
                             break
                         if live and ok:
                             consecutive = 0
@@ -366,7 +388,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                                     r"(?:submit|post|publish) (?:a )?review",
                                     label, re.I):
                                 submitted = True
-                        sent_ns = self._tap_sent_ns or sent_ns
+                        sent_ns = self._tap_sent_ns or dispatch_ns
                         if not self.cfg.use_ocr and ok:
                             if not first_ack:
                                 first_ack = True
@@ -395,7 +417,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     continue  # Do not reuse the stale prep or run a second action.
                 after, changed, settled = self._settle_batch(
                     observed, sent_ns, condition_frame, before_batch, live, batch_count,
-                    first_ack, started, step_idx, history, settled,
+                    first_ack, started, step_idx, history, settled, first_after, reply.sent_jpeg,
                 )
 
                 if changed:

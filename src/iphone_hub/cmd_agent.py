@@ -133,6 +133,7 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             cfg=cli.LoopConfig(
                 use_ocr=not vision,
                 fast_settle=cfg.fast_settle_enabled or vision,
+                save_debug_frames=cfg.save_debug_frames,
                 max_steps=args.max_steps,
                 screen_width=cfg.screen_width,
                 safety_confirm=False if args.auto_confirm else cfg.safety_confirm,

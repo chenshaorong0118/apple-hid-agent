@@ -338,6 +338,7 @@ class HubController(ControllerCall):
                     cfg=LoopConfig(
                         use_ocr=not vision,
                         fast_settle=self.cfg.fast_settle_enabled or vision,
+                        save_debug_frames=self.cfg.save_debug_frames,
                         max_steps=max(1, min(60, int(max_steps))),
                         screen_width=self.cfg.screen_width,
                         safety_confirm=self.cfg.safety_confirm if safety_confirm is None else bool(safety_confirm),

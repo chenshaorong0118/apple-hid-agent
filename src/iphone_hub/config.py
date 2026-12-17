@@ -48,6 +48,7 @@ class Config:
     live_media_resolution: str = "MEDIA_RESOLUTION_MEDIUM"
     flash_grid_model: str = "gemini-3.1-flash-lite"
     fast_settle_enabled: bool = False
+    save_debug_frames: bool = False
 
     @classmethod
     def load(cls, env_path: Path | None = None) -> "Config":
@@ -80,6 +81,7 @@ class Config:
             live_media_resolution=os.getenv("LIVE_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),
             flash_grid_model=os.getenv("FLASH_GRID_MODEL", "gemini-3.1-flash-lite"),
             fast_settle_enabled=os.getenv("FAST_SETTLE_ENABLED", "0").lower() in {"1", "true", "yes"},
+            save_debug_frames=os.getenv("SAVE_DEBUG_FRAMES", "0").strip().lower() in {"1", "true", "yes"},
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
             fast_model=os.getenv("FAST_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
