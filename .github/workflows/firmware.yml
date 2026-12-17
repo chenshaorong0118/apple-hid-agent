@@ -1,0 +1,61 @@
+name: ESP32-S3 firmware
+
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  pull_request:
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-esp32s3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install board and BLE library
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+          arduino-cli lib install NimBLE-Arduino@2.5.1
+      - name: Compile and checksum merged image
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32s3:USBMode=hwcdc,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app --output-dir build-out firmware/ihidcore_hub
+          test -s build-out/ihidcore_hub.ino.merged.bin
+          mkdir dist
+          cp build-out/ihidcore_hub.ino.merged.bin dist/ihidcore-hub-esp32s3-merged.bin
+          cd dist
+          sha256sum ihidcore-hub-esp32s3-merged.bin > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ihidcore-hub-esp32s3-firmware
+          path: dist/
+          if-no-files-found: error
+
+  upload-release:
+    if: github.event_name == 'release'
+    needs: build-esp32s3
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ihidcore-hub-esp32s3-firmware
+          path: dist
+      - name: Attach firmware and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/ihidcore-hub-esp32s3-merged.bin dist/SHA256SUMS.txt --clobber

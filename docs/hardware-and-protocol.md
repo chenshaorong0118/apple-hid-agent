@@ -4,6 +4,12 @@
 
 ## ESP32-S3
 
+**Prebuilt firmware** · For the reference 4 MB board below, download the merged binary and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases). Stop the hub, close serial monitors and connect the board over USB. Run `sha256sum -c SHA256SUMS.txt`, then `esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin`. Continue at step 3. For other boards, build with Arduino IDE.
+
+**Linux quick install** · Run `curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash` or `bash install.sh` in a checkout. Follow the printed commands, then use **Quick Setup** at [http://127.0.0.1:8765/](http://127.0.0.1:8765/) to configure API keys without editing `.env`.
+
+**Arduino IDE**
+
 1. Install the Arduino ESP32 board package `esp32:esp32 3.3.12` and `NimBLE-Arduino 2.5.1`. Open the [hub sketch](../firmware/ihidcore_hub/ihidcore_hub.ino) in Arduino IDE and select your ESP32-S3 board.
 2. Use the reference settings below. Connect the native USB data port, select its serial port and upload. Stop the hub and close serial monitors before uploading.
 3. Disconnect and reconnect power **before starting the updated host**. Pair **iHIDCore-Hub** in Bluetooth settings. On iPhone or iPad enable Accessibility → Zoom at 1×. AssistiveTouch can stay off.
