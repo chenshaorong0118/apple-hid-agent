@@ -113,6 +113,8 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
         live = not self.cfg.use_ocr and getattr(self.brain, "live_only", False) is True
         submitted = False
         last_text = None
+        last_tap_point = None
+        last_type_point = None
         search_tapped = False
         search_field = re.compile(
             r"\bsearch\s+(?:field|bar|box|input)\b|\bsearch for a city or airport\b|"
@@ -379,10 +381,20 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                         if live and ok:
                             consecutive = 0
                             search_tapped = act.kind == "tap" and bool(search_field.search(label))
-                            if act.kind == "type":
+                            if act.kind == "tap":
+                                tap_pt = (int(act.args.get("x", -1)), int(act.args.get("y", -1)))
+                                if (last_text is not None and last_type_point is not None and tap_pt[0] >= 0
+                                        and (abs(tap_pt[0] - last_type_point[0]) > 30
+                                             or abs(tap_pt[1] - last_type_point[1]) > 30)):
+                                    last_text = None
+                                    recovered_text = None
+                                last_tap_point = tap_pt if tap_pt[0] >= 0 else None
+                            elif act.kind == "type":
                                 last_text = act.args["text"]
+                                last_type_point = last_tap_point
                             elif act.kind in {"home", "back", "key"}:
                                 last_text = None
+                                last_type_point = None
                             if act.kind == "tap" and re.search(
                                     r"(?:提交|发布|发表)(?:好评|评价|评论)|^(?:提交|发布|发表|submit|publish)$|"
                                     r"(?:submit|post|publish) (?:a )?review",

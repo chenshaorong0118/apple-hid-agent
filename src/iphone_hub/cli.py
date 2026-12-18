@@ -125,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_key.add_argument("--mock", action="store_true")
     p_key.add_argument("--direct", action="store_true")
 
-    p_or = sub.add_parser("orient", help="Set touch orientation (0=portrait, 1/3=landscape, 2=upside-down, or auto)")
+    p_or = sub.add_parser("orient", help="Set touch orientation (0=portrait, 1=landscape-right, 2=landscape-left, 3=upside-down, or auto)")
     p_or.add_argument("value", help="0, 1, 2, 3, or auto")
     p_or.add_argument("--mock", action="store_true")
     p_or.add_argument("--direct", action="store_true")

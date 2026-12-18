@@ -295,7 +295,7 @@ class ManualControl:
         if ticket is not None:
             orient = st.get("orient")
             if action in ("tap", "hold", "swipe", "pinch") and (type(orient) is not int or not 0 <= orient <= 3 or
-                                     (orient in (1, 3)) != (ticket.width > ticket.height)):
+                                     (orient in (1, 2)) != (ticket.width > ticket.height)):
                 raise ControlDenied("HID orientation mismatch; align and observe again")
             frame = self._read_frame(deadline)
             if not ticket.matches(frame) or not self._current(ticket):
@@ -375,7 +375,7 @@ class ManualControl:
             if action == "auto_orient":
                 assert ticket is not None
                 landscape = self._hub.cfg.landscape_orient
-                args = ((landscape if landscape in (1, 3) else 1) if ticket.width > ticket.height else 0,)
+                args = ((landscape if landscape in (1, 2) else 1) if ticket.width > ticket.height else 0,)
             observe = payload.get("return_screen", False)
             # Do not require a live screen to send Home, including a wake attempt.
             generation = ticket.generation if ticket else "0"

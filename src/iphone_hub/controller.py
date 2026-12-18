@@ -203,7 +203,7 @@ class HubController(ControllerCall):
         if not w or not h:
             return {"ok": False, "error": "No active AirPlay frame to detect orientation"}
         want_landscape = int(w) > int(h)
-        target = (self.cfg.landscape_orient if self.cfg.landscape_orient in (1, 3) else 1) if want_landscape else 0
+        target = (self.cfg.landscape_orient if self.cfg.landscape_orient in (1, 2) else 1) if want_landscape else 0
         if epoch != self.manual.epoch:
             return {"ok": False, "error": "Control stopped"}
         res = hid.set_orient(target)

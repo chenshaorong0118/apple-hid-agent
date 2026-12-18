@@ -124,7 +124,7 @@ class LoopCache:
             orient = status.get("orient")
             if (status.get("ok") is not True or status.get("ble_connected") is not True
                     or type(orient) is not int or not 0 <= orient <= 3
-                    or (orient in (1, 3)) != (observed.source.width > observed.source.height)):
+                    or (orient in (1, 2)) != (observed.source.width > observed.source.height)):
                 raise loop.ScreenUnavailable("HID orientation or connection unavailable")
         except Exception as exc:
             raise loop.ScreenUnavailable("HID probe failed") from exc
