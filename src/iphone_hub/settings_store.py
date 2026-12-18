@@ -7,7 +7,6 @@ import io
 import os
 import re
 import tempfile
-import threading
 import unicodedata
 from pathlib import Path
 
@@ -15,15 +14,21 @@ from dotenv.parser import parse_stream
 
 from .config import (
     DECISIONS_PROVIDERS, JEV_URL, OCR_BACKENDS, REPO_ROOT, THINKING_LEVELS, VISION_BACKENDS,
-    Config, resolve_jev_key,
+    CONFIG_LOCK, GEMINI_URL, OPENAI_URL, Config, origin, resolve_jev_key,
 )
 from .provider_http import endpoint, validate_model
 
 _MODELS = {"gemini_fast_model", "gemini_plan_model", "openai_grid_model", "gemini_decisions_model", "jev_model"}
-_URLS = {"openai_base_url", "openai_grid_base_url", "gemini_base_url", "jev_base_url"}
+_ENDPOINTS = {
+    "openai_base_url": ("openai_api_key", OPENAI_URL),
+    "openai_grid_base_url": ("openai_grid_api_key", ""),
+    "gemini_base_url": ("gemini_api_key", GEMINI_URL),
+    "jev_base_url": ("jev_api_key", JEV_URL),
+}
+_URLS = set(_ENDPOINTS)
 _PUBLIC = _MODELS | _URLS | {"vision_backend", "live_model", "flash_grid_model", "serial_port",
                              "airplay_name", "decisions_provider", "gemini_thinking_level"}
-_FIELDS = _PUBLIC | {"gemini_api_key", "openai_api_key", "openai_grid_api_key", "jev_api_key"}
+_FIELDS = _PUBLIC | {key for key, _ in _ENDPOINTS.values()}
 
 
 def _validate(values: dict[str, object]) -> dict[str, str]:
@@ -119,14 +124,14 @@ class SettingsStore:
             "", cfg.jev_base_url, cfg.decisions_provider
         ):
             self._jev_key = ""
-        self._lock = threading.RLock()
 
-    def read(self) -> dict[str, str | bool]:
-        with self._lock:
+    def read(self) -> dict[str, str | bool | list[str]]:
+        with CONFIG_LOCK:
             cfg = self.cfg
             public = {name: cfg.public_value(getattr(cfg, name)) for name in _PUBLIC}
             return {
                 "ok": True,
+                "cleared_keys": [],
                 **public,
                 "jev_key_configured": bool(cfg.jev_api_key),
                 "gemini_key_configured": bool(cfg.gemini_api_key),
@@ -136,9 +141,19 @@ class SettingsStore:
                 "restart_required": self._initial != (cfg.serial_port, cfg.airplay_name),
             }
 
-    def save(self, values: dict[str, object]) -> dict[str, str | bool]:
+    def save(self, values: dict[str, object]) -> dict[str, str | bool | list[str]]:
         clean = _validate(values)
-        with self._lock:
+        with CONFIG_LOCK:
+            cleared = []
+            for name, (key, default) in _ENDPOINTS.items():
+                if name not in clean or clean.get(key):
+                    continue
+                old = getattr(self.cfg, name) or default
+                new = clean[name] or default
+                if origin(old) != origin(new):
+                    if getattr(self.cfg, key):
+                        cleared.append(key)
+                    clean[key] = ""
             _persist(self.path, clean)
             for name, value in clean.items():
                 os.environ[name.upper()] = value
@@ -148,4 +163,4 @@ class SettingsStore:
                 self.cfg.jev_api_key = resolve_jev_key(
                     self._jev_key, self.cfg.jev_base_url, self.cfg.decisions_provider
                 )
-            return self.read()
+            return {**self.read(), "cleared_keys": cleared}

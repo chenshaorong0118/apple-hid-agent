@@ -45,6 +45,12 @@ async function syncSettings(save) {
     badge.textContent = d.vision_backend + (configured ? ' · 已配置' : ' · 缺少 Key');
     note.textContent = (save ? '已保存。' : '') + (ocr && !d.ocr_installed ? '请安装 OCR。' : '') +
       (d.restart_required ? '设备配置已更改，请重启相关服务。' : '');
+    if (save && d.cleared_keys?.length) {
+      note.textContent += '端点已更改，旧 Key 已清除（' + d.cleared_keys.join('、') + '）。';
+      if (d.cleared_keys.some(key => !d[key.replace('_api_key', '_key_configured')])) {
+        note.textContent += '请填写新 Key。';
+      }
+    }
     fields.disabled = false;
   } catch {
     note.textContent = '无法确认配置，请刷新页面。';

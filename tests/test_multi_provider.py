@@ -122,7 +122,9 @@ def test_fallback_and_invalid_config():
 
 @pytest.mark.parametrize("url,provider,key,expected", [
     (JEV_URL, "auto", "", ""), (ROUTER, "auto", "", "router-key"),
-    (ROUTER.replace(".ai", ".ai.invalid"), "auto", "", ""), (JEV_URL, "jev", "", "router-key"),
+    (ROUTER.replace(".ai", ".ai.invalid"), "auto", "", ""), (JEV_URL, "jev", "", ""),
+    (ROUTER, "jev", "", "router-key"), ("https://sub.openrouter.ai", "jev", "", "router-key"),
+    ("https://custom.invalid", "jev", "", ""),
     (ROUTER, "jev", "direct-key", "direct-key"),
 ])
 def test_environment(tmp_path, url, provider, key, expected):
@@ -225,19 +227,45 @@ def test_grid_endpoint_isolated_from_voice(tmp_path):
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "[::1]"])
-def test_grid_requires_explicit_loopback_without_key(host):
+@pytest.mark.parametrize("explicit", [True, False])
+def test_grid_loopback_never_inherits_main_key(host, explicit):
     url = f"http://{host}:11434/v1"
-    cfg = Config(vision_backend="openai_grid", openai_grid_base_url=url)
+    cfg = Config(vision_backend="openai_grid", openai_api_key="main",
+                 openai_grid_base_url=url if explicit else "", openai_base_url="" if explicit else url)
     with patch("iphone_hub.live_brain.OpenAI") as sdk:
+        for cfg.openai_grid_api_key in ("", "dedicated"):
+            assert model_status(cfg)["api_configured"]
+            OpenAIGridBrain(cfg).close()
+            assert sdk.call_args.kwargs["api_key"] == (cfg.openai_grid_api_key or "local-no-key")
+            assert sdk.call_args.kwargs["base_url"] == url
+
+
+@pytest.mark.parametrize("url", ["https://localhost.invalid/v1", "http://api.openai.com", "https://api.openai.com:8443"])
+def test_grid_custom_origin_requires_dedicated_key(url):
+    cfg = Config(openai_api_key="main", openai_grid_base_url=url)
+    with patch("iphone_hub.live_brain.OpenAI") as sdk:
+        assert not cfg.openai_grid_key_configured
+        with pytest.raises(RuntimeError, match="OPENAI_GRID_API_KEY is required for a custom OPENAI_GRID_BASE_URL"):
+            OpenAIGridBrain(cfg)
+        sdk.assert_not_called()
+        cfg.openai_grid_api_key = "dedicated"
+        assert cfg.openai_grid_key_configured
         OpenAIGridBrain(cfg).close()
-        assert model_status(cfg)["api_configured"]
-        assert sdk.call_args.kwargs["api_key"] == "local-no-key"
-        assert sdk.call_args.kwargs["base_url"] == url
-        cfg.openai_base_url = url
-        for cfg.openai_grid_base_url in ("", "https://localhost.invalid/v1"):
-            assert not model_status(cfg)["api_configured"]
-            with pytest.raises(RuntimeError, match="OPENAI_GRID_API_KEY or OPENAI_API_KEY"):
-                OpenAIGridBrain(cfg)
+        assert sdk.call_args.kwargs["api_key"] == "dedicated"
+
+
+@pytest.mark.parametrize("base,grid", [("", ""), ("", "HTTPS://API.OPENAI.COM:443/other"),
+                                       ("http://custom.invalid/v1", "http://CUSTOM.invalid:80/grid")])
+def test_grid_same_origin(base, grid):
+    cfg = Config(openai_base_url=base, openai_grid_base_url=grid)
+    with patch("iphone_hub.live_brain.OpenAI") as sdk:
+        assert not cfg.openai_grid_key_configured
+        with pytest.raises(RuntimeError, match="OPENAI_GRID_API_KEY or OPENAI_API_KEY"):
+            OpenAIGridBrain(cfg)
+        cfg.openai_api_key = "main"
+        assert cfg.openai_grid_key_configured
+        OpenAIGridBrain(cfg).close()
+        assert sdk.call_args.kwargs["api_key"] == "main"
         cfg.openai_grid_base_url = "file://localhost/v1"
         with pytest.raises(ValueError, match="endpoint"):
             OpenAIGridBrain(cfg)

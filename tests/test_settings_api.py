@@ -199,3 +199,64 @@ def test_provider_settings(api):
                 {"jev_base_url": "file:///tmp"}, {"gemini_base_url": "http://user@host"},
                 {"gemini_fast_model": "../path"}, {"openai_grid_model": "a" + "$" + "{KEY}"}):
         assert call(bad)[0] == 400
+
+
+@pytest.mark.parametrize("provider", ["openai_grid", "openai", "gemini", "jev"])
+def test_change_origin_clears_only_paired_key(tmp_path, provider):
+    path = tmp_path / ".env"
+    cfg = Config()
+    store = SettingsStore(cfg, path)
+    keys = {name + "_api_key": name + "-secret" for name in ("openai_grid", "openai", "gemini", "jev")}
+    url, key = provider + "_base_url", provider + "_api_key"
+    store.save({**keys, url: "https://old.invalid/v1"})
+    assert store.save({url: "https://OLD.invalid:443/path"})["cleared_keys"] == []
+    assert getattr(cfg, key) == keys[key]
+    assert store.save({url: "https://new.invalid"})["cleared_keys"] == [key]
+    keys[key] = ""
+    saved = dotenv_values(path)
+    for name, value in keys.items():
+        assert getattr(cfg, name) == os.environ[name.upper()] == saved[name.upper()] == value
+    if provider == "jev":
+        store.save({"decisions_provider": "jev"})
+        assert not cfg.jev_api_key
+    if provider == "gemini":
+        with patch.dict(os.environ, {"GOOGLE_API_KEY": "alias"}, clear=True):
+            assert not Config.load(path).gemini_api_key
+    assert store.save({url: "https://other.invalid", key: "replacement"})["cleared_keys"] == []
+    assert getattr(cfg, key) == "replacement"
+    assert store.save({url: "", key: "  "})["cleared_keys"] == [key]
+    assert not getattr(cfg, key)
+
+
+def test_run_snapshots_before_worker_starts(tmp_path):
+    cfg = Config(openai_api_key="before", runs_dir=tmp_path)
+    hub = HubController(cfg, mock=True)
+    store = SettingsStore(cfg, tmp_path / ".env")
+    with patch("iphone_hub.controller.RunLogger"), patch("threading.Thread.start"), \
+            patch("iphone_hub.controller.make_backends", return_value=(Mock(), None, False)) as factory, \
+            patch("iphone_hub.controller.AgentLoop") as loop:
+        loop.return_value.run.return_value = {"status": "done"}
+        for expected in ("before", "after"):
+            assert hub.start_run("test")["ok"]
+            store.save({"openai_api_key": "after", "openai_base_url": "https://new.invalid"})
+            hub._job_thread.run()
+            run = factory.call_args.args[0]
+            assert run is not cfg and run.openai_api_key == expected
+            assert run.openai_base_url == ("" if expected == "before" else "https://new.invalid")
+
+
+def test_voice_call_uses_main_credentials_at_start(tmp_path):
+    cfg = Config(openai_api_key="before", openai_base_url="https://old.invalid", runs_dir=tmp_path,
+                 openai_grid_api_key="grid", openai_grid_base_url="https://grid.invalid")
+    hub = HubController(cfg, mock=True)
+    store = SettingsStore(cfg, tmp_path / ".env")
+    assert hub.start_call(brief="test")["ok"]
+    first = hub._call.cfg
+    store.save({"openai_api_key": "after", "openai_base_url": "https://new.invalid",
+                "openai_grid_base_url": "https://other.invalid", "openai_grid_api_key": "other"})
+    assert (first.api_key, first.base_url) == ("before", "https://old.invalid")
+    assert hub.stop_call()["ok"]
+    assert hub.start_call(brief="test")["ok"]
+    second = hub._call.cfg
+    assert (second.api_key, second.base_url) == ("after", "https://new.invalid")
+    hub.stop_call()
