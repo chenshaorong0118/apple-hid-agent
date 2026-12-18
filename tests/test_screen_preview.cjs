@@ -75,6 +75,7 @@ async function page(kvmFetch, runs = []) {
     urls, bounds, ctx,
     visibility(hidden) { ctx.document.hidden = hidden; listeners.visibilitychange(); },
     blur() { listeners.blur(); },
+    keydown(ev) { listeners.keydown?.(ev); },
     poll(next = status()) { response = next; return ctx.pollStatus(); },
     advance(ms) {
       now += ms;
@@ -536,4 +537,28 @@ test('read-only task label uses text and permits viewing but not HID or stale po
   await k.click('stop');
   assert.deepEqual(k.api.stops, [{}]);
   assert.equal(k.get('b-lease').hidden, true);
+});
+
+test('Escape triggers emergency stop and connection_states refines BLE/HFP badges', async () => {
+  const k = await manual();
+  k.keydown({key: 'Escape', isComposing: true});
+  await tick();
+  assert.deepEqual(k.api.stops, []);
+  k.keydown({key: 'Escape', repeat: false, isComposing: false});
+  await tick();
+  await tick();
+  assert.deepEqual(k.api.stops, [{}]);
+  assert.match(k.get('kvm-note').textContent, /已请求停止/);
+
+  const p = await page();
+  await p.poll(json({
+    ready: false,
+    control_epoch: epoch,
+    screen: {...live, frame_generation: '15'},
+    hid: {ok: false, ble_connected: false},
+    audio: {bt_audio_ready: true, hfp_link_ready: true, pipewire: {hfp_call_active: true}},
+    connection_states: {airplay: 'stale', ble: 'no_board', hfp: 'active'},
+  }));
+  assert.equal(p.get('b-ble').textContent, 'BLE HID: 未接开发板');
+  assert.match(p.get('b-bt').textContent, /通话中/);
 });
