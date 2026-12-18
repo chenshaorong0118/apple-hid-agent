@@ -69,7 +69,7 @@ def test_call_signatures():
         (hub._await_dial_ready, "(self, call_id, stop, *, owner=None)"),
         (hub.start_call, "(self, *, brief, target='', channel='phone', audio_mode=None, voice=None, "
                          "web_search=None, wait_for_answer=True, ai_speak_first=True, auto_dial=True)"),
-        (hub.stop_call, "(self, reason='stopped_by_user', *, hangup_device=False)"),
+        (hub.stop_call, "(self, reason='stopped_by_user', *, hangup_device=False, call_id=None, wait=True)"),
         (hub.hangup_call_on_device, "(self, *, force=True, epoch=None, owner=None)"),
         (hub._hangup, "(self, force, epoch, owner)"),
     ):

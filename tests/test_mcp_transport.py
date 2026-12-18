@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
+import anyio
 import httpx2
 from mcp import Client, StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
@@ -302,3 +304,56 @@ def test_memory_owner_requires_configured_explicit_web_bearer(web_token, monkeyp
             server.shutdown()
             worker.join(2)
             ctrl.close()
+
+
+@pytest.mark.parametrize("http", [False, True])
+def test_stop_bypasses_saturated_tool_pool(http, monkeypatch):
+    cfg = Config(mcp_bearer_token=TOKEN, web_api_token=WEB)
+    entered, release = threading.Event(), threading.Event()
+
+    def invoke_fake(cfg, daemon, name, args):
+        if name == "phone_status":
+            entered.set()
+            assert release.wait(5)
+        return {"ok": True, "accepted": name}, []
+
+    monkeypatch.setattr("iphone_hub.mcp_server.invoke", invoke_fake)
+    server = create_mcp(cfg)
+
+    async def limit_pool():
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 1
+
+    async def check():
+        await limit_pool()
+        async with Client(server) as client:
+            slow = asyncio.create_task(client.call_tool("phone_status"))
+            try:
+                assert await asyncio.to_thread(entered.wait, 2)
+                stop = await asyncio.wait_for(client.call_tool("phone_stop"), 1)
+                assert stop.structured_content["accepted"] == "phone_stop" and not slow.done()
+            finally:
+                release.set()
+                await slow
+
+    if not http:
+        asyncio.run(check())
+        return
+
+    with TestClient(http_app(server, cfg), base_url=f"http://127.0.0.1:{cfg.mcp_port}") as client:
+        client.portal.call(limit_pool)
+
+        def call(name):
+            response = client.post("/mcp", headers={"Authorization": "Bearer " + TOKEN,
+                                   "Accept": "application/json, text/event-stream"},
+                                   json={"jsonrpc": "2.0", "id": name, "method": "tools/call",
+                                         "params": {"name": name, "arguments": {}}})
+            return response.json()["result"]["structuredContent"]["accepted"]
+
+        with ThreadPoolExecutor(2) as pool:
+            slow = pool.submit(call, "phone_status")
+            try:
+                assert entered.wait(2)
+                assert pool.submit(call, "phone_stop").result(1) == "phone_stop" and not slow.done()
+            finally:
+                release.set()
+                slow.result(2)

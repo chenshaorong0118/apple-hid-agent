@@ -500,9 +500,10 @@ class ManualControl:
             try:
                 run = self._hub.stop_run()
             finally:
-                voice = self._hub.stop_call("manual_stop", hangup_device=False)
+                voice = self._hub.stop_call("manual_stop", hangup_device=False, wait=False)
             return {"ok": True, "control_epoch": self.epoch, "run_stop_requested": run["ok"],
-                    "voice_stop_requested": voice["ok"], "device_hangup_requested": False}
+                    "voice_stop_requested": voice["ok"], "device_hangup_requested": False,
+                    "stop_state": "requested"}
         finally:
             with self._lock:
                 self._stopping -= 1
