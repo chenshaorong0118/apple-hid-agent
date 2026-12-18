@@ -155,11 +155,13 @@ class RunLogger:
     runs_dir: Path
     run_id: str = field(default_factory=lambda: f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}")
     goal: str = ""
+    persist_sensitive: bool = False
+    _finalized: dict[str, Any] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.root = self.runs_dir / self.run_id
         self.steps_dir = self.root / "steps"
-        self.steps_dir.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(parents=True, exist_ok=True)
         self.events_path = self.root / "events.jsonl"
         self.summary_path = self.root / "summary.json"
         self.started_at = time.perf_counter()
@@ -177,10 +179,16 @@ class RunLogger:
             "planner_fallbacks": 0,
         }
         self.monitor = ResourceMonitor()
-        self.monitor.start()
         self.log("run_start", goal=self.goal)
+        self.monitor.start()
 
     def log(self, kind: str, **data: Any) -> None:
+        if not self.persist_sensitive:
+            safe = {"status", "stage", "ms", "step", "total_ms", "ok", "cached", "error_type"}
+            action = str(data.get("action", "")).split(maxsplit=1)
+            data = {k: v for k, v in data.items() if k in safe}
+            if action and action[0] in {"tap", "swipe", "type", "key", "home", "wait", "open", "find", "done"}:
+                data["action"] = action[0]
         rec = {"ts": _utc_now(), "kind": kind, **data}
         with self.events_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -196,6 +204,7 @@ class RunLogger:
         self.tokens["completion"] += completion_tokens
 
     def save_step_artifact(self, step_idx: int, name: str, content: bytes | str) -> Path:
+        self.steps_dir.mkdir(exist_ok=True)
         path = self.steps_dir / f"step_{step_idx:03d}_{name}"
         if isinstance(content, bytes):
             path.write_bytes(content)
@@ -204,6 +213,8 @@ class RunLogger:
         return path
 
     def finalize(self, status: str, answer: str = "") -> dict[str, Any]:
+        if self._finalized is not None:
+            return self._finalized
         total_ms = round((time.perf_counter() - self.started_at) * 1000, 1)
         res = self.monitor.stop()
         latencies = {
@@ -218,15 +229,16 @@ class RunLogger:
         }
         summary = {
             "run_id": self.run_id,
-            "goal": self.goal,
             "status": status,
-            "answer": answer,
             "total_ms": total_ms,
             "counters": self.counters,
             "tokens": self.tokens,
             "latencies": latencies,
             "resources": res,
         }
+        self._finalized = {**summary, "goal": self.goal, "answer": answer}
+        if self.persist_sensitive:
+            summary = self._finalized
         self.log("run_end", status=status, total_ms=total_ms)
         self.summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        return summary
+        return self._finalized

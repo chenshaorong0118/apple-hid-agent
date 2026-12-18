@@ -80,13 +80,33 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             cookie = cookies.get("hub_session")
             return cookie is not None and hmac.compare_digest(cookie.value.encode(), session_key.encode())
 
+        def _local_hosts(self) -> set[str]:
+            bound_port = self.server.server_port
+            local_hosts = {f"{h}:{bound_port}" for h in ("localhost", "127.0.0.1", "[::1]")}
+            if bound_port == 80:
+                local_hosts.update({"localhost", "127.0.0.1", "[::1]"})
+            return local_hosts
+
         def _check_request(self) -> bool:
-            if not self._authorized():
+            host_header = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            local_only = loopback and not token
+            if local_only:
+                host_header = host_header.lower()
+                if origin is not None:
+                    origin = origin.lower()
+            bad_origin = origin is not None and (
+                not host_header or origin not in (f"http://{host_header}", f"https://{host_header}")
+            )
+            if local_only and (
+                len(self.headers.get_all("Host", [])) != 1 or host_header not in self._local_hosts()
+                or len(self.headers.get_all("Origin", [])) > 1 or bad_origin
+            ):
+                status, error = HTTPStatus.FORBIDDEN, "Invalid Host or Origin"
+            elif not self._authorized():
                 status, error = HTTPStatus.UNAUTHORIZED, "Authentication required"
             elif self.command == "POST":
-                origin = self.headers.get("Origin")
-                host_header = self.headers.get("Host", "")
-                if origin is not None and (not host_header or origin not in (f"http://{host_header}", f"https://{host_header}")):
+                if bad_origin:
                     status, error = HTTPStatus.FORBIDDEN, "Invalid Origin"
                 elif self.headers.get_content_type() != "application/json":
                     status, error = HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Expected application/json"
@@ -171,10 +191,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             self.close_connection = True
             host_header = self.headers.get("Host", "")
             origin = self.headers.get("Origin")
-            bound_port = self.server.server_port
-            local_hosts = {f"{h}:{bound_port}" for h in ("localhost", "127.0.0.1", "[::1]")}
-            if bound_port == 80:
-                local_hosts.update({"localhost", "127.0.0.1", "[::1]"})
+            local_hosts = self._local_hosts()
             is_settings = path == "/api/settings"
             if (self.path != path or not host_header or len(self.headers.get_all("Host", [])) != 1
                     or len(self.headers.get_all("Origin", [])) > 1

@@ -123,7 +123,8 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
         ev = {"event": kind, "ts": round(time.time(), 3), "call_id": self.call_id, **data}
         try:
             with self._events_path.open("a", encoding="utf-8") as fp:
-                fp.write(json.dumps(ev, ensure_ascii=False) + "\n")
+                metadata = {k: ev[k] for k in ("event", "ts", "call_id")}
+                fp.write(json.dumps(metadata, ensure_ascii=False) + "\n")
         except Exception:
             pass
         if self.on_event:
@@ -256,7 +257,16 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
                     self._emit("voice_error", error="Audio stream close failed")
             summary_path = self.run_dir / "call_summary.json"
             try:
-                summary_path.write_text(json.dumps(self.snapshot(), ensure_ascii=False, indent=2), encoding="utf-8")
+                reason = self.end_reason
+                if reason not in {"completed", "stopped_by_user", "server_shutdown", "hfp_disconnected"}:
+                    reason = "error" if self.state == "error" else "other"
+                metadata = {
+                    "call_id": self.call_id, "state": self.state, "end_reason": reason,
+                    "started_at": self.started_at, "ended_at": self.ended_at,
+                    "audio_mode": self.cfg.audio_mode if self.cfg.audio_mode in {"usb", "local", "bluetooth"} else "unknown",
+                    "transcript_count": len(self.transcript), "search_count": len(self.searches),
+                }
+                summary_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
             except Exception:
                 pass
             try:

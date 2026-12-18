@@ -111,8 +111,9 @@ class _FakeBrain:
         )
 
 
-def test_agent_loop_end_to_end_and_telemetry(tmp_path: Path):
-    logger = RunLogger(tmp_path, run_id="test-run", goal="search coffee")
+@pytest.mark.parametrize("debug", [False, True])
+def test_agent_loop_end_to_end_and_telemetry(tmp_path: Path, debug):
+    logger = RunLogger(tmp_path, run_id="test-run", goal="search coffee", persist_sensitive=debug)
     hid = MockHID()
     screen = MockScreen()
     loop = AgentLoop(
@@ -121,7 +122,7 @@ def test_agent_loop_end_to_end_and_telemetry(tmp_path: Path):
         brain=_FakeBrain(),  # type: ignore[arg-type]
         tree_builder=UITreeBuilder(),
         logger=logger,
-        cfg=LoopConfig(max_steps=5, safety_confirm=False, settle_timeout_s=0.1),
+        cfg=LoopConfig(max_steps=5, safety_confirm=False, settle_timeout_s=0.1, save_debug_frames=debug),
     )
     summary = loop.run("search coffee")
     assert summary["status"] == "done"
@@ -132,6 +133,15 @@ def test_agent_loop_end_to_end_and_telemetry(tmp_path: Path):
     assert (tmp_path / "test-run" / "events.jsonl").exists()
     assert (tmp_path / "test-run" / "summary.json").exists()
     loaded = json.loads((tmp_path / "test-run" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["goal"] == "search coffee"
+    if debug:
+        assert loaded["answer"] == "completed"
+        for name in ("before.jpg", "som.jpg", "after.jpg", "tree.txt"):
+            assert list(logger.steps_dir.glob(f"*_{name}"))
+    else:
+        assert {p.name for p in logger.root.iterdir()} == {"summary.json", "events.jsonl"}
+        disk = logger.events_path.read_text(encoding="utf-8") + logger.summary_path.read_text(encoding="utf-8")
+        assert all(secret not in disk for secret in ("search coffee", "completed", "瑞幸咖啡"))
     assert loaded["resources"]["proc_rss_mb_peak"] > 0
     assert loaded["counters"]["uitree_cache_hits"] >= 1
 
@@ -970,14 +980,20 @@ def _offline_server(cfg, host):
     # Exercise the real handler over socketpair without opening a listening port.
     ctrl = HubController(cfg, mock=True, screen=Mock())
     ctrl._screen.latest_jpeg.return_value = None
+    return _unbound_server(ctrl, host)
+
+
+def _unbound_server(ctrl, host="127.0.0.1"):
     with patch.object(ThreadingHTTPServer, "server_bind"), patch.object(ThreadingHTTPServer, "server_activate"):
-        return create_server(ctrl, host, 0)
+        server = create_server(ctrl, host, 8765)
+        server.server_port = 8765
+        return server
 
 
 def _http(server, path, headers="", method="GET"):
     client, peer = socket.socketpair()
     with client, peer:
-        client.sendall(f"{method} {path} HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n{headers}\r\n".encode())
+        client.sendall(f"{method} {path} HTTP/1.1\r\nHost: localhost:8765\r\nConnection: close\r\n{headers}\r\n".encode())
         client.shutdown(socket.SHUT_WR)
         client.settimeout(2)
         server.process_request(peer, ("127.0.0.1", 1234))
@@ -1009,7 +1025,7 @@ def test_web_auth_loopback_and_non_loopback(tmp_path):
             assert "415 " in _http(server, "/api/stop", cookie, "POST")
             headers = cookie + "Content-Type: application/json\r\n"
             assert "403 " in _http(server, "/api/stop", headers + "Origin: http://other\r\n", "POST")
-            assert "200 OK" in _http(server, "/api/stop", headers + "Origin: http://hub\r\n", "POST")
+            assert "200 OK" in _http(server, "/api/stop", headers + "Origin: http://localhost:8765\r\n", "POST")
 
 
 def test_idle_stream_exits_on_disconnect_and_close(tmp_path):
@@ -1023,7 +1039,7 @@ def test_idle_stream_exits_on_disconnect_and_close(tmp_path):
             client, peer = socket.socketpair()
             with client, peer:
                 client.settimeout(2)
-                client.sendall(b"GET /api/stream.mjpg HTTP/1.1\r\nHost: hub\r\n\r\n")
+                client.sendall(b"GET /api/stream.mjpg HTTP/1.1\r\nHost: localhost:8765\r\n\r\n")
                 worker = threading.Thread(target=server.finish_request, args=(peer, ("localhost", 1)), daemon=True)
                 worker.start()
                 assert b"200 OK" in client.recv(4096)
@@ -1066,9 +1082,7 @@ def test_ports_protocol_conformance_and_injection(tmp_path):
         assert status["ready"] and status["audio"]["source"] == "offline"
         assert ctrl.hangup_call_on_device(force=False)["already_ended"]
         assert not hid.history
-        with patch.object(ThreadingHTTPServer, "server_bind"), patch.object(ThreadingHTTPServer, "server_activate"):
-            server = create_server(ctrl, port=0)
-        with server:
+        with _unbound_server(ctrl) as server:
             headers = "Content-Type: application/json\r\n"
             route = _http(server, "/api/audio/bt-route", headers, "POST")
             pair = _http(server, "/api/audio/bt-pair", headers, "POST")
@@ -1275,9 +1289,7 @@ def test_audio_and_hangup_rest_contract_on_hfp_loss(tmp_path):
     }
     audio.inspect_hfp.return_value = {"pipewire_ok": True, "hfp_link_ready": False, "hfp_call_active": False}
     ctrl = HubController(Config(runs_dir=tmp_path), screen=MockScreen(), hid=hid, audio=audio)
-    with patch.object(ThreadingHTTPServer, "server_bind"), patch.object(ThreadingHTTPServer, "server_activate"):
-        server = create_server(ctrl, port=0)
-    with server:
+    with _unbound_server(ctrl) as server:
         status = json.loads(_http(server, "/api/audio/status").split("\r\n\r\n", 1)[1])
         assert status["call"]["state"] == "idle" and status["call"]["transcript"] == []
         assert status["bt_audio_ready"] and status["hfp_link_ready"] is False

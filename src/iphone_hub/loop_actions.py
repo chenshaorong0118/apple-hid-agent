@@ -371,7 +371,7 @@ class LoopActions:
                 raise loop.ScreenUnavailable("Screen size changed")
             changed, mad = loop.frames_changed(before_batch.bgr, after.bgr)
         self.logger.record_stage("settle", (time.perf_counter() - t_settle0) * 1000.0)
-        if self.cfg.use_ocr:
+        if self.cfg.save_debug_frames and self.cfg.use_ocr:
             self.logger.save_step_artifact(step_idx, "after.jpg", after.jpeg)
         if self.cfg.save_debug_frames and observed is None:
             if first_after is None and (self.cfg.fast_settle or condition_frame is not None):

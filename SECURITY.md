@@ -5,7 +5,7 @@
 
 ## Privacy-by-Default Architecture
 - **No Cloud Telemetry**: This software never phones home to any author-operated server. Screenshots, OCR results, and call audio are sent only to the API endpoint you explicitly configure in `.env` (`OPENAI_API_KEY` / `OPENAI_BASE_URL`).
-- **Ephemeral Screen Buffer**: AirPlay frames are written as 3 rolling JPEGs under `/dev/shm/iphone-hub/` (RAM-backed tmpfs) and are never persisted unless you explicitly run a diagnostic job under `runs/` (which is git-ignored).
+- **Ephemeral Screen Buffer**: AirPlay frames are written as 3 rolling JPEGs under `/dev/shm/iphone-hub/` (RAM-backed tmpfs) and are only archived by explicit diagnostics or debug capture. Agent runs and calls save metadata by default. `SAVE_DEBUG_FRAMES=1` can store screenshots, OCR text and sensitive agent logs under `runs/` (git-ignored).
 - **Network Binding**: Default `WEB_HOST=127.0.0.1` restricts the Web Console and REST API to localhost. When exposing remotely, bind only to a private overlay network (such as Tailscale or WireGuard) and never expose port `8765` directly to the public internet without authentication/TLS.
 - **High-Risk Action Guard**: `SAFETY_CONFIRM=1` (enabled by default) blocks automated execution of payment, transfer, purchase, delete, and authorization prompts.
 - **Zero-Echo Audio Isolation**: Classic Bluetooth HFP routing isolates phone audio into dedicated PipeWire virtual sinks (`iphone_hub_from_phone` / `iphone_hub_to_phone`) and unlinks host speakers/microphones to prevent unintended room capture or acoustic feedback.

@@ -12,6 +12,8 @@ class LoopDecisions:
     def _save_before(self, frame, tree, step_idx):
         from . import loop
 
+        if not self.cfg.save_debug_frames:
+            return
         som_jpeg = loop.encode_jpeg(loop.annotate_som(frame.bgr, tree), quality=82)
         self.logger.save_step_artifact(step_idx, "before.jpg", frame.jpeg)
         self.logger.save_step_artifact(step_idx, "som.jpg", som_jpeg)
