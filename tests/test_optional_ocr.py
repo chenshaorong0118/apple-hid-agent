@@ -11,5 +11,5 @@ def test_missing_ocr_explains_install_and_alternatives(monkeypatch):
     builder = UITreeBuilder()
     with pytest.raises(RuntimeError) as error:
         builder.build(np.zeros((64, 64, 3), dtype=np.uint8))
-    for hint in ("uv sync --extra ocr", "VISION_BACKEND=live", "VISION_BACKEND=flash_grid"):
+    for hint in ("uv sync --locked --extra all", "VISION_BACKEND=live", "VISION_BACKEND=flash_grid"):
         assert hint in str(error.value)

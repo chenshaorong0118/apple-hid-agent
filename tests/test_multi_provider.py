@@ -451,6 +451,7 @@ def test_doctor_checks(monkeypatch, port, allowed):
         assert checks["serial_rw"]["status"] == "skip"
     required = {item["id"]: item for item in cli.collect_doctor(Config(vision_backend="openai_ocr"))["checks"]}
     assert required["ocr"]["status"] == required["vision_key"]["status"] == "fail"
+    assert required["ocr"]["next_step"] == "Install local OCR with uv sync --locked --extra all."
 
 
 @pytest.mark.parametrize("airplay,ble,hfp,call", [

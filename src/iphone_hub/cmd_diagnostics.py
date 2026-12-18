@@ -81,7 +81,7 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     ocr = cfg.vision_backend in OCR_BACKENDS
     ocr_ready = ocr and all(find_spec(pkg) for pkg in ("rapidocr_onnxruntime", "onnxruntime"))
     check("ocr", "screen", "skip" if not ocr else "pass" if ocr_ready else "fail",
-          f"OCR for {cfg.vision_backend}", "Install local OCR with uv sync --extra ocr.")
+          f"OCR for {cfg.vision_backend}", "Install local OCR with uv sync --locked --extra all.")
     check("mcp", "mcp", "pass" if find_spec("mcp") else "warn", "Optional MCP transport",
           "Install the mcp extra if using MCP.")
     models = model_status(cfg)

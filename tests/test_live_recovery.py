@@ -78,6 +78,27 @@ def test_transition(tmp_path, monkeypatch):
     assert status == "done" and not sent and retries[0]["cause"] == "Page changed"
 
 
+def test_drift_check_preserves_model_ticket(monkeypatch):
+    from iphone_hub import live_device
+    monkeypatch.setattr(live_device.UxPlayScreen, "__init__", lambda *a, **k: None)
+    jpeg = MockScreen().grab().jpeg
+    invoke = MagicMock(side_effect=[
+        (dict(ok=True, control_epoch="a"), None),
+        (dict(ok=True, control_epoch="a", frame_id="frame-A", age_ms=10), jpeg),
+        (dict(ok=True, control_epoch="a", frame_id="frame-B", age_ms=5), jpeg),
+        (dict(ok=False), None)])
+    monkeypatch.setattr(live_device, "invoke", invoke)
+    device = live_device.LiveDevice(Config(vision_backend="live"))
+    device.status = lambda: dict(airplay_connected=True, has_frame=True)
+    loop = AgentLoop(device, device, MagicMock(), None, MagicMock(), LoopConfig(use_ocr=False))
+    frame = device.grab()
+    loop._check_input(frame)
+    assert not device.tap(100, 200).ok
+    assert invoke.call_args.args[-1]["frame_id"] == "frame-A"
+    with pytest.raises(ScreenUnavailable, match="Missing checked frame"):
+        device.tap(100, 200)
+
+
 def test_device_ticket(monkeypatch):
     from iphone_hub import live_device
     cfg = Config(vision_backend="live")

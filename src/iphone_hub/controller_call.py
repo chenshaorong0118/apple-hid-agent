@@ -142,6 +142,8 @@ class ControllerCall:
         if not call_cfg.openai_api_key and not self.mock:
             return {"ok": False, "error": "OPENAI_API_KEY 未配置"}
         with self._call_lock:
+            if self._closed:
+                return {"ok": False, "error": "Controller closed"}
             if self._starting_call is not None or (self._call is not None and self._call.snapshot().get("active")):
                 return {"ok": False, "error": "已有正在进行的 AI 语音通话，请先结束当前通话"}
         vcfg = controller.VoiceCallConfig(
@@ -201,7 +203,7 @@ class ControllerCall:
         with self._call_lock:
             previous = self._call.snapshot() if self._call is not None else None
             with self._job_lock:
-                if call_epoch != self.manual._epoch or self.manual._stopping:
+                if self._closed or call_epoch != self.manual._epoch or self.manual._stopping:
                     error = "Control stopped"
                 elif self._starting_call is not None or (previous and previous["active"]):
                     error = "Call already active"

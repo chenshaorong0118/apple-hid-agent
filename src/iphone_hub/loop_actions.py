@@ -33,7 +33,8 @@ class LoopActions:
 
         started = time.perf_counter()
         if reference is not None:
-            current = self.screen.grab(target_width=reference.bgr.shape[1])
+            grab = getattr(self.screen, "grab_for_check", self.screen.grab)
+            current = grab(target_width=reference.bgr.shape[1])
             if reference.bgr.shape != current.bgr.shape:
                 raise loop.ScreenUnavailable("Screen size changed")
             if loop.frames_changed(reference.bgr, current.bgr, threshold=threshold)[0]:
@@ -139,6 +140,7 @@ class LoopActions:
         pause = self.cfg.open_pause_s
         self._check_input()
         r_home = self.hid.home()
+        self._record_hid(r_home, "home")
         if not r_home.ok:
             return False, f"open {app_name} -> home failed"
         if self.cfg.fast_settle:
@@ -148,6 +150,7 @@ class LoopActions:
         self._check_input()
         sent = time.time_ns()
         r_spot = self.hid.key("cmd+space")
+        self._record_hid(r_spot, "key cmd+space")
         if not r_spot.ok:
             return False, f"open {app_name} -> Spotlight shortcut failed"
         if self.cfg.fast_settle:
@@ -157,6 +160,7 @@ class LoopActions:
         self._check_input()
         sent = time.time_ns()
         r_type = self.hid.type_text(app_name)
+        self._record_hid(r_type, "type")
         if not r_type.ok:
             return False, f"open {app_name} -> type failed"
         if self.cfg.fast_settle:
@@ -176,6 +180,7 @@ class LoopActions:
         elem = hits[0]
         self._check_input(spot_frame, threshold=8)
         result = self.hid.tap(elem.cx, elem.cy)
+        self._record_hid(result, "tap")
         if not result.ok:
             return False, f"open {app_name}: tap failed"
         tapped_info = f"tapped #{elem.id} at {elem.cx} {elem.cy}"
@@ -199,7 +204,10 @@ class LoopActions:
             if self._is_stopped():
                 return False, f'find "{target}" -> cancelled'
             self._check_input(prev_frame)
-            self.hid.swipe(500, 720, 500, 320)
+            result = self.hid.swipe(500, 720, 500, 320)
+            self._record_hid(result, "swipe")
+            if not result.ok:
+                return False, f'find "{target}" -> swipe failed'
             after = self.screen.wait_settled(timeout_s=self.cfg.settle_timeout_s)
             tree = self.tree_builder.build(after.bgr)
             status, pairs = tree.find_text_elements(target)

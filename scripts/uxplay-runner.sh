@@ -3,7 +3,8 @@
 # AirPlay disconnect so systemd restarts a fresh GStreamer multifilesink pipeline.
 set -euo pipefail
 
-SHM_DIR="/dev/shm/iphone-hub"
+umask 077
+SHM_DIR="${IPHONE_HUB_SHM_DIR:-/dev/shm/iphone-hub-$(id -u)}"
 AIRPLAY_NAME="${AIRPLAY_NAME:-iPhoneHub}"
 UXPLAY_BIN="${UXPLAY_BIN:-$(command -v uxplay || true)}"
 if ! command -v "$UXPLAY_BIN" >/dev/null 2>&1; then
@@ -16,6 +17,10 @@ if stdbuf_bin=$(command -v stdbuf); then
 fi
 
 mkdir -p "${SHM_DIR}"
+[[ -O "$SHM_DIR" && ! -L "$SHM_DIR" ]] || exit 1
+chmod 700 "$SHM_DIR"
+exec 9<"$SHM_DIR"
+flock -n 9 || exit 1
 rm -f "${SHM_DIR}"/frame_*.jpg
 
 "${runner[@]}" "$UXPLAY_BIN" \

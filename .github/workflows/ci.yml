@@ -47,15 +47,17 @@ jobs:
           tests/test_device_memory.py tests/test_task_lease.py tests/test_live_brain.py
           tests/test_live_recovery.py tests/test_fast_settle.py tests/test_conditional_batch.py
           tests/test_optional_ocr.py tests/test_multi_provider.py
-      - name: Check packaged Web Console assets
+      - name: Smoke test installed wheel and Web Console assets
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
+          unset PYTHONPATH
+          cd "$(mktemp -d "$RUNNER_TEMP/wheel-smoke.XXXXXX")"
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python "$RUNNER_TEMP"/wheels/*.whl
+          .venv/bin/hub --help
           .venv/bin/python - <<'PY'
-          import os
-          from pathlib import Path
-          from zipfile import ZipFile
-          wheel, = (Path(os.environ["RUNNER_TEMP"]) / "wheels").glob("*.whl")
-          with ZipFile(wheel) as archive:
-              for name in ("index.html", "app.js", "style.css"):
-                  assert archive.read("iphone_hub/static/" + name).strip(), name
+          from importlib.resources import files
+          static = files("iphone_hub") / "static"
+          for name in ("index.html", "app.js", "style.css"):
+              assert (static / name).read_bytes().strip(), name
           PY

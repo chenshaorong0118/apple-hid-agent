@@ -5,11 +5,45 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
 from iphone_hub import screen
+
+
+def test_close_reaps_only_owned_process():
+    receiver = screen.UxPlayScreen.__new__(screen.UxPlayScreen)
+    proc = Mock()
+    proc.poll.return_value = None
+    proc.wait.side_effect = [subprocess.TimeoutExpired("uxplay", 3), -9]
+    receiver._proc, receiver._owns_proc = proc, False
+    receiver.close()
+    assert not proc.mock_calls
+    receiver._proc, receiver._owns_proc = proc, True
+    receiver.close()
+    receiver.close()
+    assert proc.mock_calls == [call.poll(), call.terminate(), call.wait(timeout=3),
+                               call.kill(), call.wait(timeout=2.0)]
+
+
+def test_frame_directory_selection(tmp_path, monkeypatch):
+    legacy = tmp_path / "iphone-hub"
+    legacy.mkdir()
+    uid = legacy.stat().st_uid
+    private = tmp_path / f"iphone-hub-{uid}"
+    monkeypatch.setattr(os, "getuid", lambda: uid, raising=False)
+    monkeypatch.delenv("IPHONE_HUB_SHM_DIR", raising=False)
+    monkeypatch.setattr(screen, "_SHM_ROOT", tmp_path)
+    jpeg = screen.encode_jpeg(np.full((80, 48, 3), 150, dtype=np.uint8))
+    frame = legacy / "frame_000001.jpg"
+    frame.write_bytes(jpeg)
+    assert screen.UxPlayScreen(auto_start=False).shm_dir == legacy
+    os.utime(frame, (1, 1))
+    assert screen.UxPlayScreen(auto_start=False).shm_dir == private
+    assert frame.read_bytes() == jpeg and not private.exists()
+    monkeypatch.setenv("IPHONE_HUB_SHM_DIR", str(tmp_path))
+    assert screen.UxPlayScreen(auto_start=False).shm_dir == tmp_path
 
 
 class Clock:

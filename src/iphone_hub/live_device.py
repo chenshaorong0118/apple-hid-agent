@@ -34,6 +34,14 @@ class LiveDevice(UxPlayScreen):
 
     def grab(self, target_width: int = 540) -> Frame:
         self.ticket = None
+        frame, self.ticket = self._capture(target_width)
+        return frame
+
+    def grab_for_check(self, target_width: int) -> Frame:
+        # A drift check must never issue or replace the action's single-use ticket.
+        return self._capture(target_width)[0]
+
+    def _capture(self, target_width: int) -> tuple[Frame, str]:
         start = time.perf_counter()
         info, raw = invoke(self.cfg, self.daemon, "phone_screen", {})
         if not info.get("ok") or info.get("control_epoch") != self.epoch:
@@ -42,9 +50,8 @@ class LiveDevice(UxPlayScreen):
         if image is None:
             raise ScreenUnavailable("Invalid MCP frame")
         image = resize_to_width(image, target_width)
-        self.ticket = info["frame_id"]
         return Frame(image, encode_jpeg(image), time.time()-info["age_ms"]/1000,
-                     (time.perf_counter()-start)*1000)
+                     (time.perf_counter()-start)*1000), info["frame_id"]
 
     def _input(self, method: str, **params: int | str) -> HIDResult:
         ticket, self.ticket = self.ticket, None
