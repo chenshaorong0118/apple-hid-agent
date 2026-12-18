@@ -153,7 +153,21 @@ class HubController(ControllerCall):
                 run = self._run_history.get(run_id, {"job": {}, "events": [], "event_seq": 0, "events_dropped": 0})
         audio = self.get_audio_status()
         screen_st = screen_status(self._screen)
+        airplay = "no_frame"
+        if screen_st.get("frame_state") == "stale" or (screen_st.get("has_frame") and not screen_st.get("airplay_connected")):
+            airplay = "stale"
+        elif screen_st.get("has_frame"):
+            airplay = "connected"
+        ble = "no_board" if not hid_st.get("ok") else "connected" if hid_st.get("ble_connected") else "disconnected"
+        call = audio.get("call") or {}
+        state = call.get("state") if call.get("audio_mode", "bluetooth") == "bluetooth" else None
+        hfp = "idle" if audio.get("bt_audio_ready") or audio.get("hfp_link_ready") else "unavailable"
+        if state in ("connecting", "armed", "ringing"):
+            hfp = "ringing_or_armed"
+        elif state == "live" or (audio.get("pipewire") or {}).get("hfp_call_active"):
+            hfp = "active"
         return {
+            "connection_states": {"airplay": airplay, "ble": ble, "hfp": hfp},
             **({"lease": lease} if lease else {}),
             "screen": screen_st,
             "control_epoch": self.manual.epoch,

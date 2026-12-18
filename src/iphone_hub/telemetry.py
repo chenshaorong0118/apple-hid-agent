@@ -171,6 +171,10 @@ class RunLogger:
             "cache_hits": 0,
             "uitree_cache_hits": 0,
             "errors": 0,
+            "jev_attempts": 0,
+            "jev_hits": 0,
+            "jev_errors": 0,
+            "planner_fallbacks": 0,
         }
         self.monitor = ResourceMonitor()
         self.monitor.start()

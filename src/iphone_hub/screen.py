@@ -303,7 +303,7 @@ class UxPlayScreen(VideoProbe):
         self._proc: subprocess.Popen[bytes] | None = None
         self._owns_proc = False
         if auto_start and self._external_running() is False:
-            if not shutil.which("uxplay"):
+            if not shutil.which(os.getenv("UXPLAY_BIN") or "uxplay"):
                 raise RuntimeError("uxplay not found in PATH")
             self._start()
             self._owns_proc = True
@@ -353,7 +353,7 @@ class UxPlayScreen(VideoProbe):
             f"jpegenc quality=85 ! multifilesink location={self.frame_path} max-files=3"
         )
         cmd = [
-            "uxplay",
+            os.getenv("UXPLAY_BIN") or "uxplay",
             "-n", self.airplay_name,
             "-nh", "-nohold", "-vsync", "no",
             "-avdec" if self.decoder_mode == "software" else "-vd",
@@ -364,7 +364,7 @@ class UxPlayScreen(VideoProbe):
         self._proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
 
     def _read_raw_latest(self) -> _Sample:

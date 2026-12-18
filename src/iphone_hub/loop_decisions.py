@@ -22,6 +22,7 @@ class LoopDecisions:
 
         reply = None
         use_planner = False
+        self.logger.counters["jev_attempts"] += 1
         try:
             dres = self.jev.decide_fast(
                 goal=goal,
@@ -68,7 +69,10 @@ class LoopDecisions:
                 use_planner = True
         except Exception as exc:
             use_planner = True
+            self.logger.counters["jev_errors"] += 1
             self.logger.log("jev_error", step=step_idx, error=str(exc))
+        if use_planner:
+            self.logger.counters["planner_fallbacks"] += 1
         return reply, use_planner
 
     def _decide_model(self, goal, plan, history, tree, frame, use_planner, live, submitted, search_tapped):

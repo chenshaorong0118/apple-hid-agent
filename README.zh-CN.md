@@ -35,10 +35,10 @@
 | :--- | :--- | :--- | :--- |
 | **设备配置** | 开发配对，常需开发者模式和签名测试程序 | 配对指针设备，配置辅助功能或快捷指令 | **免装 App、免越狱、无需开发者模式** |
 | **屏幕表现** | 测试期间可能出现自动化横幅或屏幕变暗 | 可能显示指针，唤醒能力取决于配置 | **无 `Automation Running` 横幅或暗屏**；Home 可唤醒锁屏 |
-| **触控底层** | 可用手势取决于驱动 | 单指针，常用相对位移 | **自研 `0x0D` 五指绝对坐标触控**（四方向同步，0 ms 跨点瞬移） |
+| **触控底层** | 可用手势取决于驱动 | 单指针，常用相对位移 | **自研 `0x0D` 五指绝对坐标触控**（四方向同步，无需移动光标） |
 | **中文 & Emoji** | 取决于驱动和焦点控件 | 粘贴改写剪贴板，或需配置快捷指令 | **自研 [`0x10` UTF-16LE](https://doi.org/10.5281/zenodo.25009719)** 绕过输入法，不碰剪贴板 |
 | **语音通话** | 界面自动化需另接音频链路 | 鼠标不传输通话音频 | **可选经典蓝牙 HFP-HF** + PipeWire 隔离虚拟音频（额外声卡 ¥0） |
-| **视觉闭环** | 通过驱动获取截图或界面快照 | 需另接视频源 | **本地 30 fps 判稳与条件探测**，MAD ≥ 12 拦截，按需接 Gemini Live / MCP |
+| **视觉闭环** | 通过驱动获取截图或界面快照 | 需另接视频源 | **对可变帧率（VFR）视频在本地逐帧判稳与探测**，MAD ≥ 12 拦截，按需接 Gemini Live / MCP |
 
 <a id="how-it-works"></a>
 
@@ -47,7 +47,7 @@
 ```mermaid
 flowchart TD
   D["iPhone / iPad"]
-  subgraph Eye["眼 · 本地视频 30 fps"]
+  subgraph Eye["眼 · 本地可变帧率视频"]
     U["UxPlay · CPU 软解"] --> S["帧差 / 判稳 / 条件探测"]
     S --> G["KVM / MCP · 画面变化检查 (MAD ≥ 12)"]
   end
@@ -131,6 +131,7 @@ uv run --no-sync hub serve
 ### 第 3 步　按需接入 AI 或通话
 
 - **推荐 Gemini Live**。在快速配置中选择 `live` 并填写 `GEMINI_API_KEY`。另开终端运行 `uv run --no-sync hub run "打开设置"`。详见 [Live 配置与截图隐私](docs/gemini-live.md)。
+- `openai_grid` 需要模型同时支持图片输入和通过 `tool_choice` 指定函数调用。即使选择网格或 Live 后端，通话自动拨号（`auto-dial`）目前仍使用本地 OCR。
 - **OpenAI + 本地 OCR（默认不变）**。默认仍为 `VISION_BACKEND=openai_ocr`。填写 `OPENAI_API_KEY`，启动服务前运行 `uv sync --extra mcp --extra ocr`，也可用 `uv sync --extra all`。
 - **Claude Code / Codex MCP**。保持服务运行，让客户端在仓库根目录启动 `uv run --no-sync hub mcp --transport stdio`。详见 [MCP 接入与权限](docs/mcp-kvm.md)。
 - **经典蓝牙 HFP 通话**。将手机与 Linux 主机另行配对，按[音频指南](docs/hardware-and-protocol.md)配置经典蓝牙 HFP 和 OpenAI Realtime，取得对方同意后再通话。

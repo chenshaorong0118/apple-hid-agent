@@ -5,10 +5,20 @@ set -euo pipefail
 
 SHM_DIR="/dev/shm/iphone-hub"
 AIRPLAY_NAME="${AIRPLAY_NAME:-iPhoneHub}"
+UXPLAY_BIN="${UXPLAY_BIN:-$(command -v uxplay || true)}"
+if ! command -v "$UXPLAY_BIN" >/dev/null 2>&1; then
+  echo "UxPlay not found. Install uxplay or set UXPLAY_BIN to its executable path." >&2
+  exit 127
+fi
+runner=()
+if stdbuf_bin=$(command -v stdbuf); then
+  runner=("$stdbuf_bin" -oL -eL)
+fi
+
 mkdir -p "${SHM_DIR}"
 rm -f "${SHM_DIR}"/frame_*.jpg
 
-/usr/bin/stdbuf -oL -eL /usr/bin/uxplay \
+"${runner[@]}" "$UXPLAY_BIN" \
   -n "${AIRPLAY_NAME}" -nh -nohold -avdec -vsync no \
   -vs "videoconvert ! jpegenc quality=85 ! multifilesink location=${SHM_DIR}/frame_%06d.jpg max-files=3" \
   -as 0 2>&1 | while IFS= read -r line; do
