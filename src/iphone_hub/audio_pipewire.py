@@ -27,6 +27,21 @@ class PipeWireAudioStream:
         return env
 
     def _resolve_pw_targets(self) -> tuple[list[str], list[str]]:
+        mode = self.audio_mode.lower()
+        if mode not in {"bluetooth", "usb", "local"}:
+            raise ValueError("Unknown audio mode")
+        if mode == "usb":
+            pw = self._bridge.inspect_hfp()
+            sources, sinks = pw.get("usb_sources") or [], pw.get("usb_sinks") or []
+            if len(sources) != 1 or len(sinks) != 1:
+                raise RuntimeError("USB audio requires exactly one source and one sink")
+            src, snk = sources[0].get("name"), sinks[0].get("name")
+            if not all(isinstance(name, str) and name.strip() and name != "0" for name in (src, snk)):
+                raise RuntimeError("USB audio requires named source and sink targets")
+            for key in ("device.id", "device_id", "card_id"):
+                if key in sources[0] and key in sinks[0] and sources[0][key] != sinks[0][key]:
+                    raise RuntimeError("USB audio source and sink belong to different devices")
+
         # Old pw-cat treats "-" as raw PCM but rejects --raw. New pw-cat
         # needs the option; keep it if probing fails rather than risk AU data.
         rc, help_text = bt_audio._run(["pw-cat", "--help"], timeout=2.0)
@@ -38,19 +53,13 @@ class PipeWireAudioStream:
         base_rx = ["pw-cat", "--record", *pcm]
         base_tx = ["pw-cat", "--playback", *pcm]
 
-        mode = self.audio_mode.lower()
         if mode == "bluetooth":
             rx = base_rx + ["--target", FROM_PHONE_SINK, "-P", '{ stream.capture.sink=true node.name="iphone-hub-rx" }', "-"]
             tx = base_tx + ["--target", TO_PHONE_SINK, "-P", '{ node.name="iphone-hub-tx" }', "-"]
             return rx, tx
         if mode == "usb":
-            pw = self._bridge.inspect_hfp()
-            src = pw["usb_sources"][0]["name"] if pw["usb_sources"] else None
-            snk = pw["usb_sinks"][0]["name"] if pw["usb_sinks"] else None
-            rx = base_rx + (["--target", src] if src else []) + ["-P", '{ node.name="iphone-hub-rx" }', "-"]
-            tx = base_tx + (["--target", snk] if snk else []) + ["-P", '{ node.name="iphone-hub-tx" }', "-"]
-            return rx, tx
-        # local mic + speaker test mode
+            base_rx.extend(["--target", src])
+            base_tx.extend(["--target", snk])
         rx = base_rx + ["-P", '{ node.name="iphone-hub-rx" }', "-"]
         tx = base_tx + ["-P", '{ node.name="iphone-hub-tx" }', "-"]
         return rx, tx

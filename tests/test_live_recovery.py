@@ -33,10 +33,10 @@ def run(tmp_path, monkeypatch, events):
     monkeypatch.setattr(text_live, "connect", lambda *a, **k: ws)
     brain = GeminiLiveBrain(Config(gemini_api_key="test"), via_mcp=True)
     hid = MockHID()
-    logger = RunLogger(tmp_path)
+    logger = RunLogger(tmp_path, persist_sensitive=True)
     result = AgentLoop(screen, hid, brain, None, logger, LoopConfig(
         use_ocr=False, auto_orient=False, max_steps=3)).run("评价已购买物品，禁止付款")
-    logs = [json.loads(s) for s in (logger.root / "events.jsonl").read_text().splitlines()]
+    logs = [json.loads(s) for s in (logger.root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     assert all(e["model"] == "gemini-4-live" for e in logs if e["kind"] == "decision")
     return result["status"], hid.history, [e for e in logs if e["kind"] == "live_retry"]
 
@@ -247,12 +247,12 @@ def test_receive_timeout_records_progress_and_bounds_wait(tmp_path, monkeypatch)
     ws.recv.side_effect = [setup, '{"serverContent":{"modelTurn":{}}}', TimeoutError(), setup, done]
     monkeypatch.setattr(text_live, "connect", lambda *a, **k: ws)
     brain = GeminiLiveBrain(Config(gemini_api_key="test"), via_mcp=True)
-    logger = RunLogger(tmp_path)
+    logger = RunLogger(tmp_path, persist_sensitive=True)
     result = AgentLoop(MockScreen(), MockHID(), brain, None, logger, LoopConfig(
         use_ocr=False, auto_orient=False)).run("verify")
     assert result["status"] == "done"
     assert 0 < ws.recv.call_args_list[2].kwargs["timeout"] <= 4
-    events = map(json.loads, (logger.root / "events.jsonl").read_text().splitlines())
+    events = map(json.loads, (logger.root / "events.jsonl").read_text(encoding="utf-8").splitlines())
     retry, = [e for e in events if e["kind"] == "live_retry"]
     assert retry["events_seen"] == retry["content_events"] == 1
     assert retry["budget_ms"] == 4000 and not retry["proposal_seen"]

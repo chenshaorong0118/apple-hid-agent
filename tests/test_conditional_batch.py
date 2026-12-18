@@ -52,7 +52,7 @@ def test_batch_and_interruption(tmp_path, popup):
         return BrainReply("test", "", "", None, proposal, 1)
 
     brain.decide.side_effect = decide
-    logger = RunLogger(tmp_path)
+    logger = RunLogger(tmp_path, persist_sensitive=True)
     loop = AgentLoop(screen, hid, brain, None, logger,
                      LoopConfig(use_ocr=False, fast_settle=True))
     result = loop.run("搜索")
@@ -216,16 +216,18 @@ def test_frame_alignment(tmp_path, monkeypatch, debug):
         return frame
 
     screen.live_jpeg = sample
-    logger = RunLogger(tmp_path)
+    logger = RunLogger(tmp_path, goal="inspect", persist_sensitive=debug)
     result = AgentLoop(screen, MockHID(), brain, None, logger,
                        LoopConfig(use_ocr=False, fast_settle=True, save_debug_frames=debug)).run("inspect")
     assert result["status"] == "done"
     files = {p.name: p.read_bytes() for p in logger.steps_dir.glob("*.jpg")}
     events = read_events(logger)
-    assert any(e.get("stage") == "settle_ms" and e["mode"] == "quiet" for e in events)
+    assert any(e.get("stage") == "settle_ms" and (not debug or e["mode"] == "quiet") for e in events)
     alignment = [e for e in events if e["kind"] == "frame_alignment"]
     if not debug:
-        assert not files and not alignment
+        assert not files and not alignment and not logger.steps_dir.exists()
+        assert result["goal"] == "inspect"
+        assert all("inspect" not in p.read_text() for p in logger.root.iterdir())
         return
     payload = json.loads(brain.http.request.call_args_list[0].args[2])
     sent = base64.b64decode(payload["contents"][0]["parts"][0]["inlineData"]["data"])

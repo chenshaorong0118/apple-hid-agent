@@ -338,7 +338,7 @@ class HubController(ControllerCall):
 
         # Directory creation and monitor setup must not delay emergency stop.
         try:
-            logger = _dependency("RunLogger")(run_cfg.runs_dir, goal=goal)
+            logger = _dependency("RunLogger")(run_cfg.runs_dir, goal=goal, persist_sensitive=run_cfg.save_debug_frames)
         except Exception as exc:
             with self._job_lock:
                 self._job_state.update(running=False, status="error", error=str(exc))
@@ -353,6 +353,7 @@ class HubController(ControllerCall):
             return {"ok": False, "error": "Control stopped"}
 
         def _worker() -> None:
+            result = {"status": "error"}
             try:
                 hid = self._get_hid(run_cfg)
                 if not self.mock:
@@ -389,20 +390,25 @@ class HubController(ControllerCall):
                 if call_id and not self.mock:
                     self._await_dial_ready(call_id, stop_event, owner=dial_session)
                 summary = loop.run(goal)
-                with self._job_lock:
-                    self._job_state["running"] = False
-                    self._job_state["status"] = summary.get("status", "done")
-                    self._job_state["answer"] = summary.get("answer", "")
-                    self._job_state["summary"] = summary
+                result = dict(status=summary.get("status", "done"), answer=summary.get("answer", ""), summary=summary)
             except Exception as exc:
-                logger.log("error", error=str(exc))
-                summary = logger.finalize(status="error", answer=str(exc))
+                result = dict(status="error", error=str(exc))
+                try:
+                    logger.log("error", error_type=type(exc).__name__, error=str(exc))
+                except OSError:
+                    pass
+                if logger._finalized is None:
+                    try:
+                        logger.finalize(status="error", answer=str(exc))
+                    except OSError:
+                        if logger._finalized is None:
+                            logger.monitor.stop()
+                result["summary"] = logger._finalized
                 with self._job_lock:
                     self._append_event_locked({"event": "error", "ts": round(time.time(), 3), "error": str(exc)})
-                    self._job_state["running"] = False
-                    self._job_state["status"] = "error"
-                    self._job_state["error"] = str(exc)
-                    self._job_state["summary"] = summary
+            finally:
+                with self._job_lock:
+                    self._job_state.update(running=False, **result)
 
         try:
             self._job_thread = threading.Thread(target=_worker, name=f"hub-run-{logger.run_id}", daemon=True)
@@ -448,7 +454,7 @@ class HubController(ControllerCall):
                             "goal": data.get("goal", ""),
                             "status": data.get("status", ""),
                             "answer": data.get("answer", ""),
-                            "duration_s": data.get("elapsed_s", data.get("duration_s")),
+                            "duration_s": data["total_ms"] / 1000 if "total_ms" in data else data.get("elapsed_s", data.get("duration_s")),
                             "rounds": data.get("counters", {}).get("rounds"),
                             "actions": data.get("counters", {}).get("actions"),
                             "jev_hits": data.get("counters", {}).get("jev_hits", 0),
@@ -470,8 +476,8 @@ class HubController(ControllerCall):
                                 "status": cdata.get("state", ""),
                                 "answer": cdata.get("summary") or cdata.get("end_reason", ""),
                                 "duration_s": round((cdata.get("ended_at") or time.time()) - (cdata.get("started_at") or time.time()), 1),
-                                "rounds": len(cdata.get("transcript") or []),
-                                "actions": len(cdata.get("searches") or []),
+                                "rounds": cdata.get("transcript_count", len(cdata.get("transcript") or [])),
+                                "actions": cdata.get("search_count", len(cdata.get("searches") or [])),
                                 "jev_hits": 0,
                                 "tokens": {},
                             }
