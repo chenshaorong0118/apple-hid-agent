@@ -70,18 +70,14 @@ const hud = document.getElementById('coord-hud');
 const logBox = document.getElementById('log-box');
 const callLog = document.getElementById('call-log');
 let downInfo = null;
-let previewId = 0;
-let previewGeneration;
 let previewExpiry;
 let gestureUntil = 0;
 
 function retirePreview(reason) {
-  if (kvm) {
-    ++kvm.revision;
-    if (kvm.frame) URL.revokeObjectURL(kvm.frame.url);
-    kvm.frame = null;
-    kvmSend.disabled = true;
-  }
+  ++kvm.revision;
+  if (kvm.frame) URL.revokeObjectURL(kvm.frame.url);
+  kvm.frame = null;
+  kvmSend.disabled = true;
   clearTimeout(previewExpiry);
   downInfo = null;
   gestureUntil = 0;
@@ -91,7 +87,6 @@ function retirePreview(reason) {
   document.getElementById('ap-help').textContent = reason;
   offline.style.display = 'block';
   if (!img.hasAttribute('src')) return;
-  // A late load/error from this MJPEG request must never affect its successor.
   const old = img;
   old.style.display = 'none';
   old.removeAttribute('src');
@@ -99,54 +94,14 @@ function retirePreview(reason) {
   old.replaceWith(img);
 }
 
-function updatePreview(ap, ready, started) {
-  if (ap.airplay_connected === false) return retirePreview('镜像未连接');
-  if (ap.airplay_connected !== true) return retirePreview('连接状态未知');
-  const age = ap.frame_age_ms ?? 0;
-  // Account for time inside /api/status, including slow HID and audio probes.
-  const deadline = started + 3000 - age;
-  if (ap.has_frame !== true || (ap.frame_state !== undefined && ap.frame_state !== 'live') ||
-      !Number.isFinite(age) || age < 0 || performance.now() >= deadline) {
-    return retirePreview(ap.frame_state === 'black' ? '黑帧，可能已锁屏' : '等待有效新画面');
-  }
-  // A server-observed interruption may fall between two otherwise healthy polls.
-  if (img.hasAttribute('src') && previewGeneration !== ap.frame_generation) {
-    retirePreview('等待新预览');
-  }
-  previewGeneration = ap.frame_generation;
-  clearTimeout(previewExpiry);
-  previewExpiry = setTimeout(() => retirePreview('画面已过期'), deadline - performance.now());
-  if (performance.now() >= gestureUntil || ready !== true) downInfo = null;
-  gestureUntil = ready === true ? deadline : 0;
-  bAp.className = 'badge ok';
-  bAp.textContent = `AirPlay: ${ap.width}×${ap.height} (${ap.orientation})`;
-  if (img.hasAttribute('src')) {
-    if (img.style.display !== 'block' && img.naturalWidth) img.onload();
-    return;
-  }
-  document.getElementById('ap-help').textContent = '等待预览…';
-  const current = img;
-  current.onerror = () => {
-    if (current === img) retirePreview('预览中断，正在重连');
-  };
-  current.onload = () => {
-    if (current !== img || !img.naturalWidth) return;
-    img.style.display = 'block';
-    offline.style.display = 'none';
-  };
-  current.src = '/api/stream.mjpg?preview=' + (++previewId);
-  setTimeout(() => {
-    if (current === img && !current.naturalWidth) retirePreview('预览超时，正在重连');
-  }, 3000);
-}
-
-// null: ordinary MJPEG console. A new object fences every entry, exit and stop.
+// Both views share the same ticket lifecycle. Switching views fences late responses.
 // The ticket is only ever paired with its own decoded, displayed JPEG.
 const byId = id => document.getElementById(id);
+const consoleText = byId('type-input');
 const kvmToggle = byId('kvm-toggle'), kvmHome = byId('kvm-home');
 const kvmSend = byId('kvm-send'), kvmText = byId('kvm-text'), kvmNote = byId('kvm-note');
 const validToken = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
-let kvm = null, framePending = false, composing = false, statusExpiry;
+let kvm = {console:true, revision:0}, framePending = false, composing = false, statusExpiry;
 
 let readOnly = false;
 function showLease(lease) {
@@ -156,10 +111,10 @@ function showLease(lease) {
   badge.hidden = !readOnly;
   if (readOnly) {
     downInfo = null;
-    if (kvm && !kvm.paused) kvmNote.textContent = '只读任务进行中，手动输入已暂停。';
+    if (!kvm.paused) kvmNote.textContent = '只读任务进行中，手动输入已暂停。';
   }
   for (const id of ['legacy-keys', 'legacy-text']) byId(id).inert = readOnly;
-  kvmText.disabled = readOnly || !!kvm?.paused;
+  kvmText.disabled = readOnly || !!kvm.paused;
 }
 
 function switchKvm(next, reason) {
@@ -167,25 +122,25 @@ function switchKvm(next, reason) {
   retirePreview(reason);
   kvm = next;
   composing = false;
-  kvmText.value = '';
-  kvmNote.textContent = kvm?.paused ? reason : '点按或拖拽画面进行操作。';
+  kvmText.value = consoleText.value = '';
+  kvmNote.textContent = kvm.paused ? reason : '点按或拖拽画面进行操作。';
   kvmHome.disabled = kvmSend.disabled = true;
-  kvmText.disabled = readOnly || !!kvm?.paused;
+  kvmText.disabled = readOnly || !!kvm.paused;
   kvmToggle.disabled = false;
-  kvmToggle.textContent = !kvm ? '手动 KVM · 无需模型 Key' : kvm.paused ? '恢复手动 KVM' : '返回普通控制台';
-  byId('screen-label').textContent = kvm ? '手动 KVM · 点按 / 拖拽 (0x0D)' : '实时屏幕（点击 = Tap · 拖拽 = Swipe · 长按 = Hold）';
-  byId('kvm-panel').style.display = kvm ? 'flex' : 'none';
+  kvmToggle.textContent = kvm.console ? '手动 KVM · 无需模型 Key' : kvm.paused ? '恢复手动 KVM' : '返回普通控制台';
+  byId('screen-label').textContent = !kvm.console ? '手动 KVM · 点按 / 拖拽 (0x0D)' : '实时屏幕（点击 = Tap · 拖拽 = Swipe · 长按 = Hold）';
+  byId('kvm-panel').style.display = !kvm.console ? 'flex' : 'none';
   for (const id of ['legacy-keys', 'legacy-text', 'b-model', 'b-bt']) {
-    byId(id).style.display = kvm ? 'none' : '';
+    byId(id).style.display = !kvm.console ? 'none' : '';
   }
-  byId('console-panel').style.display = kvm ? 'none' : 'flex';
+  byId('console-panel').style.display = !kvm.console ? 'none' : 'flex';
   byId('b-ble').textContent = 'BLE HID: —';
   byId('b-ble').className = 'badge';
 }
 
 kvmToggle.addEventListener('click', () => {
   if (kvmToggle.disabled) return;
-  switchKvm(kvm && !kvm.paused ? null : {revision: 0}, '等待有效画面…');
+  switchKvm({console:!kvm.console && !kvm.paused, revision:0}, '等待有效画面…');
   pollStatus();
 });
 
@@ -194,7 +149,7 @@ function pauseKvm(reason) {
 }
 
 function canObserve() {
-  return kvm && !kvm.paused && !kvm.writing && !document.hidden &&
+  return !kvm.paused && !kvm.writing && !document.hidden &&
     validToken(kvm.epoch) && performance.now() < kvm.bleUntil;
 }
 
@@ -216,7 +171,7 @@ function inside(ev, r) {
 
 function clearKvmStatus(reason) {
   downInfo = null;
-  if (!kvm || kvm.paused) return;
+  if (kvm.paused) return;
   clearTimeout(statusExpiry);
   byId('b-ble').textContent = 'BLE HID: —';
   byId('b-ble').className = 'badge';
@@ -229,12 +184,12 @@ function clearKvmStatus(reason) {
 globalThis.addEventListener?.('blur', () => clearKvmStatus('窗口失焦，手势已取消'));
 document.addEventListener?.('visibilitychange', () => {
   clearKvmStatus('等待新画面');
-  if (!document.hidden && kvm) pollKvmStatus();
+  if (!document.hidden) pollStatus();
 });
 
 async function pollKvmStatus() {
   const s = kvm;
-  if (!s || s.paused || s.polling || s.writing || document.hidden) return;
+  if (s.paused || s.polling || s.writing || document.hidden) return;
   const started = performance.now(), revision = s.revision;
   s.polling = true;
   try {
@@ -243,22 +198,7 @@ async function pollKvmStatus() {
     if (kvm !== s || s.revision !== revision) return;
     if (!r.ok || d.ok !== true || !validToken(d.control_epoch) || performance.now() >= started + 3000) throw Error();
     showLease(d.lease);
-    if (s.epoch && s.epoch !== d.control_epoch) return pauseKvm('控制会话已变更，请确认后恢复');
-    clearTimeout(statusExpiry);
-    statusExpiry = setTimeout(() => clearKvmStatus('状态已过期'), started + 3000 - performance.now());
-    s.epoch = d.control_epoch;
-    s.bleUntil = d.ble_connected === true && d.busy === false ? started + 3000 : 0;
-    kvmHome.disabled = !canHome();
-    const ble = byId('b-ble');
-    ble.textContent = 'BLE HID: ' + (d.ble_connected !== true ? '未连手机' : d.busy ? '忙碌' : '已连');
-    ble.className = 'badge ' + (canObserve() ? 'ok' : 'warn');
-    s.ready = canObserve() && d.ready === true && ap?.ready === true && ap.connected === true &&
-      typeof ap.generation === 'string' && !!ap.generation && Number.isInteger(ap.age_ms) &&
-      ap.age_ms >= 0 && performance.now() < started + 3000 - ap.age_ms;
-    if (!s.ready) return retirePreview(canObserve() ? '无有效画面，请检查镜像或锁屏' : '等待 BLE HID 连接并空闲');
-    if (s.generation !== ap.generation) retirePreview('等待新会话画面');
-    s.generation = ap.generation;
-    if (!s.frame) pollKvmFrame();
+    updateControlStatus(d, ap, started);
   } catch {
     if (kvm === s && s.revision === revision) clearKvmStatus('状态检查失败，正在重试');
   } finally {
@@ -266,15 +206,35 @@ async function pollKvmStatus() {
   }
 }
 
+function updateControlStatus(d, ap, started) {
+  const s = kvm;
+  if (s.epoch && s.epoch !== d.control_epoch) return pauseKvm('控制会话已变更，请确认后恢复');
+  clearTimeout(statusExpiry);
+  statusExpiry = setTimeout(() => clearKvmStatus('状态已过期'), started + 3000 - performance.now());
+  s.epoch = d.control_epoch;
+  s.bleUntil = d.ble_connected === true && d.busy === false ? started + 3000 : 0;
+  kvmHome.disabled = !canHome();
+  const ble = byId('b-ble');
+  ble.textContent = 'BLE HID: ' + (d.ble_connected !== true ? '未连手机' : d.busy ? '忙碌' : '已连');
+  ble.className = 'badge ' + (canObserve() ? 'ok' : 'warn');
+  s.ready = canObserve() && d.ready === true && ap?.ready === true && ap.connected === true &&
+    typeof ap.generation === 'string' && !!ap.generation && Number.isInteger(ap.age_ms) &&
+    ap.age_ms >= 0 && performance.now() < started + 3000 - ap.age_ms;
+  if (!s.ready) return retirePreview(canObserve() ? '无有效画面，请检查镜像或锁屏' : '等待 BLE HID 连接并空闲');
+  if (s.generation !== ap.generation) retirePreview('等待新会话画面');
+  s.generation = ap.generation;
+  if (!s.frame) pollKvmFrame();
+}
+
 async function pollKvmFrame() {
   const s = kvm;
-  if (!s?.ready || framePending || !canObserve()) return;
+  if (!s.ready || framePending || !canObserve()) return;
   const started = performance.now(), revision = s.revision;
   const current = () => kvm === s && revision === s.revision;
   let url, timeout;
   framePending = true;
   try {
-    const r = await fetch('/api/kvm/frame', {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2500)});
+    const r = await fetch('/api/kvm/frame', {headers:{'X-Ticket-Pool':'web'}, cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2500)});
     if (!current()) return;
     const header = name => r.headers.get('X-Frame-' + name);
     const integer = name => /^[0-9]+$/.test(header(name)) ? Number(header(name)) : NaN;
@@ -362,7 +322,8 @@ byId('kvm-stop').addEventListener('click', async () => {
 
 async function kvmInput(action, frame) {
   const s = kvm;
-  if (downInfo || !canHome() || (action.action !== 'home' && !canInput(frame))) return;
+  const wake = !s.console && action.action === 'home' && !frame;
+  if (downInfo || !canHome() || (!wake && !canInput(frame))) return;
   const payload = {...action, control_epoch:s.epoch};
   if (frame) payload.frame_id = frame.id;
   s.writing = kvmToggle.disabled = kvmHome.disabled = true;
@@ -372,31 +333,44 @@ async function kvmInput(action, frame) {
     const d = await postKvm('input', payload);
     if (s !== kvm) return;
     kvmNote.textContent = d.ok ? '操作已发送，请核对手机画面' : '操作被拒，请核对 BLE、屏幕方向与最新画面';
-    if (d.ok && action.action === 'type' && kvmText.value === action.text) kvmText.value = '';
+    return d.ok;
   } catch {
     if (s === kvm) pauseKvm('结果未知，已暂停。请先检查手机，未自动重试。');
   } finally {
     if (s === kvm) {
       s.writing = kvmToggle.disabled = false;
       kvmHome.disabled = !canHome();
-      if (s.ready) pollKvmFrame();
+      if (s.ready) await pollKvmFrame();
     }
   }
 }
 
 kvmHome.addEventListener('click', () => kvmInput({action:'home'}));
-kvmText.addEventListener('compositionstart', () => { composing = true; });
-kvmText.addEventListener('compositionend', () => { composing = false; });
-kvmSend.addEventListener('click', () => {
-  if (composing || !canInput(kvm?.frame)) return;
-  const text = kvmText.value;
-  // UTF-16 code units, including surrogate pairs. Never send implicit Return.
+for (const field of [kvmText, consoleText]) {
+  field.addEventListener('compositionstart', () => { composing = true; });
+  field.addEventListener('compositionend', () => { composing = false; });
+}
+kvmSend.addEventListener('click', () => sendText(false));
+
+async function sendText(enter) {
+  const s = kvm, field = s.console ? consoleText : kvmText;
+  if (composing || !canInput(s.frame)) return;
+  const text = field.value;
   if (!text.length || text.length > 128 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)) {
     kvmNote.textContent = '请输入 1–128 个 UTF-16 单元，不能含换行、控制符或不完整字符。';
     return;
   }
-  return kvmInput({action:'type', text}, kvm.frame);
-});
+  const generation = s.generation;
+  if (!await kvmInput({action:'type', text}, s.frame) || s !== kvm) return;
+  if (field.value === text) field.value = '';
+  if (enter && s.console) {
+    if (generation !== s.generation || !canInput(s.frame) || downInfo) {
+      kvmNote.textContent = '文字已发送，未发送回车，请检查画面。';
+      return;
+    }
+    await kvmInput({action:'enter'}, s.frame);
+  }
+}
 
 function normCoord(ev) {
   const r = img.getBoundingClientRect();
@@ -416,7 +390,7 @@ function showRipple(px, py) {
 
 stage.addEventListener('pointermove', (ev) => {
   if (ev.target !== img || !img.naturalWidth) return;
-  if (kvm && downInfo?.id === ev.pointerId && !inside(ev, downInfo.bounds)) downInfo = null;
+  if (downInfo?.id === ev.pointerId && !inside(ev, downInfo.bounds)) downInfo = null;
   const c = normCoord(ev);
   hud.textContent = `x: ${c.x}  y: ${c.y}`;
 });
@@ -425,9 +399,9 @@ stage.addEventListener('pointerdown', (ev) => {
   if (ev.target !== img || ev.button !== 0 || downInfo || !img.naturalWidth ||
       img.style.display !== 'block' || performance.now() >= gestureUntil) return;
   const bounds = img.getBoundingClientRect();
-  if (kvm && (!canInput(kvm.frame) || !inside(ev, bounds))) return;
+  if (!canInput(kvm.frame) || !inside(ev, bounds)) return;
   img.setPointerCapture(ev.pointerId);
-  downInfo = { ...normCoord(ev), t: performance.now(), id: ev.pointerId, bounds, frame: kvm?.frame };
+  downInfo = { ...normCoord(ev), t: performance.now(), id: ev.pointerId, bounds, frame: kvm.frame };
 });
 
 for (const event of ['pointercancel', 'lostpointercapture']) {
@@ -441,46 +415,25 @@ stage.addEventListener('pointerup', async (ev) => {
   const start = downInfo;
   downInfo = null;
   if (!img.naturalWidth || performance.now() >= gestureUntil) return;
-  if (kvm) {
-    const bounds = img.getBoundingClientRect();
-    if (!canInput(start.frame) || !inside(ev, bounds) ||
-        ['top','left','width','height'].some(key => bounds[key] !== start.bounds[key])) return;
-  }
+  const bounds = img.getBoundingClientRect();
+  if (!canInput(start.frame) || !inside(ev, bounds) ||
+      ['top','left','width','height'].some(key => bounds[key] !== start.bounds[key])) return;
   const up = normCoord(ev);
   const dt = performance.now() - start.t;
   const dist = Math.hypot(up.x - start.x, up.y - start.y);
   showRipple(up.px, up.py);
   if (dist > 35) {
     const swipe = {action:'swipe', x1:start.x, y1:start.y, x2:up.x, y2:up.y, ms:Math.min(600, Math.max(180, Math.round(dt)))};
-    if (kvm) return kvmInput(swipe, start.frame);
-    await hidAct(swipe);
-  } else if (kvm) {
-    return kvmInput({action:'tap', x:start.x, y:start.y}, start.frame);
-  } else if (dt >= 520) {
-    await hidAct({ action: 'hold', x: start.x, y: start.y, ms: Math.min(2000, Math.round(dt)) });
-  } else {
-    await hidAct({ action: 'tap', x: start.x, y: start.y });
+    return kvmInput(swipe, start.frame);
   }
+  if (dt >= 520) {
+    return kvmInput({action:'hold', x:start.x, y:start.y, ms:Math.min(2000, Math.round(dt))}, start.frame);
+  }
+  return kvmInput({action:'tap', x:start.x, y:start.y}, start.frame);
 });
 
-async function hidAct(payload) {
-  if (kvm || readOnly) return;
-  try {
-    const r = await fetch('/api/hid', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
-    const d = await r.json();
-    if (payload.action === 'type') appendLog(logBox, d.ok ? '[HID] 已发送文字' : '[HID] 文字发送失败');
-    else appendLog(logBox, `[HID] ${d.cmd || payload.action} -> ${d.ok ? 'OK' : 'ERR'} (${d.rtt_ms ?? '-'} ms) ${d.reply || d.error || ''}`);
-    pollStatus();
-  } catch (e) { appendLog(logBox, payload.action === 'type' ? '[HID] 文字发送失败' : `[HID] Error: ${e}`); }
-}
-
-async function sendText(enter) {
-  if (kvm || readOnly) return;
-  const inp = document.getElementById('type-input');
-  const text = inp.value;
-  if (!text) return;
-  inp.value = '';
-  await hidAct({ action: 'type', text, enter });
+function hidAct(payload) {
+  if (kvm.console) return kvmInput(payload, kvm.frame);
 }
 
 async function enableBtPair() {
@@ -624,20 +577,20 @@ let lastEventCount = 0;
 let lastCallLineCount = 0;
 let polling = false, runStop = null, callStop = null;
 async function pollStatus() {
-  if (kvm && !kvm.stopRequested) return pollKvmStatus();
-  const paused = kvm;
+  if (!kvm.console && !kvm.stopRequested) return pollKvmStatus();
+  const session = kvm, revision = session.revision;
   const pending = {run: runStop, call: callStop};
   if (polling) return;
   polling = true;
-  const current = img;
   const started = performance.now();
   try {
     const r = await fetch('/api/status', {signal: AbortSignal.timeout(3000)});
     if (!r.ok) throw Error('status unavailable');
     const d = await r.json();
-    if (paused || kvm) {
-      if (paused && paused === kvm && d.job?.running === false && d.audio?.call?.active === false) {
-        paused.stopRequested = false;
+    if (session !== kvm) return;
+    if (session.paused) {
+      if (d.job?.running === false && d.audio?.call?.active === false) {
+        session.stopRequested = false;
         kvmNote.textContent = '已停止，停止 AI 不会挂断电话，请检查手机后再恢复';
       }
       return;
@@ -652,15 +605,18 @@ async function pollStatus() {
     document.getElementById('bt-name').textContent = bt.name || 'your-linux-host';
 
     showLease(d.lease);
-    if (current === img) updatePreview(ap, !readOnly && d.ready, started);
-
-    const bBle = document.getElementById('b-ble');
-    if (hid.ok && hid.ble_connected) {
-      bBle.className = 'badge ok';
-      bBle.textContent = `BLE HID: 已连 · orient=${hid.orient}`;
-    } else {
-      bBle.className = 'badge err';
-      bBle.textContent = hid.ok ? 'BLE HID: 未连手机' : 'ESP32: 串口未就绪';
+    if (revision === session.revision && !session.writing && !document.hidden) {
+      if (!validToken(d.control_epoch) || performance.now() >= started + 3000) {
+        clearKvmStatus('状态已过期');
+      } else {
+        updateControlStatus({
+          control_epoch:d.control_epoch, ready:d.ready, busy:!!d.job?.running,
+          ble_connected:hid.ok === true && hid.ble_connected === true,
+        }, {
+          ready:ap.has_frame === true && (ap.frame_state === undefined || ap.frame_state === 'live'),
+          connected:ap.airplay_connected, generation:ap.frame_generation, age_ms:ap.frame_age_ms,
+        }, started);
+      }
     }
 
     const bBt = document.getElementById('b-bt');
@@ -714,13 +670,13 @@ async function pollStatus() {
       if (call.active === false) callStop = null;
     }
   } catch (e) {
-    if (!kvm) {
+    if (session === kvm && session.console) {
       for (const id of ['b-bt', 'bt-detail', 'call-badge']) {
         document.getElementById(id).className = 'badge warn';
         document.getElementById(id).textContent = '音频状态未知';
       }
       document.getElementById('btn-call-gate').disabled = true;
-      if (current === img) retirePreview('状态检查失败，正在重试');
+      if (revision === session.revision) clearKvmStatus('状态检查失败，正在重试');
     }
   } finally {
     polling = false;

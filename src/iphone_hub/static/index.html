@@ -37,19 +37,20 @@
         控制蓝牙请连接 <b>iHIDCore-Hub</b>；通话音频透传请在手机蓝牙连接 <b id="bt-name">your-linux-host</b>。
       </div>
     </div>
+    <div role="status" id="kvm-note"></div>
     <div class="row" id="legacy-keys">
       <button onclick="hidAct({action:'home'})">Home</button>
       <button onclick="hidAct({action:'back'})">Back</button>
-      <button onclick="hidAct({action:'key', combo:'cmd+space'})">Spotlight</button>
-      <button onclick="hidAct({action:'key', combo:'enter'})">Enter</button>
-      <button onclick="hidAct({action:'key', combo:'backspace'})">⌫</button>
+      <button onclick="hidAct({action:'spotlight'})">Spotlight</button>
+      <button onclick="hidAct({action:'enter'})">Enter</button>
+      <button onclick="hidAct({action:'backspace'})">⌫</button>
       <button onclick="hidAct({action:'clear'})">清空</button>
       <button onclick="hidAct({action:'auto_orient'})">自动旋转</button>
       <button onclick="hidAct({action:'orient', value:0})">竖屏 0</button>
       <button onclick="hidAct({action:'orient', value:1})">横屏 1</button>
     </div>
     <div class="row" id="legacy-text">
-      <input id="type-input" type="text" style="flex:1" placeholder="直接输入中文 / 日文 / Emoji（经 HID 0x10 绕过输入法直出）" onkeydown="if(event.key==='Enter'){sendText(false);}" />
+      <textarea id="type-input" rows="1" style="flex:1" placeholder="直接输入中文 / 日文 / Emoji（经 HID 0x10 绕过输入法直出）" onkeydown="if(event.key==='Enter' && !event.isComposing){event.preventDefault();sendText(false);}"></textarea>
       <button class="primary" onclick="sendText(false)">发送</button>
       <button onclick="sendText(true)">+Enter</button>
     </div>
@@ -68,7 +69,6 @@
       <button id="kvm-send" class="primary" disabled>发送文字</button>
       <span class="muted">单行，最多 128 个 UTF-16 单元，保留空格</span>
     </div>
-    <div role="status" id="kvm-note"></div>
     <div class="muted">画面失效时暂停点按、拖拽和输入。急停不能撤回已经送达手机的操作，也不保证电话已挂断。</div>
   </section>
 
