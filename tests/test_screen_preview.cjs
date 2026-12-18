@@ -83,98 +83,6 @@ async function page(kvmFetch, runs = []) {
   };
 }
 
-test('one stream through repeated healthy status; no input until loaded; HID loss cancels drag only', async () => {
-  const p = await page(), img = p.img(), url = img.src;
-  assert.match(url, /^\/api\/stream\.mjpg\?/);
-  img.emit('pointerdown'); img.emit('pointerup');
-  img.emit('load');
-  await p.poll(status({airplay_connected: true, has_frame: true})); // MockScreen
-  assert.equal(p.img(), img);
-  assert.equal(img.src, url);
-  assert.equal(img.style.display, 'block');
-  img.emit('pointerdown'); await p.poll(status(live, false));
-  await p.poll(); img.emit('pointerup');
-  img.emit('pointerdown'); img.emit('pointercancel'); img.emit('pointerup');
-  assert.deepEqual(p.posts, []);
-  img.emit('pointerdown'); img.emit('pointerup', {pointerId: 4});
-  assert.deepEqual(p.posts, []);
-  img.emit('pointerup', {clientY: 90});
-  assert.deepEqual(p.posts, [{action: 'swipe', x1: 100, y1: 200, x2: 100, y2: 450, ms: 180}]);
-});
-
-test('untrusted status retires the old image; release after reconnect never replays input', async () => {
-  const p = await page();
-  for (const bad of [
-    status({...live, airplay_connected: false}), status({...live, airplay_connected: null}),
-    status({...live, has_frame: false}), status({...live, frame_state: 'black'}),
-    status({...live, frame_state: 'waiting_new_frame'}), status({...live, frame_age_ms: 3100}),
-    status({...live, frame_age_ms: -10}), {...status(), ok: false},
-    {ok: true, json: async () => { throw Error('network'); }},
-  ]) {
-    const old = p.img(), src = old.src;
-    old.emit('load'); old.emit('pointerdown');
-    await p.poll(bad);
-    assert.equal(old.hasAttribute('src'), false);
-    assert.equal(p.get('offline').style.display, 'block');
-    await p.poll();
-    const fresh = p.img();
-    assert.notEqual(fresh, old); assert.notEqual(fresh.src, src);
-    fresh.emit('load'); old.emit('error'); old.emit('pointerup'); fresh.emit('pointerup');
-    assert.equal(fresh.style.display, 'block');
-    assert.equal(p.img(), fresh); assert.deepEqual(p.posts, []);
-  }
-});
-
-test('image error invalidates an in-flight good poll; only a subsequent poll reconnects', async () => {
-  const p = await page(), old = p.img();
-  old.emit('load'); old.emit('pointerdown');
-  let resolve;
-  const delayed = p.poll(new Promise(r => { resolve = r; }));
-  await p.poll(); assert.equal(p.polls(), 2);
-  old.emit('error');
-  resolve(status()); await delayed;
-  assert.equal(p.img().hasAttribute('src'), false);
-  await p.poll();
-  assert.ok(p.img().src);
-  p.img().emit('load'); p.img().emit('pointerup');
-  assert.deepEqual(p.posts, []);
-});
-
-test('freshness expires even while a status request is stuck', async () => {
-  const p = await page();
-  p.img().emit('load'); p.img().emit('pointerdown');
-  await p.poll(status({...live, frame_age_ms: 2500}));
-  let resolve;
-  const delayed = p.poll(new Promise(r => { resolve = r; }));
-  p.advance(510); p.img().emit('pointerup');
-  resolve(status()); await delayed;
-  assert.equal(p.img().hasAttribute('src'), false);
-  assert.deepEqual(p.posts, []);
-});
-
-test('an observed interruption between healthy polls cannot inherit a gesture', async () => {
-  const p = await page();
-  await p.poll(status({...live, frame_generation: '1797220900000000001'}));
-  const old = p.img();
-  old.emit('load'); old.emit('pointerdown');
-  await p.poll(status({...live, frame_generation: '1797220900000000002'}));
-  assert.notEqual(p.img(), old);
-  assert.equal(old.hasAttribute('src'), false);
-  old.emit('load');
-  assert.equal(p.get('offline').style.display, 'block');
-  p.img().emit('load'); p.img().emit('pointerup');
-  assert.deepEqual(p.posts, []);
-});
-
-test('a stream that never produces its first frame retries even while status stays live', async () => {
-  const p = await page(), old = p.img();
-  p.advance(2000); await p.poll();
-  p.advance(1010); await p.poll();
-  assert.notEqual(p.img(), old);
-  assert.equal(old.hasAttribute('src'), false);
-  assert.ok(p.img().src);
-});
-
 // Same embedded script and pointer handlers. Fake only network, image decoding,
 // layout, object URLs and the clock. No SDK, model key, hardware or browser.
 const tick = () => new Promise(setImmediate);
@@ -209,6 +117,7 @@ async function manual(auto = true) {
       api.stops.push(body);
       return api.stop ?? json({ok:true, control_epoch:epoch2});
     }
+    assert.equal(path, '/api/kvm/input');
     api.inputs.push(body);
     return api.reply ?? json({ok:true, action:body.action, outcome_unknown:false});
   });
@@ -216,6 +125,110 @@ async function manual(auto = true) {
   if (auto) await click('toggle');
   return Object.assign(p, {api, click, frame:() => p.ctx.pollKvmFrame(), refresh:async () => { await p.poll(); await tick(); }});
 }
+
+const consoleStatus = (screen = {}, extra = {}) => json({
+  screen:{...live, frame_generation:'15', ...screen}, ready:true, control_epoch:epoch,
+  hid:{ok:true, ble_connected:true}, ...extra,
+});
+async function consolePage() {
+  const p = await manual(false);
+  await p.poll(consoleStatus());
+  await tick();
+  return p;
+}
+
+test('default console pins the displayed ticket for tap, swipe, hold and quick actions', async () => {
+  const p = await consolePage(), {api} = p;
+  assert.doesNotMatch(script, /\/api\/hid|\/api\/stream\.mjpg/);
+  for (const [duration, y, action] of [
+    [40, 40, {action:'tap', x:100, y:200}],
+    [320, 160, {action:'swipe', x1:100, y1:200, x2:100, y2:800, ms:320}],
+    [800, 40, {action:'hold', x:100, y:200, ms:800}],
+  ]) {
+    const img = p.img(), id = api.serial;
+    img.emit('pointerdown'); await p.frame();
+    assert.equal(p.img(), img);
+    p.advance(duration); img.emit('pointerup', {clientY:y}); await tick();
+    assert.deepEqual(api.inputs.at(-1), {...action, frame_id:id.toString(16).padStart(32,'0'), control_epoch:epoch});
+  }
+  const buttons = [...html.matchAll(/onclick="hidAct\(([^"]+)\)"/g)];
+  assert.equal(buttons.length, 9);
+  for (const [, source] of buttons) {
+    const action = vm.runInNewContext('(' + source + ')');
+    const frame_id = api.serial.toString(16).padStart(32,'0');
+    await p.ctx.hidAct(action);
+    assert.deepEqual(api.inputs.at(-1), {...action, frame_id, control_epoch:epoch});
+  }
+  assert.ok(api.reads.filter(([path]) => path.endsWith('/frame')).every(([,opts]) => opts.headers['X-Ticket-Pool'] === 'web'));
+  assert.deepEqual(p.posts, []);
+});
+
+test('default text validates before dispatch and Enter needs a second displayed ticket', async () => {
+  const p = await consolePage(), field = p.get('type-input');
+  assert.match(html, /<textarea id="type-input"/);
+  for (const invalid of ['hello\nworld', '\r', '\t', '\u2028', 'x'.repeat(129)]) {
+    field.value = invalid;
+    await p.ctx.sendText(true);
+  }
+  assert.deepEqual(p.api.inputs, []);
+  field.value = 'hello';
+  await p.ctx.sendText(true);
+  assert.deepEqual(p.api.inputs, [
+    {action:'type', text:'hello', frame_id:'1'.padStart(32,'0'), control_epoch:epoch},
+    {action:'enter', frame_id:'2'.padStart(32,'0'), control_epoch:epoch},
+  ]);
+  assert.equal(field.value, '');
+  field.value = 'again';
+  p.api.headers = {'X-Frame-Generation':'16'};
+  await p.ctx.sendText(true);
+  assert.equal(p.api.inputs.length, 3);
+  assert.equal(p.api.inputs.at(-1).action, 'type');
+  assert.deepEqual(p.posts, []);
+});
+
+test('stop or epoch change between default text and Enter withholds the key', async () => {
+  for (const stop of [true, false]) {
+    const p = await consolePage(), write = deferred();
+    p.api.reply = write.promise;
+    p.get('type-input').value = 'hello';
+    const sending = p.ctx.sendText(true);
+    if (stop) await p.click('stop');
+    else p.api.headers = {'X-Control-Epoch':epoch2};
+    write.resolve(json({ok:true, action:'type', outcome_unknown:false}));
+    await sending;
+    assert.deepEqual(p.api.inputs.map(x => x.action), ['type']);
+    assert.equal(p.urls.size, 0);
+  }
+});
+
+test('default preview rejects stale, disconnected, hidden, stopped and superseded input', async () => {
+  const p = await consolePage();
+  for (const bad of [
+    consoleStatus({airplay_connected:false}), consoleStatus({has_frame:false}),
+    consoleStatus({frame_state:'black'}), consoleStatus({frame_state:'waiting_new_frame'}),
+    consoleStatus({frame_age_ms:-1}), consoleStatus({frame_age_ms:3100}),
+    consoleStatus({frame_generation:'16'}), consoleStatus({}, {ready:false}),
+    consoleStatus({}, {lease:{read_only:true,label:'view'}}), {ok:false},
+  ]) {
+    const old = p.img();
+    old.emit('pointerdown');
+    await p.poll(bad); await tick();
+    await p.ctx.hidAct({action:'home'});
+    await p.poll(consoleStatus()); await tick();
+    old.emit('pointerup'); p.img().emit('pointerup');
+  }
+  p.img().emit('pointerdown');
+  const wait = deferred(), pending = p.poll(wait.promise);
+  p.advance(3001); p.img().emit('pointerup');
+  wait.resolve(consoleStatus()); await pending;
+  assert.equal(p.urls.size, 0);
+  await p.poll(consoleStatus()); await tick();
+  p.visibility(true); await p.ctx.hidAct({action:'home'});
+  p.visibility(false); await tick();
+  await p.click('stop'); await p.ctx.hidAct({action:'home'});
+  assert.deepEqual(p.api.inputs, []);
+  assert.deepEqual(p.posts, []);
+});
 
 test('zero-key manual entry binds gestures to the displayed JPEG, never legacy HID or the next ticket', async () => {
   const p = await manual(), {api} = p;
@@ -240,7 +253,7 @@ test('zero-key manual entry binds gestures to the displayed JPEG, never legacy H
   assert.ok(api.reads.every(([path, opts]) => !path.includes('?') && opts.signal && opts.redirect === 'error'));
   await p.click('toggle');
   assert.equal(p.urls.size, 0);
-  assert.match(p.img().src, /^\/api\/stream\.mjpg/);
+  assert.equal(p.img().hasAttribute('src'), false);
 });
 
 test('0x10 preserves whitespace, Chinese, Emoji and IME; rejects controls, invalid Unicode and oversized text without echo', async () => {

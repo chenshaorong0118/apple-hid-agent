@@ -190,7 +190,8 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 return
             try:
                 if self.command == "GET" and path == "/api/kvm/frame":
-                    jpg, headers = controller.manual.frame()
+                    pool = "web" if self.headers.get("X-Ticket-Pool") == "web" else "control"
+                    jpg, headers = controller.manual.frame(pool=pool)
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "image/jpeg")
                     self.send_header("Cache-Control", "no-store")

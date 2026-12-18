@@ -485,3 +485,82 @@ def test_read_only_lease_blocks_legacy_routes_and_unrestricted_input(hub):
         assert not hub._hid.history
         assert request("/api/kvm/stop", {})[2]["device_hangup_requested"] is False
         assert "lease" not in request("/api/status")[2]
+
+
+@pytest.mark.parametrize("text", ["hello\nworld", "\r", "a\0b", "\t", "\x85", "\u2028", "\u2029",
+                                  "\ud800", "😀" * 65, "中" * 400, None])
+def test_legacy_type_rejects_invalid_text_before_writing(hub, text):
+    with serving(hub) as request, patch.object(hub._hid, "type_text") as write, patch.object(hub._hid, "key") as key:
+        result = request("/api/hid", {"action": "type", "text": text, "enter": True})[2]
+        assert not result["ok"] and "single-line" in result["error"]
+        write.assert_not_called()
+        key.assert_not_called()
+
+
+@pytest.mark.parametrize("interrupt", [None, "generation", "stop"])
+def test_legacy_type_separate_enter(hub, interrupt):
+    write = hub._hid.type_text
+
+    def type_text(text):
+        result = write(text)
+        if interrupt == "stop":
+            hub.manual.stop()
+        elif interrupt == "generation":
+            hub._screen.status = Mock(return_value={**hub._screen.status(), "frame_generation": "1"})
+        return result
+
+    with serving(hub) as request, patch.object(hub._hid, "type_text", type_text):
+        result = request("/api/hid", {"action": "type", "text": "hello", "enter": True})[2]
+        assert result["ok"] is (interrupt is None)
+        assert hub._hid.history == (["w:hello"] if interrupt else ["w:hello", "key enter"])
+
+
+def test_preview_pool_is_bounded_and_cannot_evict_control(hub):
+    with serving(hub) as request:
+        def observe(**headers):
+            return ticket(request("/api/kvm/frame", **headers)[1])
+
+        control = observe()
+        previews = [observe(**{"X-Ticket-Pool": "web"}) for _ in range(72)]
+        with pytest.raises(ControlDenied):
+            hub.manual.execute({**previews[0], "action": "enter"})
+        assert hub.manual.execute({**control, "action": "enter"})["ok"]
+        with pytest.raises(ControlDenied):
+            hub.manual.execute({**previews[-1], "action": "enter"})
+        for stop in (False, True):
+            pair = [observe(), observe(**{"X-Ticket-Pool": "web"})]
+            if stop:
+                hub.manual.stop()
+            else:
+                assert hub.manual.execute({**pair[1], "action": "hold", "x": 10, "y": 20, "ms": 2000})["ok"]
+            for old in pair:
+                with pytest.raises(ControlDenied, match="consumed"):
+                    hub.manual.execute({**old, "control_epoch": hub.manual.epoch, "action": "enter"})
+
+
+@pytest.mark.parametrize("bad", [
+    {"action": "hold", "x": 1, "y": 1, "ms": ms} for ms in (9, 2001, True, 10.0, None)
+] + [{"action": "enter", "combo": "tab"}, {"action": "key", "combo": "tab"},
+     {"action": "orient", "value": 4}, {"action": "spotlight", "combo": "other"}])
+def test_strict_console_commands(hub, bad):
+    with pytest.raises(ValueError):
+        hub.manual.execute({**ticket(hub.manual.frame()[1]), **bad})
+    assert not hub._hid.history
+
+
+def test_console_shortcuts_require_a_fresh_displayed_frame(hub):
+    with serving(hub) as request:
+        epoch = request("/api/status")[2]["control_epoch"]
+        for command in [
+            {"action": "home"}, {"action": "back"}, {"action": "spotlight"}, {"action": "enter"},
+            {"action": "backspace"}, {"action": "clear"}, {"action": "orient", "value": 1},
+            {"action": "auto_orient"}, {"action": "hold", "x": 0, "y": 1000, "ms": 10},
+        ]:
+            headers = request("/api/kvm/frame", **{"X-Ticket-Pool": "web"})[1]
+            assert headers["X-Control-Epoch"] == epoch
+            payload = {**ticket(headers), **command}
+            assert request("/api/kvm/input", payload)[2]["ok"]
+            assert request("/api/kvm/input", payload)[0] == 409
+        assert hub._hid.orient == 0
+        assert len(hub._hid.history) == 9
+        assert hub._hid.history[2:5] == ["key cmd+space", "key enter", "key backspace"]

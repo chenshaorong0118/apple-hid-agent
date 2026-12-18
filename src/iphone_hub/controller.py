@@ -23,7 +23,7 @@ from .controller_call import ControllerCall, _voice_write as _voice_write
 from .decisions import LunaDecisionJev
 from .hid import MockHID, SerialHID
 from .loop import AgentLoop, LoopConfig
-from .manual_control import ControlDenied, ManualControl
+from .manual_control import ControlDenied, ManualControl, valid_text
 from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
 from .screen import (
     MAX_FRAME_AGE_S as MAX_FRAME_AGE_S, MockScreen, ScreenUnavailable, UxPlayScreen,
@@ -156,6 +156,7 @@ class HubController(ControllerCall):
         return {
             **({"lease": lease} if lease else {}),
             "screen": screen_st,
+            "control_epoch": self.manual.epoch,
             "hid": hid_st,
             "ready": bool(screen_st.get("airplay_connected") is True and screen_st.get("has_frame") is True
                           and hid_st.get("ble_connected")),
@@ -241,7 +242,9 @@ class HubController(ControllerCall):
                 int(payload.get("ms", 360)),
             )
         elif action == "type":
-            text = str(payload.get("text", ""))
+            text = payload.get("text")
+            if not valid_text(text):
+                return {"ok": False, "error": "Expected single-line text (1-128 UTF-16 units, no controls)"}
             res = hid.type_text(text)
             if res.ok and payload.get("enter"):
                 try:

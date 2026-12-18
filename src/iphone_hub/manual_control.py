@@ -47,7 +47,7 @@ def valid_text(text: object) -> bool:
 def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
     action = payload.get("action")
     expected = {"action", "control_epoch"}
-    if action != "home":
+    if action != "home" or "frame_id" in payload:
         expected.add("frame_id")
     if not all(isinstance(payload.get(k), str) and payload[k] for k in expected):
         raise ValueError
@@ -61,6 +61,8 @@ def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
 
     if action == "tap":
         args = number("x"), number("y"), number("hold_ms", HOLD_MIN_MS, HOLD_MAX_MS, 45)
+    elif action == "hold":
+        args = number("x"), number("y"), number("ms", HOLD_MIN_MS, GESTURE_MAX_MS)
     elif action == "swipe":
         args = (number("x1"), number("y1"), number("x2"), number("y2"),
                 number("ms", GESTURE_MIN_MS, GESTURE_MAX_MS, 260))
@@ -73,7 +75,9 @@ def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
     elif action == "type" and valid_text(payload.get("text")):
         expected.add("text")
         args = (payload["text"],)
-    elif action == "home":
+    elif action == "orient":
+        args = (number("value", 0, 3),)
+    elif action in ("home", "enter", "back", "clear", "spotlight", "backspace", "auto_orient"):
         args = ()
     else:
         raise ValueError
@@ -137,6 +141,7 @@ class ManualControl:
         self._epoch = secrets.token_hex(16)
         self._revision = 0
         self._tickets: dict[str, _Ticket] = {}
+        self._web_tickets: dict[str, _Ticket] = {}
         self._after_unknown_ns = 0
         self._writing = False
         self._stopping = 0
@@ -151,6 +156,7 @@ class ManualControl:
 
     def _retire(self) -> None:
         self._tickets.clear()
+        self._web_tickets.clear()
         self._revision += 1  # Also retire concurrent frame reads that haven't finished yet.
 
     def admit_run_locked(self) -> bool:
@@ -175,7 +181,7 @@ class ManualControl:
                 raise ControlDenied("Controller busy; input not queued")
             if epoch is not None and epoch != self._epoch:
                 raise ControlDenied("Control stopped; refresh status")
-            ticket = self._tickets.get(frame_id) if frame_id is not None else None
+            ticket = (self._tickets.get(frame_id) or self._web_tickets.get(frame_id)) if frame_id is not None else None
             if frame_id is not None and ticket is None:
                 raise ControlDenied("Invalid or consumed frame; observe again")
             self._writing = True
@@ -248,7 +254,10 @@ class ManualControl:
     def _current(self, ticket: _Ticket) -> bool:
         return getattr(self._hub._screen, "observed_generation", ticket.generation) == ticket.generation
 
-    def frame(self) -> tuple[bytes, dict[str, str]]:
+    def frame(self, pool: str = "control") -> tuple[bytes, dict[str, str]]:
+        if pool not in ("web", "control"):
+            raise ValueError
+        tickets = self._web_tickets if pool == "web" else self._tickets
         with self._lock:
             self._hub.lease.status_locked()
             if self._busy():
@@ -262,9 +271,9 @@ class ManualControl:
             age = time.time_ns() - ticket.mtime_ns
             if self._revision != revision or not self._current(ticket) or not 0 <= age <= _MAX_AGE_NS:
                 raise ControlDenied("Observation invalidated; observe again")
-            if len(self._tickets) >= _MAX_TICKETS:
-                del self._tickets[next(iter(self._tickets))]
-            self._tickets[frame_id] = ticket
+            if len(tickets) >= _MAX_TICKETS:
+                del tickets[next(iter(tickets))]
+            tickets[frame_id] = ticket
             return frame.raw, {
                 "X-Frame-Id": frame_id, "X-Control-Epoch": self._epoch,
                 "X-Frame-Generation": ticket.generation, "X-Frame-Age-Ms": str((age + 999999) // 1000000),
@@ -285,7 +294,7 @@ class ManualControl:
         frame = None
         if ticket is not None:
             orient = st.get("orient")
-            if action != "type" and (type(orient) is not int or not 0 <= orient <= 3 or
+            if action in ("tap", "hold", "swipe", "pinch") and (type(orient) is not int or not 0 <= orient <= 3 or
                                      (orient in (1, 3)) != (ticket.width > ticket.height)):
                 raise ControlDenied("HID orientation mismatch; align and observe again")
             frame = self._read_frame(deadline)
@@ -296,7 +305,13 @@ class ManualControl:
     def _dispatch(self, hid: HIDActuator, action: str, args: tuple) -> dict[str, Any]:
         # Admission is committed at the caller's last check. Stop cannot recall an in-flight write.
         try:
-            result = getattr(hid, "type_text" if action == "type" else action)(*args)
+            keys = {"enter": "enter", "spotlight": "cmd+space", "backspace": "backspace"}
+            if action in keys:
+                result = hid.key(keys[action])
+            elif action in ("orient", "auto_orient"):
+                result = hid.set_orient(*args)
+            else:
+                result = getattr(hid, "type_text" if action == "type" else action)(*args)
             unknown = result.outcome_unknown is not False
             ok = result.ok is True and not unknown
         except Exception:
@@ -357,6 +372,10 @@ class ManualControl:
         action, args = _command(payload)
         with self.reserve(payload["control_epoch"], payload.get("frame_id")) as (epoch, ticket):
             hid, sample = self._prepare(action, ticket)
+            if action == "auto_orient":
+                assert ticket is not None
+                landscape = self._hub.cfg.landscape_orient
+                args = ((landscape if landscape in (1, 3) else 1) if ticket.width > ticket.height else 0,)
             observe = payload.get("return_screen", False)
             # Do not require a live screen to send Home, including a wake attempt.
             generation = ticket.generation if ticket else "0"
