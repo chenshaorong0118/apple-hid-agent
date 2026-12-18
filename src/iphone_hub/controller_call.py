@@ -135,27 +135,27 @@ class ControllerCall:
         brief = brief.strip()
         if not brief:
             return {"ok": False, "error": "请填写通话任务说明 (brief)"}
-        if not self.cfg.openai_api_key and not self.mock:
-            return {"ok": False, "error": "OPENAI_API_KEY 未配置"}
-
         with self._call_lock:
+            call_cfg = self.cfg.snapshot()
+            if not call_cfg.openai_api_key and not self.mock:
+                return {"ok": False, "error": "OPENAI_API_KEY 未配置"}
             if self._call is not None and self._call.snapshot().get("active"):
                 return {"ok": False, "error": "已有正在进行的 AI 语音通话，请先结束当前通话"}
             self._call_events.clear()
             vcfg = controller.VoiceCallConfig(
                 brief=brief,
-                api_key=self.cfg.openai_api_key,
-                base_url=self.cfg.openai_base_url,
-                model=self.cfg.voice_model,
-                voice=(voice or self.cfg.voice_name),
-                language=self.cfg.voice_language,
-                web_search_enabled=self.cfg.voice_web_search if web_search is None else bool(web_search),
-                search_model=self.cfg.voice_search_model,
-                audio_mode=(audio_mode or self.cfg.audio_mode),
+                api_key=call_cfg.openai_api_key,
+                base_url=call_cfg.openai_base_url,
+                model=call_cfg.voice_model,
+                voice=(voice or call_cfg.voice_name),
+                language=call_cfg.voice_language,
+                web_search_enabled=call_cfg.voice_web_search if web_search is None else bool(web_search),
+                search_model=call_cfg.voice_search_model,
+                audio_mode=(audio_mode or call_cfg.audio_mode),
                 wait_for_answer=bool(wait_for_answer),
                 ai_speak_first=bool(ai_speak_first),
                 target=target.strip(),
-                runs_dir=self.cfg.runs_dir,
+                runs_dir=call_cfg.runs_dir,
             )
 
             def _on_call_ev(ev: dict[str, Any]) -> None:

@@ -46,10 +46,18 @@ test('Quick Setup saves Grid overrides and never resubmits a saved key', async (
     openai_grid_base_url:'https://vision.invalid/v1', openai_grid_model:'vendor/vision',
     openai_grid_api_key:'GRID_SENTINEL'});
   assert.equal(field('setup-grid-key').value, '');
+  settings.cleared_keys = ['openai_grid_api_key'];
+  settings.openai_grid_key_configured = false;
   field('setup-grid-url').value = '';
   await field('setup-save').click();
   assert.equal(requests[1].openai_grid_base_url, '');
   assert.ok(!('openai_grid_api_key' in requests[1]));
+  assert.match(field('setup-result').textContent, /旧 Key 已清除.*请填写新 Key/);
+  settings.openai_grid_key_configured = true;
+  field('setup-grid-url').value = 'http://localhost:11434/v1';
+  await field('setup-save').click();
+  assert.match(field('setup-result').textContent, /旧 Key 已清除/);
+  assert.doesNotMatch(field('setup-result').textContent, /请填写新 Key/);
 });
 
 test('Quick Setup keeps saved keys blank and submits only new keys', async () => {

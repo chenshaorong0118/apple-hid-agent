@@ -13,7 +13,7 @@ from openai import OpenAI
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from .brain import BrainReply, ParsedAction, VISION_SYSTEM_PROMPT
-from .config import Config
+from .config import Config, resolve_openai_grid
 from .provider_http import GeminiContent, endpoint, validate_model
 from .screen import draw_coord_grid, encode_jpeg
 from .text_live import Gemini
@@ -133,11 +133,10 @@ def _json_schema(value):
 
 class OpenAIGridBrain(_GridBrain):
     def __init__(self, cfg: Config):
-        base_url = cfg.openai_grid_base_url or cfg.openai_base_url or "https://api.openai.com/v1"
+        base_url, api_key = resolve_openai_grid(cfg)
         endpoint(base_url)
-        if not cfg.openai_grid_key_configured:
+        if not api_key:
             raise RuntimeError("OPENAI_GRID_API_KEY or OPENAI_API_KEY is required for OpenAI Grid")
-        api_key = cfg.openai_grid_api_key or cfg.openai_api_key or "local-no-key"
         self.model = cfg.openai_grid_model or cfg.fast_model
         self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=30)
 

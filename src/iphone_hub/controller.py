@@ -107,10 +107,11 @@ class HubController(ControllerCall):
         self._dial_run_id: str | None = None
         self._call_events: deque[dict[str, Any]] = deque(maxlen=200)
 
-    def _get_hid(self) -> HIDActuator:
+    def _get_hid(self, cfg: Config | None = None) -> HIDActuator:
         with self._hid_lock:
             if self._hid is None:
-                self._hid = MockHID() if self.mock else SerialHID(port=self.cfg.serial_port, baud=self.cfg.serial_baud)
+                cfg = cfg or self.cfg
+                self._hid = MockHID() if self.mock else SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
             return self._hid
 
     def _get_tree_builder(self) -> UITreeBuilder:
@@ -275,10 +276,11 @@ class HubController(ControllerCall):
         with self._job_lock:
             if not self.manual.admit_run_locked():
                 return {"ok": False, "error": "An agent run or manual input is already in progress"}
+            run_cfg = self.cfg.snapshot()
             stop_event = threading.Event()
             self._stop_event = stop_event
             self._events.clear()
-            logger = _dependency("RunLogger")(self.cfg.runs_dir, goal=goal)
+            logger = _dependency("RunLogger")(run_cfg.runs_dir, goal=goal)
             self._job_state = {
                 "running": True,
                 "run_id": logger.run_id,
@@ -301,14 +303,14 @@ class HubController(ControllerCall):
 
         def _worker() -> None:
             try:
-                hid = self._get_hid()
+                hid = self._get_hid(run_cfg)
                 if not self.mock:
                     hid_info = hid.status_info()
                     if not hid_info.get("ble_connected"):
                         raise RuntimeError("ESP32-S3 未通过蓝牙连接到手机/iPad（请在设备蓝牙设置里连接 iHIDCore-Hub）")
 
                 use_brain, use_jev_obj, use_ocr = make_backends(
-                    self.cfg, use_jev=use_jev, auto_dial=bool(call_id), brain=brain, jev=jev,
+                    run_cfg, use_jev=use_jev, auto_dial=bool(call_id), brain=brain, jev=jev,
                     openai_brain=OpenAIBrain, luna=LunaDecisionJev,
                 )
 
@@ -320,14 +322,14 @@ class HubController(ControllerCall):
                     logger=logger,
                     cfg=LoopConfig(
                         use_ocr=use_ocr,
-                        fast_settle=self.cfg.fast_settle_enabled or not use_ocr,
-                        save_debug_frames=self.cfg.save_debug_frames,
+                        fast_settle=run_cfg.fast_settle_enabled or not use_ocr,
+                        save_debug_frames=run_cfg.save_debug_frames,
                         max_steps=max(1, min(60, int(max_steps))),
-                        screen_width=self.cfg.screen_width,
-                        safety_confirm=self.cfg.safety_confirm if safety_confirm is None else bool(safety_confirm),
-                        auto_orient=self.cfg.auto_orient,
-                        landscape_orient=self.cfg.landscape_orient,
-                        action_cache_enabled=call_id is None and self.cfg.action_cache_enabled is True,
+                        screen_width=run_cfg.screen_width,
+                        safety_confirm=run_cfg.safety_confirm if safety_confirm is None else bool(safety_confirm),
+                        auto_orient=run_cfg.auto_orient,
+                        landscape_orient=run_cfg.landscape_orient,
+                        action_cache_enabled=call_id is None and run_cfg.action_cache_enabled is True,
                     ),
                     jev=use_jev_obj,
                     stop_event=stop_event,

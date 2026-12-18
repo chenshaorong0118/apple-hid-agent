@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+import threading
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,15 +15,39 @@ OCR_BACKENDS = {"openai_ocr", "gemini_ocr"}
 VISION_BACKENDS = {"live", "flash_grid", "openai_grid"}
 DECISIONS_PROVIDERS = {"auto", "openai", "gemini", "jev", "none"}
 THINKING_LEVELS = {"", "MINIMAL", "LOW", "MEDIUM", "HIGH"}
+OPENAI_URL = "https://api.openai.com/v1"
 GEMINI_URL = "https://generativelanguage.googleapis.com"
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
+
+
+# Settings writes also update process-wide environment variables.
+CONFIG_LOCK = threading.RLock()
+
+
+def origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    port = parts.port if parts.port is not None else (443 if parts.scheme == "https" else 80)
+    return parts.scheme, parts.hostname or "", port
+
+
+def resolve_openai_grid(cfg: Config) -> tuple[str, str]:
+    base = cfg.openai_base_url or OPENAI_URL
+    url = cfg.openai_grid_base_url or base
+    if cfg.openai_grid_api_key:
+        return url, cfg.openai_grid_api_key
+    target = origin(url)
+    if target[1] in {"127.0.0.1", "localhost", "::1"}:
+        return url, "local-no-key"
+    if cfg.openai_grid_base_url and target != origin(base):
+        raise RuntimeError("OPENAI_GRID_API_KEY is required for a custom OPENAI_GRID_BASE_URL")
+    return url, cfg.openai_api_key
 
 
 def resolve_jev_key(key: str, url: str, provider: str) -> str:
     if key:
         return key
     host = urlsplit(url).hostname or ""
-    if provider == "jev" or host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
         return os.getenv("OPENROUTER_API_KEY", "").strip()
     return ""
 
@@ -82,13 +107,15 @@ class Config:
     jev_base_url: str = JEV_URL
     jev_model: str = "~typesafe/jev-latest"
 
+    def snapshot(self) -> Config:
+        with CONFIG_LOCK:
+            return replace(self)
+
     @property
     def openai_grid_key_configured(self) -> bool:
-        if self.openai_grid_api_key or self.openai_api_key:
-            return True
         try:
-            return urlsplit(self.openai_grid_base_url).hostname in {"127.0.0.1", "localhost", "::1"}
-        except ValueError:
+            return bool(resolve_openai_grid(self)[1])
+        except (RuntimeError, ValueError):
             return False
 
     def public_value(self, value: str) -> str:
@@ -136,7 +163,7 @@ class Config:
             jev_base_url=jev_url,
             jev_api_key=resolve_jev_key(os.getenv("JEV_API_KEY", "").strip(), jev_url, provider),
             jev_model=os.getenv("JEV_MODEL", "").strip() or cls.jev_model,
-            gemini_api_key=(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip(),
+            gemini_api_key=(os.getenv("GEMINI_API_KEY", os.getenv("GOOGLE_API_KEY", ""))).strip(),
             vision_backend=os.getenv("VISION_BACKEND", "openai_ocr").strip().lower(),
             live_model=os.getenv("LIVE_MODEL", "gemini-4-live"),
             live_media_resolution=os.getenv("LIVE_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),
