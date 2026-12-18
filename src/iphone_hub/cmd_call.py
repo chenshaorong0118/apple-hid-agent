@@ -4,7 +4,9 @@ import argparse
 import json
 import sys
 import time
+from urllib.parse import urlencode
 
+from .cmd_agent import _new_entries
 from .config import Config
 
 
@@ -41,31 +43,42 @@ def cmd_call(args: argparse.Namespace, cfg: Config) -> int:
     if not res.get("ok"):
         print(f"Error: {res.get('error')}", file=sys.stderr)
         return 1
-    print(f"[call] Started {res['call_id']} ({res['voice_model']}, audio={res['audio_mode']}, web_search={res['web_search']})", flush=True)
+    call_id = res.get("call_id")
+    if not call_id:
+        print("Daemon returned no call ID", file=sys.stderr)
+        return 1
+    print(f"[call] Started {call_id} ({res['voice_model']}, audio={res['audio_mode']}, web_search={res['web_search']})", flush=True)
     if args.detach:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
-    seen = 0
+    path = "/api/audio/status?" + urlencode({"call_id": call_id})
+    last_seq = 0
+    last_contact = time.monotonic()
     try:
         while True:
             time.sleep(0.8)
-            au = cli._daemon_request(cfg, "/api/audio/status", timeout=3.0)
+            au = cli._daemon_request(cfg, path, timeout=3.0)
             if not au:
+                if time.monotonic() - last_contact >= 15:
+                    print("Daemon disconnected for 15 seconds", file=sys.stderr)
+                    return 1
                 continue
+            last_contact = time.monotonic()
             if au.get("error"):
                 print(f"Error (daemon): {au['error']}", file=sys.stderr)
                 return 1
             call = au.get("call") or {}
-            tr = call.get("transcript") or []
-            for item in tr[seen:]:
+            if call.get("call_id") != call_id:
+                print(f"Call {call_id} no longer available", file=sys.stderr)
+                return 1
+            for last_seq, item in _new_entries(call.get("transcript") or [], last_seq):
                 print(f"  [{item.get('role')}] {item.get('text')}", flush=True)
-            seen = len(tr)
             if not call.get("active"):
-                print(json.dumps(call, ensure_ascii=False, indent=2))
+                print(json.dumps({k: v for k, v in call.items() if k != "transcript"}, ensure_ascii=False, indent=2))
                 return 0 if call.get("state") == "ended" else 1
     except KeyboardInterrupt:
         print("\n[call] Stopping AI voice session...", file=sys.stderr)
-        cli._daemon_request(cfg, "/api/call/stop", payload={}, timeout=3.0)
+        cli._daemon_request(cfg, "/api/call/stop", payload={"call_id": call_id}, timeout=3.0)
         return 130
 
 

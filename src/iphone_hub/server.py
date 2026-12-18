@@ -263,11 +263,13 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 return
 
             if path == "/api/status":
-                self._send_json(controller.get_status())
+                query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                self._send_json(controller.get_status(run_id=query.get("run_id", [None])[0]))
                 return
 
             if path == "/api/audio/status":
-                self._send_json(controller.get_audio_status())
+                query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                self._send_json(controller.get_audio_status(call_id=query.get("call_id", [None])[0]))
                 return
 
             if path == "/api/runs":
@@ -355,7 +357,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 return
 
             if path == "/api/stop":
-                self._send_json(controller.stop_run())
+                self._send_json(controller.stop_run(run_id=payload.get("run_id")))
                 return
 
             if path in {"/api/audio/bt-pair", "/api/audio/bt-route", "/api/audio/search-test"}:
@@ -397,6 +399,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                     controller.stop_call(
                         str(payload.get("reason", "stopped_by_user")),
                         hangup_device=bool(payload.get("hangup_device", False)),
+                        call_id=payload.get("call_id"),
                     )
                 )
                 return

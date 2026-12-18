@@ -99,7 +99,7 @@ def test_read_only_rejects_voice_before_stopping_ai_or_hanging_up(hub):
     assert hub.manual.epoch == epoch  # Must not lose an active voice session's callback fence.
     assert hub.stop_call()["ok"]
     acquire(hub)
-    with patch.object(hub._call, "stop") as stop, patch.object(hub, "_hangup") as tap:
+    with patch.object(hub._call, "request_stop") as stop, patch.object(hub, "_hangup") as tap:
         for response in (hub.stop_call(), hub.stop_call(hangup_device=True),
                          hub.nudge_call("hi"), hub.open_call_gate(), hub.dtmf_call("5"),
                          hub.start_call(brief="test", auto_dial=False)):
@@ -108,7 +108,7 @@ def test_read_only_rejects_voice_before_stopping_ai_or_hanging_up(hub):
         stop.assert_not_called()
         result = hub.manual.stop()
         assert result["ok"] and not result["device_hangup_requested"]
-        stop.assert_called_once_with(reason="manual_stop")
+        stop.assert_called_once_with("manual_stop")
         tap.assert_not_called()
     assert not hub._hid.history and "lease" not in hub.manual.status()
 

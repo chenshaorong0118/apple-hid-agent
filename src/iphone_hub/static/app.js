@@ -354,7 +354,8 @@ byId('kvm-stop').addEventListener('click', async () => {
   } catch {}
   if (kvm === paused) {
     if (confirmed) showLease(null);
-    kvmNote.textContent = confirmed ? '已急停，请检查手机后再恢复' : '本页已暂停，无法确认设备急停，请检查手机';
+    paused.stopRequested = confirmed;
+    kvmNote.textContent = confirmed ? '已请求停止，停止 AI 不会挂断电话' : '本页已暂停，无法确认设备急停，请检查手机';
     kvmToggle.disabled = false;
   }
 });
@@ -529,7 +530,11 @@ async function startCall() {
 }
 
 async function stopCall(hangup) {
-  await fetch('/api/call/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({hangup_device: !!hangup}) });
+  const response = await fetch('/api/call/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({hangup_device: !!hangup}) });
+  if (response.ok && (await response.json()).ok) {
+    callStop = {};
+    appendLog(callLog, '已请求停止，停止 AI 不会挂断电话');
+  }
   pollStatus();
 }
 
@@ -580,7 +585,11 @@ async function startRun() {
 }
 
 async function stopRun() {
-  await fetch('/api/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  const response = await fetch('/api/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  if (response.ok && (await response.json()).ok) {
+    runStop = {};
+    appendLog(logBox, '已请求停止');
+  }
   pollStatus();
 }
 
@@ -613,9 +622,11 @@ function formatTranscript(item) {
 
 let lastEventCount = 0;
 let lastCallLineCount = 0;
-let polling = false;
+let polling = false, runStop = null, callStop = null;
 async function pollStatus() {
-  if (kvm) return pollKvmStatus();
+  if (kvm && !kvm.stopRequested) return pollKvmStatus();
+  const paused = kvm;
+  const pending = {run: runStop, call: callStop};
   if (polling) return;
   polling = true;
   const current = img;
@@ -624,7 +635,13 @@ async function pollStatus() {
     const r = await fetch('/api/status', {signal: AbortSignal.timeout(3000)});
     if (!r.ok) throw Error('status unavailable');
     const d = await r.json();
-    if (kvm) return;
+    if (paused || kvm) {
+      if (paused && paused === kvm && d.job?.running === false && d.audio?.call?.active === false) {
+        paused.stopRequested = false;
+        kvmNote.textContent = '已停止，停止 AI 不会挂断电话，请检查手机后再恢复';
+      }
+      return;
+    }
     const ap = d.screen || {};
     const hid = d.hid || {};
     const audio = d.audio || {};
@@ -687,6 +704,14 @@ async function pollStatus() {
       callLog.scrollTop = callLog.scrollHeight;
       if (lastCallLineCount > 0 && !call.active) loadRuns();
       lastCallLineCount = tr.length;
+    }
+    if (runStop && pending.run === runStop) {
+      jb.textContent = job.running === false ? '已停止' : '已请求停止';
+      if (job.running === false) runStop = null;
+    }
+    if (callStop && pending.call === callStop) {
+      cb.textContent = (call.active === false ? '已停止' : '已请求停止') + '，停止 AI 不会挂断电话';
+      if (call.active === false) callStop = null;
     }
   } catch (e) {
     if (!kvm) {

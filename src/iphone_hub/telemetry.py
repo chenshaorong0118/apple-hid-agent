@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import secrets
 import statistics
 import threading
 import time
@@ -152,7 +153,7 @@ class RunLogger:
     """Structured JSONL event logger + step artifact archiver + latency breakdown."""
 
     runs_dir: Path
-    run_id: str = field(default_factory=lambda: datetime.now().strftime("%Y%m%d-%H%M%S"))
+    run_id: str = field(default_factory=lambda: f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}")
     goal: str = ""
 
     def __post_init__(self) -> None:

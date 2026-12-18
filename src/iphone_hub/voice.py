@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64 as base64
 import json
+import secrets
 import threading
 import time
 from collections import deque
@@ -66,7 +67,7 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
         self.on_event = on_event
         self.on_end_call = on_end_call
         self.check_ui_answered = check_ui_answered
-        self.call_id = f"call-{time.strftime('%Y%m%d-%H%M%S')}"
+        self.call_id = f"call-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}"
         self.run_dir = self.cfg.runs_dir / self.call_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._events_path = self.run_dir / "events.jsonl"
@@ -153,24 +154,30 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
                 "ended_at": self.ended_at,
                 "end_reason": self.end_reason,
                 "summary": self.summary_text,
-                "transcript": list(self.transcript)[-80:],
+                "transcript": [{**item, "seq": i + 1} for i, item in enumerate(
+                    self.transcript[-80:], start=max(0, len(self.transcript) - 80)
+                )],
                 "searches": list(self.searches)[-20:],
             }
 
     def start(self) -> None:
         with self._lock:
-            if self.state != "idle":
+            if self.state != "idle" or self._stop_req.is_set():
                 raise RuntimeError("Voice session already started")
             self.state = "connecting"
-            try:
-                self._thread = threading.Thread(target=self._run_thread, name=f"voice-{self.call_id}", daemon=True)
-                self._thread.start()
-            except Exception:
+            self._thread = threading.Thread(target=self._run_thread, name=f"voice-{self.call_id}", daemon=True)
+        try:
+            self._thread.start()
+        except Exception:
+            with self._lock:
                 self.state = "idle"
                 self._thread = None
-                raise
+            raise
 
     def stop(self, reason: str = "stopped_by_user") -> None:
+        self.request_stop(reason)
+
+    def request_stop(self, reason: str) -> None:
         with self._lock:
             if self._stop_req.is_set():
                 return

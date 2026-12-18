@@ -4,7 +4,7 @@ import json
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from functools import wraps as wraps
 from typing import Any, Callable as Callable
 
@@ -100,6 +100,10 @@ class HubController(ControllerCall):
         }
         self._events: deque[dict[str, Any]] = deque(maxlen=200)
 
+        self._event_seq = self._run_start_seq = 0
+        self._run_history = OrderedDict()
+        self._call_history = OrderedDict()
+        self._starting_call = None
         self.manual = ManualControl(self)
         self.lease = TaskLease(self)
         self._call_lock = threading.Lock()
@@ -120,7 +124,15 @@ class HubController(ControllerCall):
                 self._tree_builder = UITreeBuilder()
             return self._tree_builder
 
-    def get_status(self) -> dict[str, Any]:
+    def _append_event_locked(self, event: dict[str, Any]) -> None:
+        self._event_seq += 1
+        self._events.append({**event, "seq": self._event_seq})
+
+    def _run_snapshot_locked(self) -> dict[str, Any]:
+        return {"job": dict(self._job_state), "events": list(self._events)[-40:],
+                "event_seq": self._event_seq, "events_dropped": max(0, self._event_seq - self._run_start_seq - 40)}
+
+    def get_status(self, run_id: str | None = None) -> dict[str, Any]:
         hid_st: dict[str, Any]
         try:
             hid_st = self.manual.hid_status()
@@ -135,8 +147,10 @@ class HubController(ControllerCall):
             }
         with self._job_lock:
             lease = self.lease.status_locked()
-            job = dict(self._job_state)
-            events = list(self._events)[-40:]
+            if run_id is None or run_id == self._job_state["run_id"]:
+                run = self._run_snapshot_locked()
+            else:
+                run = self._run_history.get(run_id, {"job": {}, "events": [], "event_seq": 0, "events_dropped": 0})
         audio = self.get_audio_status()
         screen_st = screen_status(self._screen)
         return {
@@ -151,8 +165,7 @@ class HubController(ControllerCall):
                 "voice_web_search": self.cfg.voice_web_search,
                 "voice_search_model": self.cfg.voice_search_model,
             },
-            "job": job,
-            "events": events,
+            **run,
             "audio": audio,
         }
 
@@ -268,22 +281,31 @@ class HubController(ControllerCall):
         brain: Any | None = None,
         jev: Any | None = None,
         call_id: str | None = None,
+        call_epoch: str | None = None,
     ) -> dict[str, Any]:
         goal = goal.strip()
         if not goal:
             return {"ok": False, "error": "Goal cannot be empty"}
 
         with self._job_lock:
+            if call_epoch is not None and (call_epoch != self.manual._epoch or self._call is None
+                                           or self._call.call_id != call_id):
+                return {"ok": False, "error": "Control stopped"}
             if not self.manual.admit_run_locked():
                 return {"ok": False, "error": "An agent run or manual input is already in progress"}
             run_cfg = self.cfg.snapshot()
             stop_event = threading.Event()
             self._stop_event = stop_event
+            dial_session = self._call if call_id else None
+            if previous := self._job_state["run_id"]:
+                self._run_history[previous] = self._run_snapshot_locked()
+                if len(self._run_history) > 16:
+                    self._run_history.popitem(last=False)
             self._events.clear()
-            logger = _dependency("RunLogger")(run_cfg.runs_dir, goal=goal)
+            self._run_start_seq = self._event_seq
             self._job_state = {
                 "running": True,
-                "run_id": logger.run_id,
+                "run_id": None,
                 "call_id": call_id,
                 "goal": goal,
                 "started_at": time.time(),
@@ -295,11 +317,23 @@ class HubController(ControllerCall):
 
         def _on_event(ev: dict[str, Any]) -> None:
             with self._job_lock:
-                self._events.append(ev)
+                self._append_event_locked(ev)
 
-        # start_call holds _call_lock here. Call IDs have one-second granularity;
-        # bind this worker to the actual session before any slow setup.
-        dial_session = self._call if call_id else None
+        # Directory creation and monitor setup must not delay emergency stop.
+        try:
+            logger = _dependency("RunLogger")(run_cfg.runs_dir, goal=goal)
+        except Exception as exc:
+            with self._job_lock:
+                self._job_state.update(running=False, status="error", error=str(exc))
+            raise
+        with self._job_lock:
+            self._job_state["run_id"] = logger.run_id
+            cancelled = stop_event.is_set() or (call_epoch is not None and self._call is not dial_session)
+            if cancelled:
+                self._job_state.update(running=False, status="stopped")
+        if cancelled:
+            logger.monitor.stop()
+            return {"ok": False, "error": "Control stopped"}
 
         def _worker() -> None:
             try:
@@ -347,7 +381,7 @@ class HubController(ControllerCall):
                 logger.log("error", error=str(exc))
                 summary = logger.finalize(status="error", answer=str(exc))
                 with self._job_lock:
-                    self._events.append({"event": "error", "ts": round(time.time(), 3), "error": str(exc)})
+                    self._append_event_locked({"event": "error", "ts": round(time.time(), 3), "error": str(exc)})
                     self._job_state["running"] = False
                     self._job_state["status"] = "error"
                     self._job_state["error"] = str(exc)
@@ -363,14 +397,16 @@ class HubController(ControllerCall):
             raise
         return {"ok": True, "run_id": logger.run_id}
 
-    def stop_run(self, *, owner: tuple[str, str] | None = None) -> dict[str, Any]:
+    def stop_run(self, *, run_id: str | None = None, owner: tuple[str, str] | None = None) -> dict[str, Any]:
         with self._job_lock:
+            if run_id is not None and run_id != self._job_state["run_id"]:
+                return {"ok": False, "message": "Run no longer current"}
             if owner is not None and owner != (self._job_state.get("call_id"), self._job_state["run_id"]):
                 return {"ok": False, "message": "Dial run no longer current"}
             if not self._job_state["running"] or self._stop_event is None:
                 return {"ok": False, "message": "No active run"}
             self._stop_event.set()
-            self._events.append({"event": "stop_requested", "ts": round(time.time(), 3)})
+            self._append_event_locked({"event": "stop_requested", "ts": round(time.time(), 3)})
             return {"ok": True, "message": "Stop signal sent"}
 
     def list_runs(self, limit: int = 12) -> list[dict[str, Any]]:

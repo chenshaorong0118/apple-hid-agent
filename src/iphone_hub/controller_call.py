@@ -28,7 +28,7 @@ def _voice_write(method: Callable) -> Callable:
 
 class ControllerCall:
     # Read the original module at call time, including its legacy server override hook.
-    def get_audio_status(self) -> dict[str, Any]:
+    def get_audio_status(self, call_id: str | None = None) -> dict[str, Any]:
         from . import controller
 
         if self._mock_audio:
@@ -58,6 +58,8 @@ class ControllerCall:
                                      "hfp_inputs": [], "hfp_outputs": []}}
             call_snap = self._call.snapshot() if self._call is not None else {"active": False, "state": "idle", "transcript": [], "searches": []}
             call_evs = list(self._call_events)[-40:]
+            if call_id is not None and call_id != call_snap.get("call_id"):
+                call_snap, call_evs = self._call_history.get(call_id, ({}, []))
         base["voice_config"] = {
             "model": self.cfg.voice_model,
             "voice": self.cfg.voice_name,
@@ -132,94 +134,126 @@ class ControllerCall:
     ) -> dict[str, Any]:
         from . import controller
 
+        call_epoch = self.manual.epoch
         brief = brief.strip()
         if not brief:
             return {"ok": False, "error": "请填写通话任务说明 (brief)"}
+        call_cfg = self.cfg.snapshot()
+        if not call_cfg.openai_api_key and not self.mock:
+            return {"ok": False, "error": "OPENAI_API_KEY 未配置"}
         with self._call_lock:
-            call_cfg = self.cfg.snapshot()
-            if not call_cfg.openai_api_key and not self.mock:
-                return {"ok": False, "error": "OPENAI_API_KEY 未配置"}
-            if self._call is not None and self._call.snapshot().get("active"):
+            if self._starting_call is not None or (self._call is not None and self._call.snapshot().get("active")):
                 return {"ok": False, "error": "已有正在进行的 AI 语音通话，请先结束当前通话"}
-            self._call_events.clear()
-            vcfg = controller.VoiceCallConfig(
-                brief=brief,
-                api_key=call_cfg.openai_api_key,
-                base_url=call_cfg.openai_base_url,
-                model=call_cfg.voice_model,
-                voice=(voice or call_cfg.voice_name),
-                language=call_cfg.voice_language,
-                web_search_enabled=call_cfg.voice_web_search if web_search is None else bool(web_search),
-                search_model=call_cfg.voice_search_model,
-                audio_mode=(audio_mode or call_cfg.audio_mode),
-                wait_for_answer=bool(wait_for_answer),
-                ai_speak_first=bool(ai_speak_first),
-                target=target.strip(),
-                runs_dir=call_cfg.runs_dir,
-            )
+        vcfg = controller.VoiceCallConfig(
+            brief=brief,
+            api_key=call_cfg.openai_api_key,
+            base_url=call_cfg.openai_base_url,
+            model=call_cfg.voice_model,
+            voice=(voice or call_cfg.voice_name),
+            language=call_cfg.voice_language,
+            web_search_enabled=call_cfg.voice_web_search if web_search is None else bool(web_search),
+            search_model=call_cfg.voice_search_model,
+            audio_mode=(audio_mode or call_cfg.audio_mode),
+            wait_for_answer=bool(wait_for_answer),
+            ai_speak_first=bool(ai_speak_first),
+            target=target.strip(),
+            runs_dir=call_cfg.runs_dir,
+        )
 
-            def _on_call_ev(ev: dict[str, Any]) -> None:
-                with self._call_lock:
-                    if self._call is not session:
-                        return
-                    if ev.get("event") == "hfp_disconnected" and self._dial_run_id is not None:
-                        self.stop_run(owner=(session.call_id, self._dial_run_id))
-                        self._dial_run_id = None
-                    self._call_events.append(ev)
+        def _on_call_ev(ev: dict[str, Any]) -> None:
+            with self._call_lock:
+                if self._call is not session:
+                    return
+                if ev.get("event") == "hfp_disconnected" and self._dial_run_id is not None:
+                    self.stop_run(owner=(session.call_id, self._dial_run_id))
+                    self._dial_run_id = None
+                self._call_events.append(ev)
 
-            # An old asynchronous farewell must not hang up a new call or outlive manual stop.
-            call_epoch = self.manual.epoch
+        # An old asynchronous farewell must not hang up a new call or outlive manual stop.
+        def _on_ai_end(_summary: str) -> None:
+            if not self.mock and vcfg.audio_mode == "bluetooth" and session.end_reason != "hfp_disconnected":
+                res = self.hangup_call_on_device(force=False, epoch=call_epoch, owner=session)
+                _on_call_ev({"event": "auto_hangup", "ts": round(controller.time.time(), 3), **res})
 
-            def _on_ai_end(_summary: str) -> None:
-                if not self.mock and vcfg.audio_mode == "bluetooth" and session.end_reason != "hfp_disconnected":
-                    res = self.hangup_call_on_device(force=False, epoch=call_epoch, owner=session)
-                    _on_call_ev({"event": "auto_hangup", "ts": round(controller.time.time(), 3), **res})
+        def _check_ui_answered() -> str | None:
+            if self.mock:
+                return None
+            raw = self._screen.latest_jpeg()
+            if not raw:
+                return None
+            arr = controller.np.frombuffer(raw, dtype=controller.np.uint8)
+            bgr = controller.cv2.imdecode(arr, controller.cv2.IMREAD_COLOR)
+            if bgr is None:
+                return None
+            return controller._dependency("detect_call_timer_on_screen")(bgr, self._get_tree_builder())
 
-            def _check_ui_answered() -> str | None:
-                if self.mock:
-                    return None
-                raw = self._screen.latest_jpeg()
-                if not raw:
-                    return None
-                arr = controller.np.frombuffer(raw, dtype=controller.np.uint8)
-                bgr = controller.cv2.imdecode(arr, controller.cv2.IMREAD_COLOR)
-                if bgr is None:
-                    return None
-                return controller._dependency("detect_call_timer_on_screen")(bgr, self._get_tree_builder())
-
-            if isinstance(self._idle_audio, controller.PipeWireAudioBridge):
-                self.audio = (self._idle_audio.for_call() if not self.mock and vcfg.audio_mode == "bluetooth"
-                              else self._idle_audio)
-            session = controller._dependency("VoiceCallSession")(
-                vcfg,
-                on_event=_on_call_ev,
-                audio_bridge=self.audio,
-                audio_stream_factory=self._audio_stream_factory,
-                on_end_call=_on_ai_end,
-                check_ui_answered=_check_ui_answered if not self.mock else None,
-            )
-            self._call = session
-            self._dial_run_id = None
-            dial_result = None
-            try:
-                if not self.mock:
-                    session.start()
+        audio = self._idle_audio
+        if isinstance(audio, controller.PipeWireAudioBridge) and not self.mock and vcfg.audio_mode == "bluetooth":
+            audio = audio.for_call()
+        session = controller._dependency("VoiceCallSession")(
+            vcfg,
+            on_event=_on_call_ev,
+            audio_bridge=audio,
+            audio_stream_factory=self._audio_stream_factory,
+            on_end_call=_on_ai_end,
+            check_ui_answered=_check_ui_answered if not self.mock else None,
+        )
+        with self._call_lock:
+            previous = self._call.snapshot() if self._call is not None else None
+            with self._job_lock:
+                if call_epoch != self.manual._epoch or self.manual._stopping:
+                    error = "Control stopped"
+                elif self._starting_call is not None or (previous and previous["active"]):
+                    error = "Call already active"
                 else:
-                    session.state = "armed" if wait_for_answer else "live"
-                    session.gate_state = session.state
+                    error = None
+                    if previous:
+                        self._call_history[previous["call_id"]] = (previous, list(self._call_events)[-40:])
+                        if len(self._call_history) > 16:
+                            self._call_history.popitem(last=False)
+                    self._call_events.clear()
+                    self.audio = audio
+                    self._call = self._starting_call = session
+                    self._dial_run_id = None
+        if error:
+            self._request_voice_stop(session, "start_failed")
+            return {"ok": False, "error": error}
 
-                if auto_dial and target.strip() and channel.strip().lower() != "manual":
-                    dial_result = self.start_run(
-                        controller._dependency("build_dial_goal")(target, channel=channel), max_steps=15, use_jev=True,
-                        safety_confirm=False, call_id=session.call_id,
-                    )
-                    if not dial_result.get("ok"):
-                        raise RuntimeError(dial_result.get("error") or "Dial run failed")
-                    self._dial_run_id = dial_result["run_id"]
-            except Exception as exc:
+        dial_result = None
+        try:
+            if not self.mock:
+                session.start()
+            else:
+                session.state = "armed" if wait_for_answer else "live"
+                session.gate_state = session.state
+
+            if self.manual.epoch != call_epoch or self._call is not session:
+                raise RuntimeError("Control stopped")
+            if auto_dial and target.strip() and channel.strip().lower() != "manual":
+                dial_result = self.start_run(
+                    controller._dependency("build_dial_goal")(target, channel=channel), max_steps=15, use_jev=True,
+                    safety_confirm=False, call_id=session.call_id, call_epoch=call_epoch,
+                )
+                if not dial_result.get("ok"):
+                    raise RuntimeError(dial_result.get("error") or "Dial run failed")
+            with self._call_lock, self._job_lock:
+                if self.manual._epoch != call_epoch or self._call is not session:
+                    raise RuntimeError("Control stopped")
+                self._dial_run_id = dial_result["run_id"] if dial_result else None
+                self._starting_call = None
+        except Exception as exc:
+            with self._call_lock:
+                cancelled = self.manual.epoch != call_epoch or self._call is not session
+                if self._call is session:
+                    self._call = None
+                self._starting_call = None
+            if dial_result and dial_result.get("ok"):
+                self.stop_run(owner=(session.call_id, dial_result["run_id"]))
+            if cancelled:
+                self._request_voice_stop(session, "manual_stop")
+            else:
                 session.stop(reason="start_failed")
-                self._call = None
-                return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": "Control stopped" if cancelled else str(exc)}
 
         return {
             "ok": True,
@@ -230,19 +264,37 @@ class ControllerCall:
             "dial": dial_result,
         }
 
+    @staticmethod
+    def _request_voice_stop(session: VoiceCallSession, reason: str) -> None:
+        # Native sessions signal synchronously. Older adapters may join in stop().
+        if hasattr(type(session), "request_stop"):
+            session.request_stop(reason)
+        else:
+            threading.Thread(target=session.stop, kwargs={"reason": reason}, daemon=True).start()
+
     @_voice_write
-    def stop_call(self, reason: str = "stopped_by_user", *, hangup_device: bool = False) -> dict[str, Any]:
+    def stop_call(self, reason: str = "stopped_by_user", *, hangup_device: bool = False,
+                  call_id: str | None = None, wait: bool = True) -> dict[str, Any]:
         epoch = self.manual.epoch
         with self._call_lock:
             owner = self._call
-            call_id = self._call.call_id if self._call is not None else None
-            if self._call is not None:
+            if call_id is not None and (owner is None or owner.call_id != call_id
+                                        or (owner is not self._starting_call and not owner.snapshot()["active"])):
+                return {"ok": False, "message": "Call no longer current"}
+            call_id = owner.call_id if owner is not None else None
+            if owner is not None:
+                if owner is self._starting_call:
+                    self._call = None
                 if self._dial_run_id is not None:
-                    self.stop_run(owner=(self._call.call_id, self._dial_run_id))
+                    self.stop_run(owner=(owner.call_id, self._dial_run_id))
                     self._dial_run_id = None
-                self._call.stop(reason=reason)
-                if self.mock:
-                    self._call.state = "ended"
+        if owner is not None:
+            if wait:
+                owner.stop(reason=reason)
+            else:
+                self._request_voice_stop(owner, reason)
+            if self.mock:
+                owner.state = "ended"
         hangup_res = self.hangup_call_on_device(force=True, epoch=epoch, owner=owner) if hangup_device else None
         if call_id is None and hangup_res is None:
             return {"ok": False, "message": "No active call"}

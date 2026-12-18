@@ -7,9 +7,18 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from .backends import make_backends
 from .config import Config
+
+
+def _new_entries(entries, last_seq):
+    for index, entry in enumerate(entries, 1):
+        seq = entry.get("seq", index)
+        if seq > last_seq:
+            last_seq = seq
+            yield seq, entry
 
 
 def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
@@ -33,22 +42,32 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
         return 1
 
     run_id = start.get("run_id")
+    if not run_id:
+        print("Daemon returned no run ID", file=sys.stderr)
+        return 1
     print(f"[daemon] Started run {run_id}: {args.goal}", flush=True)
-    seen = 0
+    path = "/api/status?" + urlencode({"run_id": run_id})
+    last_seq = 0
+    last_contact = time.monotonic()
     try:
         while True:
             time.sleep(0.5)
-            st = cli._daemon_request(cfg, "/api/status", timeout=3.0)
+            st = cli._daemon_request(cfg, path, timeout=3.0)
             if not st:
+                if time.monotonic() - last_contact >= 15:
+                    print("Daemon disconnected for 15 seconds", file=sys.stderr)
+                    return 1
                 continue
+            last_contact = time.monotonic()
             if st.get("error"):
                 print(f"Error (daemon): {st['error']}", file=sys.stderr)
                 return 1
-            evs = st.get("events", [])
-            for ev in evs[seen:]:
+            job = st.get("job") or {}
+            if job.get("run_id") != run_id:
+                print(f"Run {run_id} no longer available", file=sys.stderr)
+                return 1
+            for last_seq, ev in _new_entries(st.get("events") or [], last_seq):
                 print(f"  {json.dumps(ev, ensure_ascii=False)}", flush=True)
-            seen = len(evs)
-            job = st.get("job", {})
             if not job.get("running"):
                 summary = job.get("summary")
                 if summary:
@@ -56,7 +75,7 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
                 return 0 if job.get("status") == "done" else 1
     except KeyboardInterrupt:
         print("\n[daemon] Sending stop signal...", file=sys.stderr)
-        cli._daemon_request(cfg, "/api/stop", payload={}, timeout=3.0)
+        cli._daemon_request(cfg, "/api/stop", payload={"run_id": run_id}, timeout=3.0)
         return 130
 
 

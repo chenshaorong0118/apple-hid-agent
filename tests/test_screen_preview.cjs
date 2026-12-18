@@ -291,7 +291,13 @@ test('no manual input before decode; only one frame request; late decode cannot 
   assert.equal(p.img().hasAttribute('src'), false);
   assert.equal(p.urls.size, 0);
   assert.deepEqual(p.api.stops, [{}]);
-  assert.match(p.get('kvm-note').textContent, /已急停/);
+  const note = p.get('kvm-note');
+  assert.match(note.textContent, /已请求停止.*不会挂断电话/);
+  const stopping = active => json({job:{running:false}, audio:{call:{active}}});
+  await p.poll(stopping(true));
+  assert.match(note.textContent, /已请求停止/);
+  await p.poll(stopping(false));
+  assert.match(note.textContent, /已停止.*不会挂断电话/);
 });
 
 test('press cannot cross expiry, image rotation, network loss or generation boundary', async () => {

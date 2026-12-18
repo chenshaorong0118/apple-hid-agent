@@ -24,6 +24,7 @@ from .mcp_tools import TOOLS, invoke
 
 def create_mcp(cfg: Config) -> Server:
     daemon = MCPDaemon(cfg)
+    stop_limiter = anyio.CapacityLimiter(1)
     tools = {name: types.Tool(name=name, description=doc, input_schema=model.model_json_schema())
              for name, (model, doc) in TOOLS.items()}
 
@@ -32,7 +33,10 @@ def create_mcp(cfg: Config) -> Server:
 
     async def call_tool(ctx, params):
         # Do not block the event loop (notably phone_stop) waiting on daemon I/O.
-        result, images = await anyio.to_thread.run_sync(invoke, cfg, daemon, params.name, params.arguments or {})
+        result, images = await anyio.to_thread.run_sync(
+            invoke, cfg, daemon, params.name, params.arguments or {},
+            limiter=stop_limiter if params.name == "phone_stop" else None,
+        )
         content = [types.TextContent(text=json.dumps(result, ensure_ascii=False))]
         if isinstance(images, bytes):
             images = [images]

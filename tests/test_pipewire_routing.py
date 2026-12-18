@@ -167,8 +167,11 @@ def test_start_call_waits_for_audio_before_running_dial_agent(tmp_path, case):
     session.snapshot.side_effect = [dict(armed, state="connecting"), armed, armed]
     ctrl.audio.status.return_value["bt_audio_ready"] = case != "not_ready"
 
+    started = threading.Event()
+
     def build_tree():
         if case == "replaced":  # A new call with the same timestamp during worker setup.
+            assert started.wait(2)
             ctrl._call = Mock(call_id=session.call_id)
             ctrl._call.snapshot.return_value = armed
         return Mock()
@@ -179,6 +182,7 @@ def test_start_call_waits_for_audio_before_running_dial_agent(tmp_path, case):
             patch("iphone_hub.controller.AgentLoop") as loop:
         loop.return_value.run.return_value = {"status": "done"}
         assert ctrl.start_call(brief="offline", target="test")["ok"]
+        started.set()
         ctrl._job_thread.join(2)
         assert not ctrl._job_thread.is_alive()
         if case != "replaced":
