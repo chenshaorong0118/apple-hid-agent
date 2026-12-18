@@ -242,12 +242,22 @@ static void gestureTap(int x, int y, int holdMs = 45) {
 
 static void gestureSwipe(int x1, int y1, int x2, int y2, int ms = 260, int steps = 20) {
   if (steps < 2) steps = 2;
+  bool settle = ms >= 350;
   int dt = max(8, ms / steps);
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
-    Contact c = {0, clampCoord(lroundf(x1 + (x2 - x1) * t)), clampCoord(lroundf(y1 + (y2 - y1) * t)), true};
+    float p = settle ? (1.0f - (1.0f - t) * (1.0f - t)) : t;
+    Contact c = {0, clampCoord(lroundf(x1 + (x2 - x1) * p)), clampCoord(lroundf(y1 + (y2 - y1) * p)), true};
     sendTouchFrame(&c, 1);
     delay(dt);
+  }
+  if (settle) {
+    // Hold briefly at the endpoint so iOS UIScrollView zeroes release velocity (prevents fling overshoot).
+    Contact end = {0, clampCoord(x2), clampCoord(y2), true};
+    for (int k = 0; k < 3; k++) {
+      sendTouchFrame(&end, 1);
+      delay(40);
+    }
   }
   liftAll();
 }

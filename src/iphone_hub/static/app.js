@@ -215,12 +215,17 @@ function updateControlStatus(d, ap, started) {
   s.bleUntil = d.ble_connected === true && d.busy === false ? started + 3000 : 0;
   kvmHome.disabled = !canHome();
   const ble = byId('b-ble');
-  ble.textContent = 'BLE HID: ' + (d.ble_connected !== true ? '未连手机' : d.busy ? '忙碌' : '已连');
-  ble.className = 'badge ' + (canObserve() ? 'ok' : 'warn');
+  const cs = d.connection_states || {};
+  ble.textContent = 'BLE HID: ' + (cs.ble === 'no_board' ? '未接开发板' : d.ble_connected !== true ? '未连手机' : d.busy ? '忙碌' : '已连');
+  ble.className = 'badge ' + (canObserve() ? 'ok' : cs.ble === 'no_board' ? 'err' : 'warn');
   s.ready = canObserve() && d.ready === true && ap?.ready === true && ap.connected === true &&
     typeof ap.generation === 'string' && !!ap.generation && Number.isInteger(ap.age_ms) &&
     ap.age_ms >= 0 && performance.now() < started + 3000 - ap.age_ms;
-  if (!s.ready) return retirePreview(canObserve() ? '无有效画面，请检查镜像或锁屏' : '等待 BLE HID 连接并空闲');
+  if (!s.ready) {
+    const apReason = cs.airplay === 'stale' ? '画面已过期，请检查镜像或锁屏' : '无有效画面，请检查镜像或锁屏';
+    const bleReason = cs.ble === 'no_board' ? '未检测到 ESP32 开发板，请检查串口' : '等待 BLE HID 连接并空闲';
+    return retirePreview(canObserve() ? apReason : bleReason);
+  }
   if (s.generation !== ap.generation) retirePreview('等待新会话画面');
   s.generation = ap.generation;
   if (!s.frame) pollKvmFrame();
@@ -302,7 +307,7 @@ async function postKvm(path, payload) {
   return d;
 }
 
-byId('kvm-stop').addEventListener('click', async () => {
+async function requestEmergencyStop() {
   // Disarm synchronously, independent of any earlier write or the stop reply.
   pauseKvm('本页已暂停，正在请求急停…');
   const paused = kvm;
@@ -317,6 +322,14 @@ byId('kvm-stop').addEventListener('click', async () => {
     paused.stopRequested = confirmed;
     kvmNote.textContent = confirmed ? '已请求停止，停止 AI 不会挂断电话' : '本页已暂停，无法确认设备急停，请检查手机';
     kvmToggle.disabled = false;
+  }
+}
+
+byId('kvm-stop').addEventListener('click', requestEmergencyStop);
+document.addEventListener?.('keydown', ev => {
+  if (ev.key === 'Escape' && !ev.repeat && !composing && !ev.isComposing) {
+    ev.preventDefault?.();
+    requestEmergencyStop();
   }
 });
 
@@ -612,6 +625,7 @@ async function pollStatus() {
         updateControlStatus({
           control_epoch:d.control_epoch, ready:d.ready, busy:!!d.job?.running,
           ble_connected:hid.ok === true && hid.ble_connected === true,
+          connection_states:d.connection_states,
         }, {
           ready:ap.has_frame === true && (ap.frame_state === undefined || ap.frame_state === 'live'),
           connected:ap.airplay_connected, generation:ap.frame_generation, age_ms:ap.frame_age_ms,
@@ -621,9 +635,11 @@ async function pollStatus() {
 
     const bBt = document.getElementById('b-bt');
     const flag = x => x === true ? '就绪' : x === false ? '未就绪' : '未知';
+    const hfpLabels = {unavailable:'不可用', idle:'待机', ringing_or_armed:'待接听', active:'通话中'};
+    const hfpState = hfpLabels[d.connection_states?.hfp];
     const duplex = audio.hfp_link_ready === true && pw.hfp_call_active === true;
     bBt.className = 'badge ' + (duplex ? 'ok' : 'warn');
-    bBt.textContent = `BT HFP: 主机${flag(audio.bt_audio_ready)} · 手机链路${flag(audio.hfp_link_ready)}`;
+    bBt.textContent = `BT HFP: ${hfpState ? hfpState + ' · ' : ''}主机${flag(audio.bt_audio_ready)} · 手机链路${flag(audio.hfp_link_ready)}`;
     document.getElementById('bt-detail').textContent =
       `手机→主机:${flag(pw.from_phone_ready)} · 主机→手机:${flag(pw.to_phone_ready)}` +
       (bt.discoverable ? ' · 可发现配对中' : '');
