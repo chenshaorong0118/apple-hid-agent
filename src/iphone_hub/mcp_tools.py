@@ -177,8 +177,16 @@ def _call_status(data: dict, include: bool, cfg: Config) -> dict:
     call = data["call"]
     state = call.get("state")
     known = ("idle", "connecting", "armed", "live", "ended", "error")
+    reasons = ("completed", "stopped_by_user", "server_shutdown", "hfp_disconnected", "manual_stop", "error", "other")
+    raw_reason = call.get("end_reason")
+    end_reason = raw_reason if raw_reason in reasons else ("other" if isinstance(raw_reason, str) and raw_reason else None)
+    call_id = call.get("call_id")
     result = {"ok": True, "state": state if state in known else "unknown",
               "active": call.get("active") if type(call.get("active")) is bool else None}
+    if end_reason is not None:
+        result["end_reason"] = end_reason
+    if isinstance(call_id, str) and re.fullmatch(r"call-[0-9A-Za-z_-]{8,40}", call_id):
+        result["call_id"] = call_id
     if include:
         result["transcript"] = _transcript(call.get("transcript"), cfg)
     return result

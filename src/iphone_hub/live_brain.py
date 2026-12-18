@@ -14,6 +14,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from .brain import BrainReply, ParsedAction, VISION_SYSTEM_PROMPT
 from .config import Config, resolve_openai_grid
+from .manual_control import valid_text
 from .provider_http import GeminiContent, endpoint, validate_model
 from .screen import draw_coord_grid, encode_jpeg
 from .text_live import Gemini
@@ -52,8 +53,8 @@ def _step(d: object) -> ParsedAction:
     text = d.get("text", "")
     if not isinstance(text, str) or len(text) > 512 or any(ord(c) < 32 for c in text):
         raise ValueError("Invalid text")
-    if kind == "type" and not text:
-        raise ValueError("Empty text")
+    if kind == "type" and not valid_text(text):
+        raise ValueError("Invalid text for HID type (1-128 UTF-16 units, single line)")
     if kind == "key" and text not in ("enter", "cmd+space"):
         raise ValueError("Invalid key")
     field = {"type": "text", "key": "combo", "done": "answer", "fail": "reason"}.get(kind)

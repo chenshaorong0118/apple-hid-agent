@@ -59,10 +59,10 @@ class LoopActions:
                 return
         if self._known_orient is None:
             return
-        is_landscape = self._known_orient in (1, 3)
+        is_landscape = self._known_orient in (1, 2)
         if want_landscape and not is_landscape:
             target = int(self.cfg.landscape_orient) % 4
-            if target not in (1, 3):
+            if target not in (1, 2):
                 target = 1
             self._check_input(frame)
             res = self.hid.set_orient(target)
