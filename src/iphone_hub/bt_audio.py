@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-import time
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -445,46 +444,6 @@ def _snapshot(
     elif st["hfp_call_active"]:
         scope.duplex = st["route_generation"]
     return ctrl, devices, st
-
-
-def trust_and_activate_hfp(objects: list[dict[str, Any]] | None = None) -> list[str]:
-    """
-    Ensure paired Bluetooth phones are marked Trusted so BlueZ never rejects HFP/A2DP
-    with `Authentication attempt without agent`. If a newly trusted phone is connected
-    without a PipeWire bluez_card yet, reconnect it once to bring up `audio-gateway`.
-    """
-    actions: list[str] = []
-    devs = list_bt_devices()
-    if not devs:
-        return actions
-    objs = _pw_dump() if objects is None else objects
-    existing_cards: set[str] = set()
-    for obj in objs:
-        if obj.get("type") == "PipeWire:Interface:Device":
-            props = (obj.get("info") or {}).get("props") or {}
-            dname = str(props.get("device.name", ""))
-            if dname.startswith("bluez_card."):
-                existing_cards.add(dname.upper())
-
-    for dev in devs:
-        if not dev.paired:
-            continue
-        card_name = "BLUEZ_CARD." + dev.mac.replace(":", "_").upper()
-        newly_trusted = False
-        if not dev.trusted:
-            rc, _ = _run(["bluetoothctl", "trust", dev.mac])
-            if rc == 0:
-                newly_trusted = True
-                actions.append(f"trust {dev.name} ({dev.mac})")
-        if dev.connected and dev.has_hfp and card_name not in existing_cards:
-            # Reconnect once so BlueZ activates HFP audio-gateway profile in PipeWire
-            _run(["bluetoothctl", "disconnect", dev.mac], timeout=5.0)
-            time.sleep(0.8)
-            rc, _ = _run(["bluetoothctl", "connect", dev.mac], timeout=8.0)
-            actions.append(f"reconnect_hfp {dev.name} ({'ok' if rc == 0 else 'err'})")
-        elif newly_trusted and not dev.connected:
-            actions.append(f"trusted_offline {dev.name}")
-    return actions
 
 
 def ensure_hfp_routing(*, selection: HFPSelection | None = None) -> dict[str, Any]:

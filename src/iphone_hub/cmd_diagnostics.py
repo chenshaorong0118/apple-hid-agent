@@ -8,13 +8,16 @@ import subprocess
 import sys
 import tempfile
 import time
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
 import cv2
 import psutil
 
-from .config import Config
+from .backends import model_status
+from .config import Config, OCR_BACKENDS
+from .decisions import decisions_provider
 
 
 def _cmd_exists(name: str) -> str | None:
@@ -44,7 +47,8 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     va_hevc = va_rc == 0 and "VAProfileHEVC" in va_out
 
     gst_va_rc, _ = cli._run_quick(["gst-inspect-1.0", "vah264dec"])
-    gst_sw_rc, _ = cli._run_quick(["gst-inspect-1.0", "avdec_h264"])
+    elements = {name: cli._run_quick(["gst-inspect-1.0", name])[0] == 0
+                for name in ("videoconvert", "jpegenc", "multifilesink", "avdec_h264")}
     avahi_rc, avahi_out = cli._run_quick(["systemctl", "is-active", "avahi-daemon"])
     bt_rc, bt_out = cli._run_quick(["systemctl", "is-active", "bluetooth"])
     pw_rc, pw_out = cli._run_quick(["systemctl", "--user", "is-active", "pipewire"])
@@ -54,6 +58,41 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
 
     serial_port = cli.discover_serial_port(cfg.serial_port)
     audio_st = cli.collect_audio_status()
+
+    checks = []
+
+    def check(name, category, status, detail, hint):
+        checks.append({"id": name, "category": category, "status": status, "detail": detail,
+                       "next_step": hint if status in ("warn", "fail") else ""})
+
+    uxplay = cli._cmd_exists(os.getenv("UXPLAY_BIN") or "uxplay")
+    check("uxplay", "screen", "pass" if uxplay else "fail", uxplay or "UxPlay missing",
+          "Install uxplay or set UXPLAY_BIN to its executable path.")
+    for name, found in elements.items():
+        package = {"videoconvert": "plugins-base", "avdec_h264": "libav"}.get(name, "plugins-good")
+        check(f"gst_{name}", "screen", "pass" if found else "fail", name,
+              f"Install gstreamer1.0-{package} and verify with gst-inspect-1.0 {name}.")
+    check("serial_port", "hid", "pass" if serial_port else "fail", serial_port or "No ESP32 serial port",
+          "Connect the board by USB and check SERIAL_PORT.")
+    access = os.access(serial_port, os.R_OK | os.W_OK) if serial_port else None
+    check("serial_rw", "hid", "skip" if access is None else "pass" if access else "fail",
+          f"Read/write access to {serial_port}" if serial_port else "No port to test",
+          "Check device permissions and dialout membership, then log in again.")
+    ocr = cfg.vision_backend in OCR_BACKENDS
+    ocr_ready = ocr and all(find_spec(pkg) for pkg in ("rapidocr_onnxruntime", "onnxruntime"))
+    check("ocr", "screen", "skip" if not ocr else "pass" if ocr_ready else "fail",
+          f"OCR for {cfg.vision_backend}", "Install local OCR with uv sync --extra ocr.")
+    check("mcp", "mcp", "pass" if find_spec("mcp") else "warn", "Optional MCP transport",
+          "Install the mcp extra if using MCP.")
+    models = model_status(cfg)
+    key = {"openai_grid": "OPENAI_GRID_API_KEY", "openai_ocr": "OPENAI_API_KEY"}.get(cfg.vision_backend, "GEMINI_API_KEY")
+    check("vision_key", "provider", "pass" if models["api_configured"] else "fail", cfg.vision_backend,
+          f"Configure {key} for the selected backend.")
+    provider = decisions_provider(cfg) if ocr else "none"
+    check("decisions_key", "provider", "skip" if provider == "none" else "pass" if models["decisions_enabled"] else "warn",
+          f"Decisions provider: {provider}", f"Set {provider.upper()}_API_KEY or disable Decisions.")
+    check("hfp", "hfp", "pass" if audio_st.get("bt_audio_ready") else "warn", "Bluetooth call audio",
+          "Check Bluetooth, the HFP HF profile and PipeWire virtual sinks if using calls.")
 
     wifi_5g = False
     wifi_line = ""
@@ -65,6 +104,7 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
                     wifi_5g = True
 
     return {
+        "checks": checks,
         "host": {
             "logical_cpus": psutil.cpu_count(logical=True),
             "ram_total_gb": round(vm.total / (1024**3), 1),
@@ -73,7 +113,7 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
             "wifi_channel": wifi_line or "unknown",
         },
         "tools": {
-            "uxplay": bool(cli._cmd_exists("uxplay")),
+            "uxplay": bool(uxplay),
             "ffmpeg": bool(cli._cmd_exists("ffmpeg")),
             "uv": bool(cli._cmd_exists("uv") or (Path.home() / ".local/bin/uv").exists()),
             "pw_cat": bool(cli._cmd_exists("pw-cat")),
@@ -85,7 +125,7 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
             "vaapi_h264": va_h264,
             "vaapi_hevc": va_hevc,
             "gst_vah264dec": gst_va_rc == 0,
-            "gst_avdec_h264": gst_sw_rc == 0,
+            "gst_avdec_h264": elements["avdec_h264"],
         },
         "services": {
             "avahi_daemon": avahi_rc == 0 and avahi_out.strip() == "active",
@@ -140,6 +180,10 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
         return "OK" if ok else "MISS"
 
     print("=== iPhone Hub Doctor ===")
+    for item in data.get("checks", []):
+        print(f"[{item['status'].upper()}] {item['id']}: {item['detail']}")
+        if item["next_step"]:
+            print(f"  {item['next_step']}")
     h = data["host"]
     print(f"Host       : {h['logical_cpus']} vCPU | RAM {h['ram_avail_gb']}/{h['ram_total_gb']} GB | Wi-Fi: {h['wifi_channel']}")
     t = data["tools"]

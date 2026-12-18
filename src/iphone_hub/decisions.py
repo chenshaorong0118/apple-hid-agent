@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 from openai import OpenAI
 
 from .brain import ParsedAction, context_text, parse_do_line
-from .config import Config, GEMINI_URL, JEV_URL
+from .config import Config, GEMINI_URL, JEV_URL, is_openrouter, jev_model_for
 from .provider_http import JsonClient
 from .uitree import UITree
 
@@ -57,6 +58,12 @@ def _choices(tree: UITree) -> list[dict[str, str]]:
         ]
     )
     return choices
+
+
+def _score(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value <= 1 or not math.isfinite(value):
+        raise ValueError("Expected a finite probability in [0, 1]")
+    return float(value)
 
 
 class _DecisionActions:
@@ -148,13 +155,13 @@ class LunaDecisionJev(_DecisionActions):
 
         for ans in res.answers:
             if ans.name == "goal_reached":
-                goal_prob = float(getattr(ans, "probability", 0.0) or 0.0)
+                goal_prob = _score(getattr(ans, "probability", None))
             elif ans.name == "next_action":
                 choice = str(getattr(ans, "choice", "escalate") or "escalate")
-                confidence = float(getattr(ans, "confidence", 0.0) or 0.0)
+                confidence = _score(getattr(ans, "confidence", None))
                 probs = getattr(ans, "probabilities", None) or []
                 ranked = sorted(
-                    ((str(p.value), float(p.probability)) for p in probs),
+                    ((str(p.value), _score(p.probability)) for p in probs),
                     key=lambda kv: kv[1],
                     reverse=True,
                 )
@@ -188,7 +195,7 @@ class _RestDecisions(_DecisionActions):
     def decide_fast(self, goal: str, plan: str | None, history: list[str], tree: UITree,
                     jpeg_bytes: bytes) -> DecisionResult:
         choices = {c["value"]: c["description"] for c in _choices(tree)}
-        image = "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode()
+        image = base64.b64encode(jpeg_bytes).decode()
         payload = self.payload(goal, plan, history[-6:], tree, choices, image)
         payload["model"] = self.model
         start = time.perf_counter()
@@ -203,13 +210,13 @@ class _RestDecisions(_DecisionActions):
         if choice not in choices:
             choice = "escalate"
         probs = (action.get("probabilities") or {}).items()
-        ranked = sorted(((k, float(v)) for k, v in probs), key=lambda p: p[1], reverse=True)
+        ranked = sorted(((k, _score(v)) for k, v in probs), key=lambda p: p[1], reverse=True)
         usage = body.get("usage") or {}
         return DecisionResult(
             ms=round((time.perf_counter() - start) * 1000, 1),
-            goal_prob=round(float(goal_answer.get("noul", goal_answer.get("probability")) or 0), 3),
+            goal_prob=round(_score(goal_answer.get("noul", goal_answer.get("probability"))), 3),
             choice=choice,
-            confidence=round(float(action.get("confidence") or 0), 3),
+            confidence=round(_score(action.get("confidence")), 3),
             top_probs=[(k, round(v, 3)) for k, v in ranked[:4]],
             input_tokens=int(usage.get("input_tokens", body.get("input_tokens")) or 0),
         )
@@ -228,7 +235,7 @@ class GeminiDecisionJev(_RestDecisions):
         text = context_text(goal, plan, history, tree.listing(max_elements=70))
         return {
             "input": [{"type": "text", "text": JEV_SYSTEM_PROMPT + "\n\n" + text},
-                      {"type": "image", "uri": image, "mime_type": "image/jpeg"}],
+                      {"type": "image", "data": image, "mime_type": "image/jpeg"}],
             "questions": {
                 "goal_reached": {"type": "noul", "instructions": _GOAL},
                 "next_action": {"type": "choice", "instructions": _NEXT, "criteria": choices},
@@ -237,23 +244,40 @@ class GeminiDecisionJev(_RestDecisions):
 
 
 class JevOfficialDecisionClient(_RestDecisions):
-    default_model = Config.jev_model
+    default_model = "jev-latest"
     default_url = JEV_URL
     suffix = ""
     primary, alternate = "selected", "choice"
 
+    def __init__(self, api_key, base_url="", model="", *args, **kwargs):
+        url = base_url or self.default_url
+        self.router = is_openrouter(url)
+        super().__init__(api_key, url, jev_model_for(url, model), *args, **kwargs)
+        if self.router and self.client.path.rstrip("/").endswith("/v1"):
+            self.suffix = "/decisions"
+
     def headers(self, key):
-        return {"Authorization": f"Bearer {key}"}
+        headers = {"Authorization": f"Bearer {key}"}
+        if not self.router:
+            headers["TypeSafe-Danger-Zone-Images"] = "true"
+        return headers
 
     def payload(self, goal, plan, history, tree, choices, image):
-        return {
-            "state": {"system": JEV_SYSTEM_PROMPT, "goal": goal, "plan": plan, "history": history,
-                      "ui_elements": choices, "screenshot_data_url": image},
+        state = {"system": JEV_SYSTEM_PROMPT, "goal": goal, "plan": plan, "history": history,
+                 "ui_elements": choices}
+        payload = {
+            "state": state,
             "questions": {
                 "goal_reached": {"type": "noul", "instructions": _GOAL},
-                "next_action": {"type": "choice", "instructions": _NEXT, "options": list(choices)},
+                "next_action": {"type": "choice", "instructions": _NEXT, "criteria": choices},
             },
         }
+        if self.router:
+            state["screenshot_data_url"] = "data:image/jpeg;base64," + image
+        else:
+            state["screenshot"] = "screen_img"
+            payload["assets"] = {"screen_img": {"data_base64": image, "mime_type": "image/jpeg"}}
+        return payload
 
 
 def decisions_provider(cfg: Config) -> str:

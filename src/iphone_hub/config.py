@@ -43,11 +43,23 @@ def resolve_openai_grid(cfg: Config) -> tuple[str, str]:
     return url, cfg.openai_api_key
 
 
+def is_openrouter(url: str) -> bool:
+    host = urlsplit(url).hostname or ""
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+
+
+def jev_model_for(url: str, model: str) -> str:
+    if is_openrouter(url):
+        return model or "typesafe/jev-latest"
+    if model in ("~typesafe/jev-latest", "typesafe/jev-latest"):
+        return "jev-latest"
+    return model or "jev-latest"
+
+
 def resolve_jev_key(key: str, url: str, provider: str) -> str:
     if key:
         return key
-    host = urlsplit(url).hostname or ""
-    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+    if is_openrouter(url):
         return os.getenv("OPENROUTER_API_KEY", "").strip()
     return ""
 
@@ -105,7 +117,7 @@ class Config:
     gemini_decisions_model: str = "gemini-decision-2"
     jev_api_key: str = field(default="", repr=False)
     jev_base_url: str = JEV_URL
-    jev_model: str = "~typesafe/jev-latest"
+    jev_model: str = ""
 
     def snapshot(self) -> Config:
         with CONFIG_LOCK:
@@ -117,6 +129,9 @@ class Config:
             return bool(resolve_openai_grid(self)[1])
         except (RuntimeError, ValueError):
             return False
+
+    def __post_init__(self):
+        self.jev_model = jev_model_for(self.jev_base_url, self.jev_model)
 
     def public_value(self, value: str) -> str:
         """Suppress a credential accidentally copied into a public setting."""

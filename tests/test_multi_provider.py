@@ -4,7 +4,9 @@ import base64
 import json
 import os
 import threading
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -49,12 +51,13 @@ def request(http):
     (GeminiDecisionJev, "http://localhost:8100/gateway/", "/gateway/v1beta/decisions", "selected", "probability"),
     (JevOfficialDecisionClient, JEV_URL, "/v1/systemone", "selected", "noul"),
     (JevOfficialDecisionClient, "https://jev-agent.com/api/v1/systemone", "/api/v1/systemone", "choice", "noul"),
+    (JevOfficialDecisionClient, "https://openrouter.ai/api/v1/", "/api/v1/decisions", "choice", "noul"),
+    (JevOfficialDecisionClient, "https://sub.openrouter.ai/v1", "/v1/decisions", "selected", "noul"),
     (JevOfficialDecisionClient, ROUTER, "/api/v1/decisions", "selected", "noul"),
 ])
 def test_wire_contract(provider, url, path, answer, goal):
     client = provider("secret", base_url=url)
-    if not url:
-        assert client.client.http.host == "generativelanguage.googleapis.com"
+    assert client.client.http.host == (urlsplit(url).hostname or "generativelanguage.googleapis.com")
     http = fake_http(client.client, {
         "answers": {"goal_reached": {goal: 0.9512},
                     "next_action": {answer: "tap #1", "confidence": 0.8123,
@@ -68,19 +71,30 @@ def test_wire_contract(provider, url, path, answer, goal):
     assert questions["goal_reached"]["type"] == "noul"
     action = questions["next_action"]
     assert action["type"] == "choice" and action["instructions"]
+    assert "options" not in action
     if provider is GeminiDecisionJev:
+        assert headers == {"Content-Type": "application/json", "x-goog-api-key": "secret"}
         assert payload["model"] == "gemini-decision-2" and headers["x-goog-api-key"] == "secret"
         text, image = payload["input"]
-        assert image == {"type": "image", "uri": IMAGE, "mime_type": "image/jpeg"}
+        assert image == {"type": "image", "data": "YWJj", "mime_type": "image/jpeg"}
         assert all(x in text["text"] for x in (JEV_SYSTEM_PROMPT, "Read", "Look", "home", "Inbox"))
         choices = action["criteria"]
     else:
-        assert headers["Authorization"] == "Bearer secret" and payload["model"] == "~typesafe/jev-latest"
+        expected = {"Content-Type": "application/json", "Authorization": "Bearer secret"}
         state = payload["state"]
-        assert state["system"] == JEV_SYSTEM_PROMPT and state["screenshot_data_url"] == IMAGE
+        assert state["system"] == JEV_SYSTEM_PROMPT
+        if "openrouter.ai" in url:
+            assert payload["model"] == "typesafe/jev-latest"
+            assert state["screenshot_data_url"] == IMAGE and "assets" not in payload
+        else:
+            expected["TypeSafe-Danger-Zone-Images"] = "true"
+            assert payload["model"] == "jev-latest"
+            assert state["screenshot"] == "screen_img" and "screenshot_data_url" not in state
+            assert payload["assets"] == {"screen_img": {"data_base64": "YWJj", "mime_type": "image/jpeg"}}
+        assert headers == expected
         assert (state["goal"], state["plan"], state["history"]) == ("Read", "Look", ["home"])
         choices = state["ui_elements"]
-        assert action["options"] == list(choices)
+        assert action["criteria"] == choices
     assert "Inbox" in choices["tap #1"] and "escalate" in choices
     assert result.top_probs == [("tap #1", 0.812), ("back", 0.1)]
     assert (result.goal_prob, result.confidence, result.input_tokens) == (0.951, 0.812, 43)
@@ -353,12 +367,46 @@ def test_cli_routing(backend, tmp_path):
         assert brain.called == luna.called == (backend == "openai_ocr")
 
 
-def test_decision_error_uses_planner():
+@pytest.mark.parametrize("url,model", [(ROUTER, "~typesafe/jev-latest"), (JEV_URL, "jev-latest"),
+                                       ("https://openrouter.ai.example/v1", "jev-latest")])
+def test_jev_override(url, model):
+    cfg = Config(jev_base_url=url, jev_model="~typesafe/jev-latest", decisions_provider="jev", jev_api_key="key")
+    assert make_decisions_client(cfg).model == model
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.001, 1.001])
+@pytest.mark.parametrize("field", range(3))
+@pytest.mark.parametrize("url", ["luna", "gemini", JEV_URL, ROUTER])
+def test_invalid_decision_score(url, field, bad):
+    values = [0, 1, 0.5]
+    values[field] = bad
+    goal, confidence, prob = values
+    if url == "luna":
+        with patch("iphone_hub.decisions.OpenAI"):
+            client = LunaDecisionJev("secret")
+        client.client.decisions.create.return_value = SimpleNamespace(answers=[
+            SimpleNamespace(name="goal_reached", probability=goal),
+            SimpleNamespace(name="next_action", choice="home", confidence=confidence,
+                            probabilities=[SimpleNamespace(value="home", probability=prob)]),
+        ])
+    else:
+        client = GeminiDecisionJev("secret") if url == "gemini" else JevOfficialDecisionClient("secret", url)
+        fake_http(client.client, {"answers": {"goal_reached": {"noul": goal}, "next_action": {
+            "choice": "home", "confidence": confidence, "probabilities": {"home": prob}}}})
+    with pytest.raises(ValueError, match="probability"):
+        client.decide_fast("go", None, [], TREE, b"abc")
+
+
+def test_decision_error_uses_planner(tmp_path):
     loop = LoopDecisions()
-    loop.logger = Mock()
+    loop.logger = RunLogger(tmp_path)
     loop.jev = Mock()
-    loop.jev.decide_fast.side_effect = TimeoutError()
+    loop.jev.decide_fast.side_effect = ValueError("invalid probability")
     assert loop._decide_fast("go", "plan", [], TREE, Mock(), 1) == (None, True)
+    loop.logger.monitor.stop()
+    counters = loop.logger.counters
+    assert counters["jev_attempts"] == counters["jev_errors"] == counters["planner_fallbacks"] == 1
+    assert counters["jev_hits"] == counters["errors"] == counters.get("jev_escalations", 0) == 0
 
 
 def test_model_status():
@@ -372,3 +420,68 @@ def test_model_status():
     assert status["plan_model"] == "my-grid"
     cfg.jev_api_key = "my-grid"
     assert "my-grid" not in str(model_status(cfg))
+
+
+@pytest.mark.parametrize("port,allowed", [(None, False), ("/dev/ttyACM0", False), ("/dev/ttyACM0", True)])
+def test_doctor_checks(monkeypatch, port, allowed):
+    from iphone_hub import cmd_diagnostics
+
+    monkeypatch.setenv("UXPLAY_BIN", "/opt/uxplay")
+    monkeypatch.setattr(cli, "_cmd_exists", lambda cmd: cmd)
+    monkeypatch.setattr(cli, "discover_serial_port", lambda _: port)
+    monkeypatch.setattr(cli, "collect_audio_status", lambda: {"bt_audio_ready": False})
+    probe = Mock(side_effect=lambda cmd: (int(cmd[-1] == "jpegenc"), ""))
+    monkeypatch.setattr(cli, "_run_quick", probe)
+    monkeypatch.setattr(cmd_diagnostics, "find_spec", lambda name: None)
+    with patch.object(os, "access", return_value=allowed) as access:
+        data = cli.collect_doctor(Config(vision_backend="live", gemini_api_key="secret"))
+    checks = {item["id"]: item for item in data["checks"]}
+    assert {item["status"] for item in checks.values()} == {"pass", "fail", "warn", "skip"}
+    assert all(item["next_step"] for item in checks.values() if item["status"] in ("fail", "warn"))
+    assert checks["uxplay"]["detail"] == "/opt/uxplay"
+    assert checks["vision_key"]["status"] == "pass" and "secret" not in str(checks)
+    assert checks["ocr"]["status"] == checks["decisions_key"]["status"] == "skip"
+    for name in ("videoconvert", "jpegenc", "multifilesink", "avdec_h264"):
+        probe.assert_any_call(["gst-inspect-1.0", name])
+        assert checks["gst_" + name]["status"] == ("fail" if name == "jpegenc" else "pass")
+    if port:
+        access.assert_any_call(port, os.R_OK | os.W_OK)
+        assert checks["serial_rw"]["status"] == ("pass" if allowed else "fail")
+    else:
+        assert checks["serial_rw"]["status"] == "skip"
+    required = {item["id"]: item for item in cli.collect_doctor(Config(vision_backend="openai_ocr"))["checks"]}
+    assert required["ocr"]["status"] == required["vision_key"]["status"] == "fail"
+
+
+@pytest.mark.parametrize("airplay,ble,hfp,call", [
+    ("no_frame", "no_board", "unavailable", "idle"),
+    ("stale", "disconnected", "idle", "idle"),
+    ("connected", "connected", "ringing_or_armed", "armed"),
+    ("connected", "connected", "active", "live"),
+])
+def test_connection_states(tmp_path, airplay, ble, hfp, call):
+    hub = HubController(Config(runs_dir=tmp_path), screen=MockScreen(), hid=MockHID(), mock=True)
+    try:
+        screen = {"has_frame": airplay == "connected", "airplay_connected": airplay != "no_frame",
+                  "frame_state": "stale" if airplay == "stale" else "live"}
+        board = {"ok": ble != "no_board", "ble_connected": ble == "connected"}
+        audio = {"bt_audio_ready": hfp != "unavailable", "call": {"state": call}}
+        with patch("iphone_hub.controller.screen_status", return_value=screen), \
+                patch.object(hub.manual, "hid_status", return_value=board), \
+                patch.object(hub, "get_audio_status", return_value=audio):
+            status = hub.get_status()
+        assert status["connection_states"] == {"airplay": airplay, "ble": ble, "hfp": hfp}
+        assert status["ready"] == (ble == "connected" and airplay == "connected")
+    finally:
+        hub.close()
+
+
+def test_distribution_version_and_removed_helper():
+    import tomllib
+    from pathlib import Path
+
+    from iphone_hub import __version__, bt_audio
+
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    assert __version__ == tomllib.loads(project.read_text(encoding="utf8"))["project"]["version"]
+    assert not hasattr(bt_audio, "trust_and_activate_hfp")

@@ -2,6 +2,23 @@
 
 Python filenames are relative to `src/iphone_hub/`. Firmware and test paths start at the repository root.
 
+## One action from proposal to observation
+
+[CLI](../src/iphone_hub/cli.py) and [daemon](../src/iphone_hub/server.py) runs enter the [agent loop](../src/iphone_hub/loop.py). [MCP](../src/iphone_hub/mcp_tools.py) and Web KVM use the [controller](../src/iphone_hub/controller.py) with an external agent or person choosing the action.
+
+**Read frame → Model propose → Verify ticket → Dispatch → ACK → Observe**
+
+| Step | Implementation | Offline coverage |
+| --- | --- | --- |
+| Read frame | [Screen](../src/iphone_hub/screen.py) checks freshness before use. | [Freshness](../tests/test_screen_freshness.py) |
+| Model propose | [Decision routing](../src/iphone_hub/loop_decisions.py) accepts a fast action or asks the planner. | [Providers](../tests/test_multi_provider.py) |
+| Verify ticket | [Manual control](../src/iphone_hub/manual_control.py) verifies MCP/KVM tickets. [Live device](../src/iphone_hub/live_device.py) binds Live input to its observation. | [MCP observations](../tests/test_mcp_observation.py) |
+| Dispatch | [Actions](../src/iphone_hub/loop_actions.py) check the screen before sending absolute coordinates (no cursor travel). | [Conditional actions](../tests/test_conditional_batch.py) |
+| ACK | [Serial transport](../src/iphone_hub/hid.py) matches the v2 reply tag. An ACK alone cannot confirm a UI change. | [Serial](../tests/test_hid_serial.py) |
+| Observe | [Loop](../src/iphone_hub/loop.py) checks settling locally as variable frame rate (VFR) frames arrive. | [Settling](../tests/test_fast_settle.py) |
+
+`openai_grid` needs image input and function calling with `tool_choice`. Call `auto-dial` currently uses OCR.
+
 ## Hardware & Screen
 
 - `ports.py` defines the screen, HID and audio interfaces. `screen.py` reads UxPlay frames and checks freshness. `live_device.py` pairs Live observations with daemon input tickets.
