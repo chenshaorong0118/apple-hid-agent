@@ -77,6 +77,7 @@ class HubController(ControllerCall):
         self._mock_audio = mock and audio is None
         self._hid: HIDActuator | None = hid
         self._hid_lock = threading.Lock()
+        self._closed = False
         self._screen: ScreenSource = (
             screen
             if screen is not None
@@ -113,6 +114,8 @@ class HubController(ControllerCall):
 
     def _get_hid(self, cfg: Config | None = None) -> HIDActuator:
         with self._hid_lock:
+            if self._closed:
+                raise RuntimeError("Controller closed")
             if self._hid is None:
                 cfg = cfg or self.cfg
                 self._hid = MockHID() if self.mock else SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
@@ -305,6 +308,8 @@ class HubController(ControllerCall):
             return {"ok": False, "error": "Goal cannot be empty"}
 
         with self._job_lock:
+            if self._closed:
+                return {"ok": False, "error": "Controller closed"}
             if call_epoch is not None and (call_epoch != self.manual._epoch or self._call is None
                                            or self._call.call_id != call_id):
                 return {"ok": False, "error": "Control stopped"}
@@ -343,14 +348,6 @@ class HubController(ControllerCall):
             with self._job_lock:
                 self._job_state.update(running=False, status="error", error=str(exc))
             raise
-        with self._job_lock:
-            self._job_state["run_id"] = logger.run_id
-            cancelled = stop_event.is_set() or (call_epoch is not None and self._call is not dial_session)
-            if cancelled:
-                self._job_state.update(running=False, status="stopped")
-        if cancelled:
-            logger.monitor.stop()
-            return {"ok": False, "error": "Control stopped"}
 
         def _worker() -> None:
             result = {"status": "error"}
@@ -411,8 +408,17 @@ class HubController(ControllerCall):
                     self._job_state.update(running=False, **result)
 
         try:
-            self._job_thread = threading.Thread(target=_worker, name=f"hub-run-{logger.run_id}", daemon=True)
-            self._job_thread.start()
+            with self._job_lock:
+                self._job_state["run_id"] = logger.run_id
+                cancelled = self._closed or stop_event.is_set() or (call_epoch is not None and self._call is not dial_session)
+                if not cancelled:
+                    self._job_thread = threading.Thread(target=_worker, name=f"hub-run-{logger.run_id}", daemon=True)
+                    self._job_thread.start()
+                else:
+                    self._job_state.update(running=False, status="stopped")
+            if cancelled:
+                logger.monitor.stop()
+                return {"ok": False, "error": "Control stopped"}
         except Exception as exc:
             with self._job_lock:
                 self._job_state.update(running=False, status="error", error=str(exc))
@@ -489,10 +495,20 @@ class HubController(ControllerCall):
         return items
 
     def close(self) -> None:
+        with self._call_lock, self._job_lock, self._hid_lock:
+            if self._closed:
+                return
+            self._closed = True
+            job, call = self._job_thread, self._call
         self.stop_run()
-        self.stop_call("server_shutdown")
-        self._screen.close()
-        with self._hid_lock:
-            if self._hid is not None:
-                self._hid.close()
-                self._hid = None
+        self.stop_call("server_shutdown", wait=False)
+        for worker in (job, getattr(call, "_thread", None)):
+            if worker is not threading.current_thread() and worker and worker.is_alive():
+                worker.join(timeout=2.0)
+        try:
+            self._screen.close()
+        finally:
+            with self._hid_lock:
+                if self._hid is not None:
+                    self._hid.close()
+                    self._hid = None

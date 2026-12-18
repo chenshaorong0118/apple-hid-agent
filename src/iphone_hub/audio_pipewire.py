@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 
 from . import bt_audio
 from .bt_audio import FROM_PHONE_SINK, TO_PHONE_SINK
@@ -20,11 +19,7 @@ class PipeWireAudioStream:
         self._read_lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
 
-    def _pw_env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        if "XDG_RUNTIME_DIR" not in env and hasattr(os, "getuid"):
-            env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
-        return env
+    _pw_env = staticmethod(bt_audio._pw_env)
 
     def _resolve_pw_targets(self) -> tuple[list[str], list[str]]:
         mode = self.audio_mode.lower()

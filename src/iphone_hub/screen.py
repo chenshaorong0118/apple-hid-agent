@@ -81,6 +81,7 @@ def frames_changed(a: np.ndarray, b: np.ndarray, threshold: float = 2.2) -> tupl
 
 
 MAX_FRAME_AGE_S = 3.0
+_SHM_ROOT = Path("/dev/shm")
 
 
 class ScreenUnavailable(RuntimeError):
@@ -295,16 +296,33 @@ class UxPlayScreen(VideoProbe):
 
     def __init__(self, airplay_name: str = "iPhoneHub", use_vaapi: bool = False, auto_start: bool = True) -> None:
         self.airplay_name = airplay_name
-        self.shm_dir = Path("/dev/shm/iphone-hub")
-        self.shm_dir.mkdir(parents=True, exist_ok=True)
+        legacy = _SHM_ROOT / "iphone-hub"
+        override = os.getenv("IPHONE_HUB_SHM_DIR")
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        default = _SHM_ROOT / f"iphone-hub-{uid}" if uid is not None else legacy
+        self.shm_dir = Path(override) if override else default
         self.frame_glob = "frame_*.jpg"
-        self.frame_path = self.shm_dir / "frame_%06d.jpg"
         self.decoder_mode = "vaapi" if (use_vaapi and self._has_vaapi()) else "software"
         self._proc: subprocess.Popen[bytes] | None = None
         self._owns_proc = False
-        if auto_start and self._external_running() is False:
+        produce = auto_start and self._external_running() is False
+        if produce:
             if not shutil.which(os.getenv("UXPLAY_BIN") or "uxplay"):
                 raise RuntimeError("uxplay not found in PATH")
+            self.shm_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if uid is not None and self.shm_dir.exists():
+            if self.shm_dir.is_symlink() or self.shm_dir.stat().st_uid != uid:
+                raise PermissionError("Unsafe UxPlay frame directory")
+            if produce:
+                self.shm_dir.chmod(0o700)
+        if not produce and not override and uid is not None and legacy.is_dir():
+            # Older systemd runners still write here. Readers never clean or chmod it.
+            if (not legacy.is_symlink() and legacy.stat().st_uid == uid
+                    and self._read_raw_latest().state != "live"
+                    and self._read_raw_latest(legacy).state == "live"):
+                self.shm_dir = legacy
+        self.frame_path = self.shm_dir / "frame_%06d.jpg"
+        if produce:
             self._start()
             self._owns_proc = True
 
@@ -361,16 +379,20 @@ class UxPlayScreen(VideoProbe):
         if self.decoder_mode == "vaapi":
             cmd.append("vah264dec")
         cmd.extend(["-vs", sink, "-as", "0"])
+        if os.name == "posix":
+            # Share the runner's directory lock. Exec in place so we still own UxPlay.
+            cmd = ["flock", "-n", "--no-fork", str(self.shm_dir), *cmd]
         self._proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
 
-    def _read_raw_latest(self) -> _Sample:
+    def _read_raw_latest(self, directory: Path | None = None) -> _Sample:
         # Never fall through to an older, attractive JPEG behind a black or corrupt one.
         try:
-            newest = max(((p.stat().st_mtime_ns, p) for p in self.shm_dir.glob(self.frame_glob)), default=None)
+            frames = (directory or self.shm_dir).glob(self.frame_glob)
+            newest = max(((p.stat().st_mtime_ns, p) for p in frames), default=None)
             if newest is None:
                 return _Sample("missing")
             mt, path = newest
@@ -563,6 +585,10 @@ class UxPlayScreen(VideoProbe):
                 self._proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+                try:
+                    self._proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
         self._proc = None
 
 

@@ -108,7 +108,12 @@ From an existing checkout, run `bash install.sh`. Add `--with-ocr` for local OCR
 
 ### 1. Connect the board and mirror the screen
 
-Connect the reference 4 MB ESP32-S3 over USB. Stop the hub and close serial monitors. Download the merged binary and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases) into the same directory. Verify before flashing, or [build with Arduino IDE](docs/hardware-and-protocol.md).
+Match the host software and firmware before flashing.
+
+- **Stable release** — For example, check out `v0.3.3` with `git switch --detach v0.3.3`, follow that tag’s installation instructions, and download the merged binary and `SHA256SUMS.txt` from the [v0.3.3 release](https://github.com/chenshaorong0118/apple-hid-agent/releases/tag/v0.3.3).
+- **Tracking `main`** — The installer above follows `main`, which includes newer firmware changes such as ease-out scrolling. Run `git rev-parse HEAD` and download the `ihidcore-hub-esp32s3-firmware` artifact from the [Firmware workflow](https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml) job `build-esp32s3` for that SHA, or [compile from that same commit](docs/hardware-and-protocol.md).
+
+Connect the reference 4 MB ESP32-S3 over USB. Stop the hub and close serial monitors. For a downloaded build, run these commands in the directory containing the binary and checksum file.
 
 ```sh
 sha256sum -c SHA256SUMS.txt &&

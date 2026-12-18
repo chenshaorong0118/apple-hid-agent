@@ -17,13 +17,89 @@ from iphone_hub import cli
 from iphone_hub.brain import BrainReply, ParsedAction, is_high_risk, parse_do_line, parse_reply
 from iphone_hub.cache import ActionCache, TapStep
 from iphone_hub.config import Config
-from iphone_hub.hid import MockHID, _to10k
+from iphone_hub.hid import HIDResult, MockHID, _to10k
 from iphone_hub.loop import AgentLoop, LoopConfig
-from iphone_hub.screen import MockScreen, frames_changed, generate_synthetic_iphone_screen, resize_to_width
+from iphone_hub.screen import MockScreen, ScreenUnavailable, frames_changed, generate_synthetic_iphone_screen, resize_to_width
 from iphone_hub.server import HubController, create_server
 from iphone_hub.telemetry import RunLogger
 from iphone_hub.uitree import UIElement, UITree, UITreeBuilder
 from iphone_hub.voice import VoiceCallConfig, VoiceCallSession
+
+
+def test_shutdown_blocks_late_hid_and_admission(tmp_path):
+    screen = Mock()
+    hub = HubController(Config(runs_dir=tmp_path), screen=screen, mock=True)
+    paused, resume = threading.Event(), threading.Event()
+    original = hub._get_hid
+
+    def delayed(cfg):
+        paused.set()
+        resume.wait(10)
+        return original(cfg)
+
+    with patch.object(hub, "_get_hid", delayed), patch("iphone_hub.controller.MockHID") as factory:
+        assert hub.start_run("test")["ok"] and paused.wait(3)
+        worker = hub._job_thread
+        closer = threading.Thread(target=hub.close)
+        closer.start()
+        try:
+            assert hub._stop_event.wait(3)
+            hub.close()
+            closer.join(4)
+            assert not closer.is_alive() and worker.is_alive()
+            assert not hub.start_run("again")["ok"]
+            assert not hub.start_call(brief="again")["ok"]
+        finally:
+            resume.set()
+            worker.join(3)
+        assert not worker.is_alive() and hub._job_state["error"] == "Controller closed"
+        factory.assert_not_called()
+        hub.close()
+        screen.close.assert_called_once()
+
+
+def test_shutdown_joins_voice_worker_before_screen_close(tmp_path):
+    screen, hid = Mock(), Mock()
+    hub = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, mock=True)
+    assert hub.start_call(brief="test")["ok"]
+    session = hub._call
+
+    def finish():
+        if session._stop_req.wait(3):
+            with hub._call_lock, hub._job_lock:
+                screen.finished()
+
+    session._thread = threading.Thread(target=finish)
+    session._thread.start()
+    hub.close()
+    hub.close()
+    assert not session._thread.is_alive()
+    assert [call[0] for call in screen.method_calls] == ["finished", "close"]
+    hid.close.assert_called_once()
+
+
+@pytest.mark.parametrize("command", ["swipe", "home", "key", "type_text", "tap"])
+@pytest.mark.parametrize("unknown", [False, True])
+def test_macro_stops_on_hid_failure(command, unknown):
+    hid, builder, screen = Mock(), Mock(), MockScreen()
+    screen.wait_settled = Mock(side_effect=AssertionError("unexpected settle"))
+    builder.build.return_value = UITree(540, 1170, [UIElement(1, "text", "Maps", (0, 0, 1, 1), 170, 200)])
+    loop = AgentLoop(screen, hid, Mock(), builder, Mock(), LoopConfig(open_pause_s=0))
+    commands = ["swipe"] if command == "swipe" else ["home", "key", "type_text", "tap"]
+    for name in commands:
+        getattr(hid, name).return_value = HIDResult(name != command or unknown, name, "", 1, name == command and unknown)
+
+    def run():
+        return loop._find_text("Maps", UITree(540, 1170)) if command == "swipe" else loop._open_app("Maps")
+
+    if unknown:
+        with pytest.raises(ScreenUnavailable, match="outcome unknown"):
+            run()
+    else:
+        ok, message = run()
+        assert not ok and "failed" in message and "end of list" not in message
+    assert [call[0] for call in hid.method_calls] == commands[:commands.index(command)+1]
+    screen.wait_settled.assert_not_called()
 
 
 def test_hid_coordinate_mapping():

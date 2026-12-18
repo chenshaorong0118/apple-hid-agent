@@ -238,7 +238,7 @@ class UITreeBuilder:
                 if exc.name != "rapidocr_onnxruntime":
                     raise
                 raise RuntimeError(
-                    "Local OCR requires RapidOCR. Run 'uv sync --extra ocr' "
+                    "Local OCR requires RapidOCR. Run 'uv sync --locked --extra all' "
                     "or set VISION_BACKEND=live or VISION_BACKEND=flash_grid."
                 ) from exc
 

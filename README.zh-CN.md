@@ -108,7 +108,12 @@ cd ~/apple-hid-agent
 
 ### 第 1 步　连接开发板并投屏
 
-用 USB 数据线连接 4 MB ESP32-S3 参考板，停止服务并关闭串口监视器。从 [GitHub Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases) 下载合并固件和 `SHA256SUMS.txt` 到同一目录。校验通过后再刷写，也可用 [Arduino IDE 编译](docs/hardware-and-protocol.md)。
+刷写前，请确保主机软件和固件版本一致。
+
+- **稳定版** — 以 `v0.3.3` 为例，在仓库中运行 `git switch --detach v0.3.3`，按该标签下的说明安装，再从 [v0.3.3 发布页](https://github.com/chenshaorong0118/apple-hid-agent/releases/tag/v0.3.3) 下载合并固件和 `SHA256SUMS.txt`。
+- **跟随 `main`** — 上面的安装命令跟随 `main`，其中包含滚动减速收尾等较新的固件改动。运行 `git rev-parse HEAD` 查看提交 SHA，在 [固件工作流](https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml) 中找到相同 SHA 的 `build-esp32s3` 任务，下载并解压 `ihidcore-hub-esp32s3-firmware`，也可[从同一提交自行编译](docs/hardware-and-protocol.md)。
+
+用 USB 数据线连接 4 MB ESP32-S3 参考板，停止服务并关闭串口监视器。使用下载的固件时，在合并固件和校验文件所在目录运行以下命令。
 
 ```sh
 sha256sum -c SHA256SUMS.txt &&
