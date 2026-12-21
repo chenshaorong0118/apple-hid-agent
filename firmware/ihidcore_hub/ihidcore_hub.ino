@@ -1,5 +1,5 @@
 // Copyright (C) 2026 chenshaorong0118
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // iHIDCore-Hub All-in-One ESP32-S3 BLE HID Firmware
 // Combines real-device verified capabilities on a SINGLE ESP32-S3 (Wi-Fi OFF, BLE exclusive):

@@ -9,7 +9,6 @@
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml/badge.svg" alt="ESP32-S3 Firmware CI"></a>
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/releases"><img src="https://img.shields.io/github/v/release/chenshaorong0118/apple-hid-agent?label=Release" alt="Latest Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="AGPL-3.0-or-later"></a>
   <a href="https://doi.org/10.5281/zenodo.25009719"><img src="https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.25009719-0f6ab4.svg" alt="Zenodo DOI 10.5281/zenodo.25009719"></a>
   <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-455a64.svg" alt="简体中文"></a>
 </p>
@@ -201,8 +200,8 @@ The hub uses these open-source Apple BLE HID implementations and companion audio
 | [`audio-use`](https://github.com/chenshaorong0118/audio-use) & [`audio-use-esp32`](https://github.com/audio-use/audio-use-esp32) | Cross-platform AI voice runtime, native desktop audio capture & standalone USB-C UAC headset firmware |
 | [`voicebridge`](https://github.com/chenshaorong0118/voicebridge) | Zero-API-key 48 kHz native macOS desktop voice bridge |
 
-## License & Citation
+---
 
-[Unicode research](https://doi.org/10.5281/zenodo.25009719) · [AGPL-3.0-or-later](LICENSE) · Contact @chenshaorong0118 for separate commercial licensing.
+[Unicode research](https://doi.org/10.5281/zenodo.25009719) · Licensed under [GPL-3.0](LICENSE).
 
 Thanks to the [LINUX DO](https://linux.do/) community for open-source discussion and support.

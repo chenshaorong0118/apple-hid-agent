@@ -9,7 +9,6 @@
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml/badge.svg" alt="ESP32-S3 Firmware CI"></a>
   <a href="https://github.com/chenshaorong0118/apple-hid-agent/releases"><img src="https://img.shields.io/github/v/release/chenshaorong0118/apple-hid-agent?label=Release" alt="Latest Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="AGPL-3.0-or-later"></a>
   <a href="https://doi.org/10.5281/zenodo.25009719"><img src="https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.25009719-0f6ab4.svg" alt="Zenodo DOI 10.5281/zenodo.25009719"></a>
   <a href="README.md"><img src="https://img.shields.io/badge/English-455a64.svg" alt="English"></a>
 </p>
@@ -201,8 +200,8 @@ uv run --no-sync hub call --channel manual --audio bluetooth --brief "说明自�
 | [`audio-use`](https://github.com/chenshaorong0118/audio-use) & [`audio-use-esp32`](https://github.com/audio-use/audio-use-esp32) | 跨平台 AI 实时语音通话底座、桌面原生抓音与独立 USB-C UAC 硬件固件 |
 | [`voicebridge`](https://github.com/chenshaorong0118/voicebridge) | 零 API Key 48 kHz 原生 macOS 桌面语音桥 |
 
-## 许可与引用
+---
 
-[Unicode 协议研究](https://doi.org/10.5281/zenodo.25009719) · [AGPL-3.0-or-later](LICENSE) · 单独商业授权请联系 @chenshaorong0118。
+[Unicode 协议研究](https://doi.org/10.5281/zenodo.25009719) · 采用 [GPL-3.0](LICENSE) 许可。
 
 感谢 [LINUX DO 社区](https://linux.do/) 的开源交流与支持。

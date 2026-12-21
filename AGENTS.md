@@ -13,4 +13,4 @@
   - `systemctl --user status iphone-hub-uxplay`
 - **Red lines**:
   - Never commit `.env`, API keys, `runs/`, or screenshots containing private chats, serial numbers, or Wi-Fi SSIDs.
-  - Keep `LICENSE` as `AGPL-3.0-or-later` (aligned with `iHIDCore` and `audio-use-esp32`).
+  - Keep `LICENSE` as `GPL-3.0-or-later` (aligned with `iHIDCore`).
