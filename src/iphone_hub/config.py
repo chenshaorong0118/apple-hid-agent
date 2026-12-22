@@ -100,6 +100,7 @@ class Config:
 
     gemini_api_key: str = field(default="", repr=False)
     vision_backend: str = "openai_ocr"
+    live_grid_recovery: bool = False
     live_model: str = "gemini-4-live"
     live_media_resolution: str = "MEDIA_RESOLUTION_MEDIUM"
     flash_grid_model: str = "gemini-3.1-flash-lite"
@@ -180,6 +181,7 @@ class Config:
             jev_model=os.getenv("JEV_MODEL", "").strip() or cls.jev_model,
             gemini_api_key=(os.getenv("GEMINI_API_KEY", os.getenv("GOOGLE_API_KEY", ""))).strip(),
             vision_backend=os.getenv("VISION_BACKEND", "openai_ocr").strip().lower(),
+            live_grid_recovery=os.getenv("LIVE_GRID_RECOVERY") == "1",
             live_model=os.getenv("LIVE_MODEL", "gemini-4-live"),
             live_media_resolution=os.getenv("LIVE_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),
             flash_grid_model=os.getenv("FLASH_GRID_MODEL", "gemini-3.1-flash-lite"),

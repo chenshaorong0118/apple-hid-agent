@@ -275,9 +275,12 @@ An input ACK is not proof of text appearing. If the query is visible, select the
         return BrainReply(self.cfg.live_model, "", "", None, batch, (time.perf_counter()-start)*1000)
 
 
-def make_vision_brain(cfg: Config) -> GeminiLiveBrain | GeminiFlashGridBrain | OpenAIGridBrain:
+def make_vision_brain(cfg: Config, *, via_mcp: bool = False) -> GeminiLiveBrain | GeminiFlashGridBrain | OpenAIGridBrain:
     if cfg.vision_backend == "live":
-        return GeminiLiveBrain(cfg)
+        if cfg.live_grid_recovery:
+            from .live_recovery import RecoveringLive
+            return RecoveringLive(cfg, via_mcp=via_mcp)
+        return GeminiLiveBrain(cfg, via_mcp=via_mcp)
     if cfg.vision_backend == "flash_grid":
         return GeminiFlashGridBrain(cfg)
     if cfg.vision_backend == "openai_grid":

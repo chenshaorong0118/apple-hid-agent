@@ -5,7 +5,7 @@ from dataclasses import replace
 from .brain import GeminiOCRBrain, OpenAIBrain
 from .config import Config, OCR_BACKENDS, VISION_BACKENDS
 from .decisions import decisions_provider, make_decisions_client
-from .live_brain import GeminiLiveBrain, make_vision_brain
+from .live_brain import make_vision_brain
 
 
 def make_backends(cfg: Config, *, use_jev=True, via_mcp=False, auto_dial=False,
@@ -15,7 +15,7 @@ def make_backends(cfg: Config, *, use_jev=True, via_mcp=False, auto_dial=False,
         cfg = replace(cfg, vision_backend="openai_ocr")
     if cfg.vision_backend in VISION_BACKENDS:
         if brain is None:
-            brain = GeminiLiveBrain(cfg, via_mcp=True) if via_mcp else make_vision_brain(cfg)
+            brain = make_vision_brain(cfg, via_mcp=via_mcp)
         return brain, None, False
     if cfg.vision_backend not in OCR_BACKENDS:
         raise ValueError("Invalid VISION_BACKEND")
