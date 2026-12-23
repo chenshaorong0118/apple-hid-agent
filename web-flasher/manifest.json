@@ -1,0 +1,16 @@
+{
+  "name": "iHIDCore-Hub (apple-hid-agent)",
+  "version": "main",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "./ihidcore-hub-esp32s3-merged.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

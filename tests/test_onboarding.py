@@ -1,5 +1,6 @@
 """Exercise both entry points with stub commands, never a real clone or install."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -36,6 +37,34 @@ def test_firmware_workflow():
     assert upload["permissions"] == {"contents": "write"}
     assert build["steps"][-1]["with"]["name"] == upload["steps"][0]["with"]["name"] == "ihidcore-hub-esp32s3-firmware"
     assert 'gh release upload "$TAG"' in upload["steps"][-1]["run"]
+
+
+def test_pages_flasher_workflow():
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.load((ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    events = workflow["on"]
+    assert set(events) == {"push", "workflow_dispatch"}
+    assert events["push"]["branches"] == ["main"]
+    assert workflow["permissions"] == {"contents": "read", "pages": "write", "id-token": "write"}
+    build = workflow["jobs"]["build-pages"]
+    commands = "\n".join(step.get("run", "") for step in build["steps"])
+    for expected in (
+        "esp32:esp32@3.3.12",
+        "NimBLE-Arduino@2.5.1",
+        "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app,FlashMode=dio",
+        "ihidcore-hub-esp32s3-merged.bin",
+        "build-info.json",
+    ):
+        assert expected in commands
+    assert workflow["jobs"]["deploy"]["needs"] == "build-pages"
+
+    html = (ROOT / "web-flasher/index.html").read_text(encoding="utf-8")
+    assert "esp-web-tools@10/dist/web/install-button.js" in html
+    assert 'manifest="./manifest.json"' in html
+    manifest = json.loads((ROOT / "web-flasher/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["builds"] == [
+        {"chipFamily": "ESP32-S3", "parts": [{"path": "./ihidcore-hub-esp32s3-merged.bin", "offset": 0}]}
+    ]
 
 
 def test_script_safety():
