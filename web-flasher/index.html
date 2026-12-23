@@ -1,283 +1,192 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>apple-hid-agent · 1-Click ESP32-S3 Web Flasher</title>
-  <meta name="description" content="Flash the iHIDCore-Hub 4-in-1 BLE HID firmware onto an ESP32-S3 directly from Chrome or Edge — zero toolchain required.">
-  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
-  <style>
-    :root {
-      --bg: #070b12;
-      --surface: #0f1724;
-      --surface-2: #152033;
-      --border: rgba(148, 163, 184, 0.18);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-2: #34d399;
-      --warn: #fbbf24;
-      --esp-tools-button-color: #0ea5e9;
-      --esp-tools-button-text-color: #03111c;
-      --esp-tools-button-border-radius: 12px;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: radial-gradient(circle at 20% 0%, rgba(56, 189, 248, 0.14), transparent 45%), var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      min-height: 100vh;
-    }
-    .wrap { max-width: 860px; margin: 0 auto; padding: 36px 20px 64px; }
-    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 28px; flex-wrap: wrap; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.05rem; letter-spacing: -0.01em; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
-    .nav { display: flex; align-items: center; gap: 10px; }
-    .nav a, .lang-btn {
-      color: var(--muted); text-decoration: none; font-size: 0.9rem;
-      padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
-      background: rgba(15, 23, 36, 0.7); cursor: pointer;
-    }
-    .nav a:hover, .lang-btn:hover { color: var(--text); border-color: var(--accent); }
-    .hero {
-      background: linear-gradient(180deg, rgba(15, 23, 36, 0.94), rgba(11, 17, 29, 0.96));
-      border: 1px solid var(--border); border-radius: 22px; padding: 32px 28px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
-    }
-    .eyebrow {
-      display: inline-flex; align-items: center; gap: 8px;
-      font-size: 0.8rem; font-weight: 600; color: var(--accent);
-      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3);
-      padding: 4px 12px; border-radius: 999px; margin-bottom: 14px;
-    }
-    h1 { margin: 0 0 10px; font-size: clamp(1.75rem, 4vw, 2.35rem); letter-spacing: -0.025em; line-height: 1.2; }
-    .sub { margin: 0 0 24px; color: var(--muted); font-size: 1rem; max-width: 660px; }
-    .flash-box {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
-      padding: 20px; border-radius: 16px; background: var(--surface-2); border: 1px solid rgba(56, 189, 248, 0.25);
-    }
-    .flash-btn {
-      appearance: none; border: 0; border-radius: 12px; padding: 13px 24px;
-      font-size: 1rem; font-weight: 700; cursor: pointer;
-      background: linear-gradient(135deg, #38bdf8, #0ea5e9); color: #03111c;
-      box-shadow: 0 8px 24px rgba(14, 165, 233, 0.35);
-      transition: transform 0.12s ease, box-shadow 0.12s ease;
-    }
-    .flash-btn:hover { transform: translateY(-1px); box-shadow: 0 12px 28px rgba(14, 165, 233, 0.45); }
-    .flash-note { font-size: 0.88rem; color: var(--muted); flex: 1 1 260px; }
-    .warn-banner {
-      display: none; margin-top: 14px; padding: 12px 16px; border-radius: 12px;
-      background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.35);
-      color: #fde68a; font-size: 0.9rem;
-    }
-    .meta {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 12px; margin-top: 22px;
-    }
-    .meta-card {
-      background: rgba(7, 11, 18, 0.65); border: 1px solid var(--border);
-      border-radius: 14px; padding: 12px 14px;
-    }
-    .meta-card span { display: block; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .meta-card strong { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; margin-top: 4px; word-break: break-all; color: var(--text); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 24px; }
-    .card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 18px; padding: 20px; min-width: 0; overflow-wrap: anywhere;
-    }
-    .step-num {
-      display: inline-flex; width: 26px; height: 26px; align-items: center; justify-content: center;
-      border-radius: 8px; background: rgba(52, 211, 153, 0.15); color: var(--accent-2);
-      font-weight: 700; font-size: 0.85rem; margin-bottom: 10px;
-    }
-    .card h2 { margin: 0 0 8px; font-size: 1.05rem; }
-    .card p { margin: 0; color: var(--muted); font-size: 0.9rem; }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      background: rgba(148, 163, 184, 0.14); padding: 2px 6px; border-radius: 6px; font-size: 0.86em; color: #e2e8f0;
-      overflow-wrap: anywhere; word-break: break-word;
-    }
-    pre {
-      margin: 12px 0 0; padding: 14px 16px; border-radius: 12px; overflow-x: auto;
-      background: #04070d; border: 1px solid var(--border); font-size: 0.84rem; color: #bae6fd;
-    }
-    .manual { margin-top: 22px; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 20px; }
-    .manual h3 { margin: 0 0 8px; font-size: 1rem; }
-    .links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
-    .links a { color: var(--accent); text-decoration: none; font-size: 0.9rem; font-weight: 600; }
-    .links a:hover { text-decoration: underline; }
-    footer { margin-top: 32px; text-align: center; color: var(--muted); font-size: 0.84rem; }
-    footer a { color: var(--muted); }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32-S3 firmware · apple-hid-agent</title>
+<meta name="description" content="Install iHIDCore-Hub firmware on an ESP32-S3, then pair it with your iPhone or iPad.">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#191918;--paper:#f6f5f0;--line:#d6d5cf;--orange:#ff5524;--muted:#575752}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.58 Arial,"Microsoft YaHei",sans-serif}
+html:lang(en) [lang=zh],html:lang(zh) [lang=en],[hidden],esp-web-install-button:not(:defined){display:none}
+main,header,footer{width:min(1110px,89%);margin:auto}
+header,footer,nav,.brand,.actions{display:flex;align-items:center;gap:23px;flex-wrap:wrap}
+header,footer{justify-content:space-between;padding:24px 0;font-size:14px}
+header{border-bottom:1px solid var(--line)}
+.brand{gap:12px;font-size:20px;font-weight:700;letter-spacing:-.8px}
+a{color:inherit;text-underline-offset:4px;text-decoration-color:#969590}
+header a{text-decoration:none}
+a:hover{color:#ad330f}
+button{font:inherit;cursor:pointer;color:inherit;border:1px solid #aaa9a2;border-radius:8px;background:transparent;padding:5px 14px}
+button:hover{background:#eae9e3}
+:focus-visible{outline:3px solid #d24212;outline-offset:4px}
+.hero{position:relative;display:grid;grid-template-columns:1.1fr 1fr;align-items:center;gap:16px;padding:64px 0 58px}
+.kicker,.number{font:600 13px/1.5 Consolas,monospace;letter-spacing:.08em;color:#a93612}
+.kicker:before{content:"";display:inline-block;background:var(--orange);width:9px;height:9px;border-radius:50%;margin-right:10px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(55px,6.3vw,88px);letter-spacing:-.07em;line-height:1;margin:22px 0}
+h1:lang(zh){font-size:clamp(45px,5.5vw,74px);letter-spacing:-.045em;line-height:1.15}
+h1::after{content:".";color:var(--orange)}
+p,.note{color:var(--muted);max-width:49ch}
+.hero p{font-size:17px}
+.hero code{white-space:nowrap}
+.actions{margin:26px 0 14px;gap:20px;font-size:15px}
+#connect{color:white;background:#191918;border:none;padding:16px 23px;font-weight:700;border-radius:12px;font-size:16px}
+#connect:hover{background:#383836}
+#connect b{color:#ff7a48;padding-left:20px}
+.note{font-size:14px}
+.board{width:100%;background:radial-gradient(#d7d5cd .95px,transparent 1.2px) 50% 50%/18px 18px;display:block}
+section+section,details,footer{border-top:1px solid var(--line)}
+section+section{padding:34px 0 44px}
+h2{font-size:30px;letter-spacing:-.04em}
+ol{display:grid;grid-template-columns:repeat(3,1fr);gap:4%;margin:25px 0 0;padding:0;list-style:none}
+h3{font-size:19px;letter-spacing:-.025em;margin:8px 0}
+li p,details{font-size:15px}
+code{font-family:Consolas,monospace;overflow-wrap:anywhere;color:var(--ink)}
+summary{font-size:17px;font-weight:bold;cursor:pointer;padding:20px 0}
+details{padding-bottom:2px}
+details[open]{padding-bottom:25px}
+details p{max-width:none}
+dl{display:grid;grid-template-columns:auto 1fr;gap:8px 20px}
+dd{margin:0;overflow-wrap:anywhere;font-family:Consolas,monospace}
+pre{padding:18px;background:#eae9e2;white-space:pre-wrap;border-radius:8px}
+footer{margin-top:0;color:var(--muted)}
+@media(max-width:830px){
+ .hero{grid-template-columns:1fr;padding:30px 0}
+ .board{position:absolute;right:0;top:18px;width:35%;max-width:195px}
+ h1,h1:lang(zh){font-size:clamp(34px,7vw,55px);margin:14px 0 24px}
+ .hero p{font-size:16px}
+ ol{grid-template-columns:1fr;gap:22px}
+ header,footer,nav{gap:12px;font-size:13px}
+ .brand{font-size:16px;gap:6px}
+ header{padding:17px 0}
+ .brand svg{width:36px}
+ .releases{display:none}
+ .kicker{font-size:11px}
+ .actions{margin-top:19px;gap:15px}
+ dl{display:block}dd{margin-bottom:12px}
+}
+@media(max-width:520px){
+ .board{top:47px;width:36%}
+ h1,h1:lang(zh){font-size:clamp(31px,8vw,42px);margin-bottom:28px}
+ .hero{padding-top:23px}
+ #connect{font-size:15px;padding:14px 17px}
+ h2{font-size:25px}
+}
+</style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <div class="brand"><span class="dot"></span>apple-hid-agent · iHIDCore-Hub</div>
-      <div class="nav">
-        <a href="https://github.com/chenshaorong0118/apple-hid-agent" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/chenshaorong0118/apple-hid-agent/releases" target="_blank" rel="noopener">Releases</a>
-        <button class="lang-btn" id="lang-toggle" type="button">中文</button>
-      </div>
-    </header>
-
-    <section class="hero">
-      <div class="eyebrow" data-i18n="eyebrow">429 B 4-in-1 BLE HID · 0x0D 5-Finger + 0x10 UTF-16LE Unicode</div>
-      <h1 data-i18n="title">1-Click ESP32-S3 Web Flasher</h1>
-      <p class="sub" data-i18n="subtitle">
-        Flash the real-device verified <code>iHIDCore-Hub</code> firmware onto a 4 MB+ ESP32-S3 board with a native USB-OTG port directly from Chrome or Edge. No Arduino IDE, no esptool setup, no iOS app.
-      </p>
-
-      <div class="flash-box">
-        <esp-web-install-button manifest="./manifest.json">
-          <button slot="activate" class="flash-btn" data-i18n="flashBtn">Connect &amp; Flash ESP32-S3</button>
-          <span slot="unsupported" data-i18n="unsupported">Your browser does not support Web Serial. Open this page in desktop Chrome or Edge.</span>
-          <span slot="not-allowed" data-i18n="notAllowed">Web Serial requires HTTPS (or localhost).</span>
-        </esp-web-install-button>
-        <div class="flash-note" data-i18n="flashNote">
-          Plug in your ESP32-S3 over USB data cable, stop any running <code>hub serve</code> or serial monitor, then click Connect. If flashing stalls, hold <strong>BOOT</strong>, tap <strong>RST</strong>, and retry.
-        </div>
-      </div>
-
-      <div class="warn-banner" id="serial-warn" data-i18n="serialWarn">
-        Web Serial API was not detected in this browser. Use desktop Chrome, Edge, or Brave, or use the manual esptool command below.
-      </div>
-
-      <div class="meta">
-        <div class="meta-card">
-          <span data-i18n="metaVer">Firmware Build</span>
-          <strong id="build-version">main (latest)</strong>
-        </div>
-        <div class="meta-card">
-          <span data-i18n="metaBoard">Target &amp; USB Mode</span>
-          <strong id="build-fqbn">ESP32-S3 · TinyUSB CDCOnBoot · 4M DIO</strong>
-        </div>
-        <div class="meta-card">
-          <span data-i18n="metaSha">Merged Image SHA-256</span>
-          <strong id="build-sha">See SHA256SUMS.txt</strong>
-        </div>
-      </div>
-    </section>
-
-    <section class="grid">
-      <div class="card">
-        <div class="step-num">1</div>
-        <h2 data-i18n="s1Title">Unplug &amp; Replug Power</h2>
-        <p data-i18n="s1Body">After flashing finishes, disconnect and reconnect the USB cable so TinyUSB CDC enumerates cleanly and BLE begins advertising as <code>iHIDCore-Hub</code>.</p>
-      </div>
-      <div class="card">
-        <div class="step-num">2</div>
-        <h2 data-i18n="s2Title">Pair iPhone / iPad</h2>
-        <p data-i18n="s2Body">In iOS Settings → Accessibility → <strong>Zoom = ON (keep at 1×)</strong>. AssistiveTouch stays OFF. Pair <code>iHIDCore-Hub</code> in Bluetooth settings.</p>
-      </div>
-      <div class="card">
-        <div class="step-num">3</div>
-        <h2 data-i18n="s3Title">Start Host &amp; AirPlay</h2>
-        <p data-i18n="s3Body">Run <code>curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash</code>, start UxPlay + <code>hub serve</code>, and mirror to <code>iPhoneHub</code>.</p>
-      </div>
-    </section>
-
-    <section class="manual">
-      <h3 data-i18n="manualTitle">Offline / CLI Backup (esptool)</h3>
-      <p style="margin:0;color:var(--muted);font-size:0.9rem" data-i18n="manualDesc">
-        Prefer flashing from the terminal? Download the exact same merged 0x0 binary hosted alongside this page:
-      </p>
-      <div class="links">
-        <a href="./ihidcore-hub-esp32s3-merged.bin" download data-i18n="dlBin">Download ihidcore-hub-esp32s3-merged.bin</a>
-        <a href="./SHA256SUMS.txt" target="_blank" rel="noopener">SHA256SUMS.txt</a>
-        <a href="https://github.com/chenshaorong0118/apple-hid-agent/blob/main/docs/hardware-and-protocol.md" target="_blank" rel="noopener" data-i18n="docLink">Hardware &amp; Protocol Guide</a>
-      </div>
-      <pre><code>sha256sum -c SHA256SUMS.txt &amp;&amp; esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin</code></pre>
-    </section>
-
-    <footer>
-      <a href="https://github.com/chenshaorong0118/apple-hid-agent" target="_blank" rel="noopener">chenshaorong0118/apple-hid-agent</a>
-      · Powered by <a href="https://esphome.github.io/esp-web-tools/" target="_blank" rel="noopener">ESP Web Tools</a> · GPL-3.0
-    </footer>
-  </div>
-
-  <script>
-    const I18N = {
-      en: {
-        toggle: "中文",
-        eyebrow: "429 B 4-in-1 BLE HID · 0x0D 5-Finger + 0x10 UTF-16LE Unicode",
-        title: "1-Click ESP32-S3 Web Flasher",
-        subtitle: "Flash the real-device verified <code>iHIDCore-Hub</code> firmware onto a 4 MB+ ESP32-S3 board with a native USB-OTG port directly from Chrome or Edge. No Arduino IDE, no esptool setup, no iOS app.",
-        flashBtn: "Connect & Flash ESP32-S3",
-        unsupported: "Your browser does not support Web Serial. Open this page in desktop Chrome or Edge.",
-        notAllowed: "Web Serial requires HTTPS (or localhost).",
-        flashNote: "Plug in your ESP32-S3 over USB data cable, stop any running <code>hub serve</code> or serial monitor, then click Connect. If flashing stalls, hold <strong>BOOT</strong>, tap <strong>RST</strong>, and retry.",
-        serialWarn: "Web Serial API was not detected in this browser. Use desktop Chrome, Edge, or Brave, or use the manual esptool command below.",
-        metaVer: "Firmware Build",
-        metaBoard: "Target & USB Mode",
-        metaSha: "Merged Image SHA-256",
-        s1Title: "Unplug & Replug Power",
-        s1Body: "After flashing finishes, disconnect and reconnect the USB cable so TinyUSB CDC enumerates cleanly and BLE begins advertising as <code>iHIDCore-Hub</code>.",
-        s2Title: "Pair iPhone / iPad",
-        s2Body: "In iOS Settings → Accessibility → <strong>Zoom = ON (keep at 1×)</strong>. AssistiveTouch stays OFF. Pair <code>iHIDCore-Hub</code> in Bluetooth settings.",
-        s3Title: "Start Host & AirPlay",
-        s3Body: "Run <code>curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash</code>, start UxPlay + <code>hub serve</code>, and mirror to <code>iPhoneHub</code>.",
-        manualTitle: "Offline / CLI Backup (esptool)",
-        manualDesc: "Prefer flashing from the terminal? Download the exact same merged 0x0 binary hosted alongside this page:",
-        dlBin: "Download ihidcore-hub-esp32s3-merged.bin",
-        docLink: "Hardware & Protocol Guide",
-      },
-      zh: {
-        toggle: "English",
-        eyebrow: "429 B 四合一 BLE HID · 0x0D 五指触控 + 0x10 原生 UTF-16LE Unicode",
-        title: "ESP32-S3 浏览器一键刷机",
-        subtitle: "在桌面版 Chrome 或 Edge 中直接把真机验证过的 <code>iHIDCore-Hub</code> 固件刷入带原生 USB-OTG 口的 4 MB+ ESP32-S3 开发板，免装 Arduino IDE / esptool，手机免装 App。",
-        flashBtn: "连接并一键刷入 ESP32-S3",
-        unsupported: "当前浏览器不支持 Web Serial，请使用桌面版 Chrome 或 Edge 打开此页面。",
-        notAllowed: "Web Serial 需要在 HTTPS（或 localhost）下运行。",
-        flashNote: "用 USB 数据线插上 ESP32-S3，先关闭 <code>hub serve</code> 和串口监视器，再点击按钮选择串口。若未能自动进入下载模式，请按住 <strong>BOOT</strong> 键并轻按 <strong>RST</strong> 后重试。",
-        serialWarn: "未检测到 Web Serial API，请换用桌面版 Chrome / Edge / Brave，或使用下方命令行离线刷写。",
-        metaVer: "当前固件构建",
-        metaBoard: "目标板与 USB 模式",
-        metaSha: "合并固件 SHA-256",
-        s1Title: "断电重插 USB",
-        s1Body: "刷写完成后拔插一次 USB 线，开发板将以 TinyUSB CDC 枚举串口并开始广播蓝牙名 <code>iHIDCore-Hub</code>。",
-        s2Title: "iPhone / iPad 配对",
-        s2Body: "在 iOS「设置 → 辅助功能 → <strong>缩放</strong>」开启并保持 <strong>1×</strong>（无需辅助触控），蓝牙直接配对 <code>iHIDCore-Hub</code>。",
-        s3Title: "启动主机并投屏",
-        s3Body: "主机运行 <code>curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash</code>，启动 UxPlay 与 <code>hub serve</code>，控制中心镜像选 <code>iPhoneHub</code>。",
-        manualTitle: "命令行离线刷写备用（esptool）",
-        manualDesc: "习惯终端刷写？可直接下载本页同源托管的 0x0 合并固件：",
-        dlBin: "下载 ihidcore-hub-esp32s3-merged.bin",
-        docLink: "硬件与串口协议文档",
-      }
-    };
-
-    let lang = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
-    function applyLang() {
-      const dict = I18N[lang];
-      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-      document.getElementById("lang-toggle").textContent = dict.toggle;
-      for (const el of document.querySelectorAll("[data-i18n]")) {
-        const key = el.getAttribute("data-i18n");
-        if (dict[key]) el.innerHTML = dict[key];
-      }
-    }
-    document.getElementById("lang-toggle").addEventListener("click", () => {
-      lang = lang === "en" ? "zh" : "en";
-      applyLang();
-    });
-    applyLang();
-
-    if (!("serial" in navigator)) {
-      document.getElementById("serial-warn").style.display = "block";
-    }
-
-    fetch("./build-info.json", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((info) => {
-        if (!info) return;
-        if (info.version) document.getElementById("build-version").textContent = info.version;
-        if (info.sha256) document.getElementById("build-sha").textContent = info.sha256;
-      })
-      .catch(() => {});
-  </script>
+<header>
+<a class="brand" href="https://github.com/chenshaorong0118/apple-hid-agent"><svg width="49" height="23" viewBox="-9 -24 90 36" aria-hidden="true"><g fill="#ff4e20"><circle cx="0" cy="1" r="6.8"/>
+<circle cx="18" cy="-8" r="6.8"/>
+<circle cx="36" cy="-12" r="6.8"/>
+<circle cx="54" cy="-8" r="6.8"/>
+<circle cx="72" cy="1" r="6.8"/></g></svg>apple-hid-agent</a>
+<nav><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases" class="releases"><span lang="en">Releases</span><span lang="zh">版本</span></a><a href="https://github.com/chenshaorong0118/apple-hid-agent">GitHub ↗</a><button id="lang" type="button"><span lang="en">中文</span><span lang="zh">English</span></button></nav>
+</header>
+<main>
+<section class="hero">
+<div>
+<div class="kicker">iHIDCore-Hub / USB</div>
+<h1><span lang="en">Flash your<br>ESP32-S3</span><span lang="zh">刷写固件<br>ESP32-S3</span></h1>
+<p><span lang="en">Use desktop Chrome or Edge. Connect the board’s native USB port with a data cable. You need at least 4 MB of flash. Close any serial monitor and stop <code>hub serve</code>.</span><span lang="zh">用桌面版 Chrome 或 Edge 打开本页。开发板需至少 4 MB 闪存，用数据线连接原生 USB 口。先关闭串口监视器并停止 <code>hub serve</code>。</span></p>
+<div class="actions">
+<esp-web-install-button manifest="./manifest.json">
+<button type="button" id="connect" slot="activate"><span lang="en">Connect board</span><span lang="zh">连接开发板</span><b aria-hidden="true">→</b></button>
+<span slot="unsupported"><span lang="en">Use desktop Chrome or Edge for Web Serial.</span><span lang="zh">请在桌面版 Chrome 或 Edge 中使用串口刷写。</span></span>
+<span slot="not-allowed"><span lang="en">Open this page over HTTPS or localhost.</span><span lang="zh">请使用 HTTPS 或 localhost 打开。</span></span>
+</esp-web-install-button>
+<span id="status" role="status"><span lang="en">Loading installer…</span><span lang="zh">正在加载刷写工具…</span></span>
+<a href="#manual" id="offline"><span lang="en">Manual install</span><span lang="zh">手动刷写</span></a>
+</div>
+<div class="note"><span lang="en">Select the serial port, then confirm installation. This replaces the firmware on the selected board.</span><span lang="zh">选择串口后再确认安装。刷写会替换所选开发板上的原固件。</span></div>
+</div>
+<svg class="board" aria-hidden="true" viewBox="0 0 520 410" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient id="metal" x2="1" y2=".5"><stop stop-color="#868581"/><stop offset=".25" stop-color="white"/><stop offset=".45" stop-color="#c6c6c3"/><stop offset=".9" stop-color="#f6f6f2"/><stop offset="1" stop-color="#aaa9a6"/></linearGradient>
+<linearGradient id="pcb" x2="1" y2="1"><stop stop-color="#454546"/><stop offset=".45" stop-color="#202123"/><stop offset="1" stop-color="#101113"/></linearGradient>
+<filter id="soft" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="13"/></filter>
+<g id="pins"><circle cx="24" cy="0" r="7.7" fill="#dcaf65"/><circle cx="24" r="4.9" fill="#111"/><circle cx="47" cy="0" r="7.7" fill="#dcaf65"/><circle cx="47" r="4.9" fill="#111"/><circle cx="70" cy="0" r="7.7" fill="#dcaf65"/><circle cx="70" r="4.9" fill="#111"/><circle cx="93" cy="0" r="7.7" fill="#dcaf65"/><circle cx="93" r="4.9" fill="#111"/><circle cx="116" cy="0" r="7.7" fill="#dcaf65"/><circle cx="116" r="4.9" fill="#111"/><circle cx="139" cy="0" r="7.7" fill="#dcaf65"/><circle cx="139" r="4.9" fill="#111"/><circle cx="162" cy="0" r="7.7" fill="#dcaf65"/><circle cx="162" r="4.9" fill="#111"/><circle cx="185" cy="0" r="7.7" fill="#dcaf65"/><circle cx="185" r="4.9" fill="#111"/><circle cx="208" cy="0" r="7.7" fill="#dcaf65"/><circle cx="208" r="4.9" fill="#111"/><circle cx="231" cy="0" r="7.7" fill="#dcaf65"/><circle cx="231" r="4.9" fill="#111"/><circle cx="254" cy="0" r="7.7" fill="#dcaf65"/><circle cx="254" r="4.9" fill="#111"/><circle cx="277" cy="0" r="7.7" fill="#dcaf65"/><circle cx="277" r="4.9" fill="#111"/><circle cx="300" cy="0" r="7.7" fill="#dcaf65"/><circle cx="300" r="4.9" fill="#111"/><circle cx="323" cy="0" r="7.7" fill="#dcaf65"/><circle cx="323" r="4.9" fill="#111"/></g>
+<g id="part"><rect width="20" height="10" rx="1.6" fill="url(#metal)"/><path d="M4 0h12v10H4z" fill="#6f6150"/></g>
+<g id="switch"><rect width="39" height="39" rx="5" fill="url(#metal)"/><circle cx="20" cy="20" r="15" fill="#121316"/><circle cx="20" cy="18" r="12" fill="#474749"/></g>
+</defs>
+<g transform="translate(61 168) rotate(-19) skewX(12) scale(1 .87)">
+<rect x="-12" y="34" width="355" height="197" rx="15" opacity=".27" filter="url(#soft)"/>
+<rect x="-5" y="10" width="352" height="199" rx="13" fill="#09090a"/>
+<rect width="348" height="200" rx="13" fill="url(#pcb)" stroke="#57585a"/>
+<use href="#pins" y="15"/><use href="#pins" y="185"/>
+<path stroke="#757577" opacity=".46" fill="none" d="M180 55h45l32 32h53m-128-38h47l32 32h55m-112 61h24l26-26h52M200 148h30l26-26h58m-101 33h23l27-27h28"/>
+<rect x="-10" y="30" width="203" height="140" rx="3" fill="#131416" stroke="#76777a"/>
+<path stroke="#b2965b" fill="none" stroke-width="5" d="M35 56H5v14h21v13H5v13h21v13H5v26h37"/>
+<rect x="40" y="35" width="149" height="133" rx="7" fill="#737473"/>
+<rect x="42" y="31" width="149" height="132" rx="7" fill="url(#metal)" stroke="white"/>
+<g font-family="monospace" fill="#454545"><text x="57" y="112" font-size="20" font-weight="bold">ESP32-S3</text><text x="57" y="132" font-size="11">iHIDCore-Hub</text></g>
+<g transform="translate(62 69) scale(.68)"><g fill="#ff4e20"><circle cx="0" cy="1" r="6.8"/>
+<circle cx="18" cy="-8" r="6.8"/>
+<circle cx="36" cy="-12" r="6.8"/>
+<circle cx="54" cy="-8" r="6.8"/>
+<circle cx="72" cy="1" r="6.8"/></g></g>
+<use href="#switch" x="284" y="33"/><use href="#switch" x="284" y="129"/>
+<g font-family="monospace" fill="white" font-size="10"><text x="249" y="55">BOOT</text><text x="255" y="152">RST</text></g>
+<rect x="210" y="74" width="47" height="47" rx="3" stroke="#606162" fill="#161618"/><circle cx="218" cy="82" r="2" fill="#777"/>
+<use href="#part" x="209" y="34"/><use href="#part" x="209" y="50"/><use href="#part" x="209" y="143"/><use href="#part" x="261" y="91"/>
+<circle cx="240" cy="137" r="6" fill="#ff5523"/><circle cx="240" cy="137" r="2.8" fill="#ffce93"/>
+<rect x="309" y="75" width="53" height="53" rx="5" fill="url(#metal)"/>
+<rect x="351" y="75" width="12" height="53" rx="6" fill="#1b1c1c" stroke="#ccc" stroke-width="3"/>
+<path d="M436 99H640" stroke="#fc4d1a" stroke-width="22"/>
+<rect x="363" y="81" width="82" height="43" rx="9" fill="#af2e0c"/><rect x="361" y="76" width="85" height="42" rx="9" fill="#ff5b24"/>
+<path d="M418 83v28m7-28v28m7-28v28" fill="none" stroke="#cb451e" stroke-width="3"/>
+</g></svg>
+</section>
+<section>
+<h2><span lang="en">After flashing</span><span lang="zh">刷写完成后</span></h2>
+<ol>
+<li><div class="number">01</div><h3><span lang="en">Reconnect USB</span><span lang="zh">重新插拔 USB</span></h3><p><span lang="en">Unplug the board and plug it back in. Look for <code>iHIDCore-Hub</code> in Bluetooth settings.</span><span lang="zh">断开并重新接入开发板。在手机蓝牙列表里找到 <code>iHIDCore-Hub</code>。</span></p></li>
+<li><div class="number">02</div><h3><span lang="en">Pair your iPhone or iPad</span><span lang="zh">配对 iPhone 或 iPad</span></h3><p><span lang="en">Turn on Settings → Accessibility → Zoom and keep it at 1×. Leave AssistiveTouch off, then pair over Bluetooth.</span><span lang="zh">在「设置 → 辅助功能 → 缩放」中开启缩放并保持 1×。辅助触控保持关闭，然后在蓝牙设置中配对。</span></p></li>
+<li><div class="number">03</div><h3><span lang="en">Mirror to Linux</span><span lang="zh">投屏到 Linux 主机</span></h3><p><span lang="en">Follow the <a href="https://github.com/chenshaorong0118/apple-hid-agent#quick-start">host setup guide</a> to start UxPlay and <code>hub serve</code>. Select <strong>iPhoneHub</strong> in Screen Mirroring.</span><span lang="zh">参照<a href="https://github.com/chenshaorong0118/apple-hid-agent/blob/main/README.zh-CN.md#quick-start">主机安装指南</a>启动 UxPlay 和 <code>hub serve</code>，在「屏幕镜像」中选择 <strong>iPhoneHub</strong>。</span></p></li>
+</ol>
+</section>
+<details><summary><span lang="en">Can’t find the board?</span><span lang="zh">找不到开发板？</span></summary>
+<p><span lang="en">Use desktop Chrome or Edge over HTTPS or localhost. Check your data cable and close other serial tools. Hold BOOT, tap RST, release BOOT and reconnect.</span><span lang="zh">请使用桌面版 Chrome 或 Edge，通过 HTTPS 或 localhost 访问。检查数据线、关闭占用串口的程序。按住 BOOT，轻按 RST，松开 BOOT 后重试。</span></p></details>
+<details id="manual"><summary><span lang="en">Firmware, checksums & manual install</span><span lang="zh">固件下载、校验与手动刷写</span></summary>
+<dl><dt><span lang="en">Build</span><span lang="zh">构建版本</span></dt><dd id="version">main</dd><dt><span lang="en">Target</span><span lang="zh">目标平台</span></dt><dd>ESP32-S3 · TinyUSB CDCOnBoot · 4M DIO</dd><dt>SHA-256</dt><dd id="sha"><a href="./SHA256SUMS.txt">SHA256SUMS.txt</a></dd></dl>
+<p><span lang="en">Save both files in one folder and run the command there after checking the target port.</span><span lang="zh">把两个文件保存至同一目录，确认目标串口后在该目录执行以下命令。</span></p>
+<div class="actions"><a href="./ihidcore-hub-esp32s3-merged.bin" download><span lang="en">Merged firmware</span><span lang="zh">合并固件</span></a><a href="./SHA256SUMS.txt" download>SHA256SUMS.txt</a></div>
+<pre><code>sha256sum -c SHA256SUMS.txt &amp;&amp;
+esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin</code></pre>
+</details>
+</main>
+<footer><a href="https://github.com/chenshaorong0118/apple-hid-agent/blob/main/docs/hardware-and-protocol.md"><span lang="en">Hardware guide</span><span lang="zh">硬件指南</span> ↗</a><a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a></footer>
+<script>
+const params = new URLSearchParams(location.search);
+const requested = params.get('lang');
+const root = document.documentElement;
+root.lang = ['zh','en'].includes(requested) ? requested : navigator.language.startsWith('zh') ? 'zh' : 'en';
+document.querySelector('#lang').onclick = () => {
+  root.lang = root.lang === 'en' ? 'zh' : 'en';
+  const url = new URL(location.href);
+  url.searchParams.set('lang', root.lang);
+  history.replaceState(null, '', url);
+};
+const manual = document.querySelector('#manual');
+function showManual() {
+  if (location.hash === '#manual') manual.open = true;
+}
+showManual();
+window.addEventListener('hashchange', showManual);
+document.querySelector('#offline').onclick = () => { manual.open = true; };
+const statusLine = document.querySelector('#status');
+function unavailable() {
+  statusLine.innerHTML = '<span lang="en">Installer unavailable. Try the manual install.</span><span lang="zh">刷写工具加载失败，请尝试手动刷写。</span>';
+}
+customElements.whenDefined('esp-web-install-button').then(() => { statusLine.hidden = true; });
+setTimeout(() => { if (!statusLine.hidden) unavailable(); }, 12000);
+fetch('./build-info.json', {cache:'no-store'}).then(r => r.ok ? r.json() : null).then(info => {
+  if (info?.version) document.querySelector('#version').textContent = info.version;
+  if (info?.sha256) document.querySelector('#sha').textContent = info.sha256;
+}).catch(() => {});
+</script>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module" onerror="unavailable()"></script>
 </body>
 </html>
