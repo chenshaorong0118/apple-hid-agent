@@ -47,33 +47,24 @@ Most hardware iPhone controllers fake a Bluetooth mouse—dragging a floating As
 | **Two-way AI voice calls** | ✅ Built-in | ❌ Separate audio | ❌ Separate audio | ❌ |
 
 <a id="minimal-hardware"></a>
-## Minimum hardware and platform support
+## Hardware &amp; platform support
 
-**Already have a Linux PC?** Add a **~$4 ESP32-S3** and a USB data cable. Screen control needs neither a GPU nor host Bluetooth.
+**Lightweight by design — no GPU required.** Runs on an existing PC, laptop, mini PC, or low-power ARM board. Hosts with compatible onboard Bluetooth can drive iOS directly; adding an **ESP32-S3 (~$4)** is the recommended plug-and-play option to bypass host Bluetooth stack differences.
 
-| Component | What you need |
+| Setup | Requirements |
 | --- | --- |
-| Linux host | USB, Python 3.11+. Recommended for control and mirroring: 2–4 CPU cores and at least 1 GB RAM. Running a model locally needs additional resources. |
-| ESP32-S3 | At least 4 MB flash, native USB-OTG with a data cable. No PSRAM required. |
-| iPhone or iPad | Pair over Bluetooth. Enable Accessibility → Zoom at **1×**. Leave AssistiveTouch off. |
-| Mirroring | Same LAN with mDNS, UxPlay and GStreamer with H.264 and JPEG support. CPU decoding works without VA-API. |
-| Calls only | The Linux host needs Classic Bluetooth with HFP-HF, BlueZ, PipeWire and WirePlumber. Pair the phone with the host separately. |
+| **Existing computer** | Any Linux PC or laptop + **ESP32-S3 (~$4)** and a USB data cable *(default reference setup)* |
+| **Dedicated always-on box** | Compact Linux mini PC, Raspberry Pi, or compatible ARM TV box (~$20–35), with ESP32-S3 or onboard Bluetooth *(onboard-BLE box prototype verified; packaging in progress)* |
+| **macOS &amp; Windows** | Remote control via browser Web KVM or MCP on the LAN; native macOS overlay available in [skydive-iphone-ipad](https://github.com/chenshaorong0118/skydive-iphone-ipad) *(cross-platform host Bluetooth tracked in [#29](https://github.com/chenshaorong0118/apple-hid-agent/issues/29))* |
+| **iPhone &amp; iPad** | Enable **Settings → Accessibility → Zoom (1×)** and pair over Bluetooth. No app, jailbreak, or AssistiveTouch required. |
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="Existing Linux PC with a ~$4 ESP32-S3, or a ~$20–35 Linux box prototype with onboard BLE."></picture>
 
-**01 · Public build.** The diagram and Quick Start below use an ESP32-S3 and USB data cable.
+<details><summary>Technical specs, optional voice calls &amp; portability</summary>
 
-**02 · Standalone prototype.** The HK1 RBOX X4 uses onboard BLE with a custom Linux setup. This build is not included in this release.
-
-Mac and Windows clients can reach Web KVM or authenticated HTTP MCP through a secure tunnel to Linux.
-
-<details><summary>Hardware notes, alternatives and macOS</summary>
-
-- The [Notes run](docs/benchmarks.md) peaked at 428.5 MB RSS with OCR. This measures one process, not the entire host.
-- The reference firmware uses TinyUSB CDC on boot. A port needs BLE peripheral mode (4.2 or 5.x), a serial interface and room for the 429 B HID report map. ESP32-C3/C6 and nRF52840 require new firmware.
-- A Linux ARM board or compatible TV box can serve as the host. Budget ~$20–35 for a small host. Check USB and driver support first. The public build still needs the ESP32-S3.
-- The runner uses `-avdec -vsync no`. Other AirPlay receivers or HDMI/USB capture need an adapter producing local JPEG/RGB frames.
-- For a native Mac overlay with OpenAI Skydive, see [skydive-iphone-ipad](https://github.com/chenshaorong0118/skydive-iphone-ipad).
+- **Low resource footprint** · Screen mirroring, MCP, and Bluetooth input run smoothly without a GPU or local OCR (archived local-OCR runs peaked at 428.5 MB RSS).
+- **Optional two-way voice calls** · Requires host Classic Bluetooth audio (BlueZ + PipeWire) paired separately with the phone. Screen control with an ESP32-S3 needs no host Bluetooth.
+- **Hardware portability** · Any BLE peripheral MCU or host Bluetooth stack supporting the multi-touch and Unicode HID descriptor can be adapted ([hardware &amp; protocol guide](docs/hardware-and-protocol.md)). Alternative AirPlay receivers or capture cards work via a frame adapter.
 
 </details>
 
@@ -107,7 +98,7 @@ The installer sets up MCP by default. For local OCR, run `bash install.sh --with
 
 ### 2 · Flash and pair
 
-Connect the native USB-OTG port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. Browser upgrades preserve saved Bluetooth pairings.
+Connect the ESP32-S3 to your computer via its primary USB data port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. Browser upgrades preserve saved Bluetooth pairings.
 
 Flashing replaces the installed firmware. Close serial monitors first.
 
