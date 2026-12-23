@@ -14,7 +14,8 @@ from .hid import HIDBackend
 from .live_brain import GeminiFlashGridBrain, GeminiLiveBrain, LiveRetry, OpenAIGridBrain
 from .screen import (
     MAX_FRAME_AGE_S, Frame, FrameTimeout, LiveJPEG, ScreenBackend, ScreenUnavailable, encode_jpeg,
-    frames_changed, region_mad, require_live_screen, resize_to_width, wait_settled_jpeg,
+    frames_changed, region_mad, require_live_screen, resize_to_width, verify_static_frame,
+    wait_settled_jpeg,
 )
 from .telemetry import RunLogger
 from .uitree import UITree, UITreeBuilder, annotate_som
@@ -26,7 +27,7 @@ from .loop_decisions import LoopDecisions, RepetitionGuard, _same_sig
 __all__ = [
     "AgentLoop", "LoopConfig", "PageChanged", "RepetitionGuard", "_same_sig", "_ineligible_target", "_ObservedTap",
     "MAX_FRAME_AGE_S", "LiveJPEG", "encode_jpeg", "frames_changed", "region_mad", "require_live_screen",
-    "resize_to_width", "wait_settled_jpeg", "annotate_som",
+    "resize_to_width", "verify_static_frame", "wait_settled_jpeg", "annotate_som",
 ]
 
 
@@ -164,6 +165,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     break
 
                 if step_idx > 1 and self._resume_static():
+                    pending = ()
                     refresh = True
                 self.logger.counters["rounds"] += 1
                 # Each candidate gets a normal round (including both guards and the
@@ -241,11 +243,18 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     continue
 
                 # Never dispatch a model result against an expired still.
-                # Re-plan from the resumed frame, not the old ticket.
+                # On OCR paths, a single safe navigation step may be re-authorized
+                # against a freshly resumed frame only after strict pixel re-verification.
+                reverified = False
                 if self._resume_static():
-                    history.append("Static stream resumed. Previous proposal discarded, no action sent.")
-                    refresh = True
-                    continue
+                    pending = ()
+                    fresh_frame = self._reverify_after_static(frame, reply, tree, step_idx)
+                    if fresh_frame is None:
+                        history.append("Static stream resumed. Previous proposal discarded, no action sent.")
+                        refresh = True
+                        continue
+                    frame = fresh_frame
+                    reverified = True
                 if not self.cfg.use_ocr and self._is_stopped():
                     raise ScreenUnavailable("Stopped by user")
                 first = reply.actions[0]
@@ -294,7 +303,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     force_planner = True
                     continue
 
-                if (enabled and not replay and len(reply.actions) == 1
+                if (enabled and not replay and not reverified and len(reply.actions) == 1
                         and reply.actions[0].kind in {"tap", "tap_id", "tap_text"}):
                     observed, safe = self._observe_model_tap(reply.actions[0], tree, frame)
                     if not safe:
