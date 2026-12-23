@@ -100,7 +100,7 @@ footer{margin-top:0;color:var(--muted)}
 <span id="status" role="status"><span lang="en">Loading installer…</span><span lang="zh">正在加载刷写工具…</span></span>
 <a href="#manual" id="offline"><span lang="en">Manual install</span><span lang="zh">手动刷写</span></a>
 </div>
-<div class="note"><span lang="en">Select the serial port, then confirm installation. This replaces the firmware on the selected board.</span><span lang="zh">选择串口后再确认安装。刷写会替换所选开发板上的原固件。</span></div>
+<div class="note"><span lang="en">Select the serial port, then confirm installation. Updates firmware partitions while keeping the NVS Bluetooth pairing partition (<code>0x9000–0xE000</code>) intact.</span><span lang="zh">选择串口后再确认安装。仅更新固件分区，保留 NVS 蓝牙配对数据（<code>0x9000–0xE000</code>）。</span></div>
 </div>
 <svg class="board" aria-hidden="true" viewBox="0 0 520 410" xmlns="http://www.w3.org/2000/svg">
 <defs>
@@ -151,7 +151,7 @@ footer{margin-top:0;color:var(--muted)}
 <p><span lang="en">Use desktop Chrome or Edge over HTTPS or localhost. Check your data cable and close other serial tools. Hold BOOT, tap RST, release BOOT and reconnect.</span><span lang="zh">请使用桌面版 Chrome 或 Edge，通过 HTTPS 或 localhost 访问。检查数据线、关闭占用串口的程序。按住 BOOT，轻按 RST，松开 BOOT 后重试。</span></p></details>
 <details id="manual"><summary><span lang="en">Firmware, checksums & manual install</span><span lang="zh">固件下载、校验与手动刷写</span></summary>
 <dl><dt><span lang="en">Build</span><span lang="zh">构建版本</span></dt><dd id="version">main</dd><dt><span lang="en">Target</span><span lang="zh">目标平台</span></dt><dd>ESP32-S3 · TinyUSB CDCOnBoot · 4M DIO</dd><dt>SHA-256</dt><dd id="sha"><a href="./SHA256SUMS.txt">SHA256SUMS.txt</a></dd></dl>
-<p><span lang="en">Save both files in one folder and run the command there after checking the target port.</span><span lang="zh">把两个文件保存至同一目录，确认目标串口后在该目录执行以下命令。</span></p>
+<p><span lang="en">Save both files in one folder and run the command there after checking the target port. Flashing the merged 4 MB image overwrites NVS and clears saved Bluetooth pairings.</span><span lang="zh">把两个文件保存至同一目录，确认目标串口后在该目录执行以下命令。手动刷写 4 MB 合并固件会覆盖 NVS 并清除已保存的蓝牙配对。</span></p>
 <div class="actions"><a href="./ihidcore-hub-esp32s3-merged.bin" download><span lang="en">Merged firmware</span><span lang="zh">合并固件</span></a><a href="./SHA256SUMS.txt" download>SHA256SUMS.txt</a></div>
 <pre><code>sha256sum -c SHA256SUMS.txt &amp;&amp;
 esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin</code></pre>

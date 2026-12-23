@@ -52,8 +52,13 @@ def test_pages_flasher_workflow():
         "esp32:esp32@3.3.12",
         "NimBLE-Arduino@2.5.1",
         "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app,FlashMode=dio",
+        "ihidcore-hub-esp32s3-bootloader.bin",
+        "ihidcore-hub-esp32s3-partitions.bin",
+        "ihidcore-hub-esp32s3-boot_app0.bin",
+        "ihidcore-hub-esp32s3-app.bin",
         "ihidcore-hub-esp32s3-merged.bin",
         "build-info.json",
+        "overlaps NVS",
     ):
         assert expected in commands
     assert workflow["jobs"]["deploy"]["needs"] == "build-pages"
@@ -62,8 +67,17 @@ def test_pages_flasher_workflow():
     assert "esp-web-tools@10/dist/web/install-button.js" in html
     assert 'manifest="./manifest.json"' in html
     manifest = json.loads((ROOT / "web-flasher/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["new_install_prompt_erase"] is False
     assert manifest["builds"] == [
-        {"chipFamily": "ESP32-S3", "parts": [{"path": "./ihidcore-hub-esp32s3-merged.bin", "offset": 0}]}
+        {
+            "chipFamily": "ESP32-S3",
+            "parts": [
+                {"path": "./ihidcore-hub-esp32s3-bootloader.bin", "offset": 0},
+                {"path": "./ihidcore-hub-esp32s3-partitions.bin", "offset": 32768},
+                {"path": "./ihidcore-hub-esp32s3-boot_app0.bin", "offset": 57344},
+                {"path": "./ihidcore-hub-esp32s3-app.bin", "offset": 65536},
+            ],
+        }
     ]
 
 
