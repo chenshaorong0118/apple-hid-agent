@@ -8,11 +8,11 @@
 <a id="demos"></a>
 ## 真机演示
 
-<!-- VIDEO 1 · Replace this entire line with the bare GitHub user-attachments URL for give-ai-hands-v2.1-web.mp4 -->
+https://github.com/user-attachments/assets/d3c4ff80-b8cc-4665-b7d1-610a57deb488
 
 [▶ 双机合奏与通话输入](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4) · 先看 iPhone 和 iPad 合奏，再看通话中如何直接输入多种语言。
 
-<!-- VIDEO 2 · Replace this entire line with the bare GitHub user-attachments URL for iphone-hub-live-v5.mp4 -->
+https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 
 [▶ Gemini Live 原速控屏](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4) · 说一句话，Gemini 就会打开天气 App，查出伦敦什么时候下雨。
 

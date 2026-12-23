@@ -8,11 +8,11 @@
 <a id="demos"></a>
 ## On real devices
 
-<!-- VIDEO 1 · Replace this entire line with the bare GitHub user-attachments URL for give-ai-hands-v2.1-web.mp4 -->
+https://github.com/user-attachments/assets/d3c4ff80-b8cc-4665-b7d1-610a57deb488
 
 [▶ Piano duet and live call](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4) · Watch an iPhone and iPad play together, then see text appear in multiple languages during a call.
 
-<!-- VIDEO 2 · Replace this entire line with the bare GitHub user-attachments URL for iphone-hub-live-v5.mp4 -->
+https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 
 [▶ Gemini Live at normal speed](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4) · One spoken request sends Gemini into Weather to find when it will rain in London.
 
