@@ -1,6 +1,6 @@
-![apple-hid-agent · 让 AI 在 iPhone 和 iPad 上同时按下五个键](assets/five-fingers.svg)
+![apple-hid-agent · 让 AI 操作你的 iPhone 和 iPad](assets/hero.svg)
 
-**用浏览器或 AI 控制 iPhone 和 iPad。** 通过 AirPlay 看屏幕，通过蓝牙点击、滑动、五指触控和输入中文。设备上无需安装 App、越狱或开启辅助触控。
+**让 AI 操作你的 iPhone 和 iPad。** AI 通过 AirPlay 看屏幕，通过蓝牙点击、滑动、双指缩放和输入中文。用 MCP 接入你的智能体，也可以在浏览器里随时接手。设备上无需安装 App、越狱或开启辅助触控。
 
 [**开始安装 →**](#quick-start) · [刷写 ESP32-S3](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh) · [English](README.md)
 
@@ -10,7 +10,7 @@
 
 ## 真机演示
 
-[**五指合奏与通话输入 ↗**](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)　看 iPhone 和 iPad 合奏，再看通话中如何输入多种语言。
+[**双机合奏与通话输入 ↗**](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)　看 iPhone 和 iPad 合奏，再看通话中如何输入多种语言。
 
 [**让 Gemini Live 查天气 ↗**](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)　从一句提问到操作天气 App，原速录制。
 
@@ -173,7 +173,7 @@ flowchart TD
 | 关联项目 | 技术职责 |
 | :--- | :--- |
 | [`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode) | BLE HID `0x10` 原生 UTF-16LE Unicode / Emoji 输入（零 App / 零剪贴板 / 论文 [DOI `10.5281/zenodo.25009719`](https://doi.org/10.5281/zenodo.25009719)） |
-| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | BLE HID `0x0D` 原生 5–12 指绝对坐标多点触控与四方向旋转映射 |
+| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | 独立多点触控固件、四方向旋转映射及 [16 指触控报告设计](https://github.com/chenshaorong0118/ios-ble-hid-multitouch/issues/1) |
 | [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad) | 原生 macOS AirPlay Receiver 透明触控层，支持 OpenAI Skydive 与触控板五指直控 |
 | [`ios-ble-hid-telephony`](https://github.com/chenshaorong0118/ios-ble-hid-telephony) | BLE HID `0x0B` 通话与 `0x0C` 系统控制协议探测与 iOS 兼容矩阵 |
 | [`ios-ble-ancs`](https://github.com/chenshaorong0118/ios-ble-ancs) | 零依赖 NimBLE 2.x ANCS 通知/来电客户端，与 HID `0x10` 共存 |

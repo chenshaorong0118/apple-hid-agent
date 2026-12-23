@@ -1,6 +1,6 @@
-![apple-hid-agent · Give AI five fingers on iPhone and iPad](assets/five-fingers.svg)
+![apple-hid-agent · Let AI use your iPhone. Also works with iPad.](assets/hero.svg)
 
-**Control an iPhone or iPad from a browser or an AI agent.** See the screen over AirPlay. Tap, swipe, play five notes at once, or enter multilingual text over Bluetooth. No iOS app, jailbreak, or AssistiveTouch required.
+**Give your AI agent access to a real iPhone or iPad.** It sees the screen over AirPlay and uses Bluetooth to tap, swipe, zoom and type. Connect via MCP or take control in your browser. No iOS app, jailbreak or AssistiveTouch required.
 
 [**Get started →**](#quick-start) · [Flash ESP32-S3](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) · [简体中文](README.zh-CN.md)
 
@@ -173,7 +173,7 @@ Each row describes an archived real-device run (Linux + ESP32-S3 unless noted). 
 | Project | Role |
 | :--- | :--- |
 | [`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode) | Native iOS UTF-16LE Unicode & Emoji input over BLE HID `0x10` (no App / no clipboard / [DOI `10.5281/zenodo.25009719`](https://doi.org/10.5281/zenodo.25009719)) |
-| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | Native 5–12 finger BLE HID `0x0D` absolute multi-touch digitizer & 4-orientation mapping |
+| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | Standalone multi-touch firmware, four screen orientations and [16-contact report design](https://github.com/chenshaorong0118/ios-ble-hid-multitouch/issues/1) |
 | [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad) | Native macOS AirPlay Receiver transparent touch overlay for OpenAI Skydive / trackpad 5-finger control |
 | [`ios-ble-hid-telephony`](https://github.com/chenshaorong0118/ios-ble-hid-telephony) | BLE HID Telephony (`0x0B`) & Consumer (`0x0C`) system-control probe & iOS compatibility matrix |
 | [`ios-ble-ancs`](https://github.com/chenshaorong0118/ios-ble-ancs) | Zero-dependency NimBLE 2.x ANCS notification/call client coexisting with HID `0x10` |

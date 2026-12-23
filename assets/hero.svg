@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="540" viewBox="0 0 1440 540" role="img" aria-label="apple-hid-agent — Give AI five fingers">
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="540" viewBox="0 0 1440 540" role="img" aria-label="apple-hid-agent — Let AI use your iPhone. Works with iPhone and iPad without an iOS app.">
 <style>
 @media (prefers-reduced-motion: no-preference) {
  .note0 {animation: strike0 4.6s ease-in-out 1}
@@ -46,11 +46,11 @@
 <circle cx="54" cy="-8" r="6.8"/>
 <circle cx="72" cy="1" r="6.8"/></g></g>
 <text x="162" y="83" font-weight="bold" font-size="26" letter-spacing="-1">apple-hid-agent</text>
-<g font-weight="bold" font-size="119" letter-spacing="-8">
-<text x="68" y="250">Give AI</text>
-<text x="68" y="365">five fingers<tspan fill="#fc4c1c">.</tspan></text>
+<g font-weight="bold" font-size="109" letter-spacing="-7">
+<text x="68" y="242">Let AI use</text>
+<text x="68" y="355">your iPhone<tspan fill="#fc4c1c">.</tspan></text>
 </g>
-<text x="77" y="471" font-family="monospace" font-size="21" letter-spacing="2">iPhone  +  iPad   /   BLE HID</text>
+<text x="77" y="471" font-family="monospace" font-size="22" letter-spacing="1.4">iPhone + iPad / No iOS app</text>
 </g>
 <g transform="translate(682 167) rotate(-11)">
 <rect x="-4" y="38" width="843" height="369" rx="78" opacity=".30" filter="url(#shadow)"/>
