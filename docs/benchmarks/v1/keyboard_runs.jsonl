@@ -1,0 +1,8 @@
+{"run":"1","mode":"ack_only","reached":false,"end":"manual_stop"}
+{"run":"2","mode":"jpeg_650","reached":false,"end":"off_path"}
+{"run":"3","mode":"jpeg_2100","reached":true,"end":"target"}
+{"run":"B","mode":"one_step","reached":false,"end":"preview_lost"}
+{"run":"C","mode":"one_step","reached":false,"end":"limit"}
+{"run":"D","mode":"grid","reached":false,"end":"limit"}
+{"run":"E","mode":"grid","reached":false,"end":"preview_lost"}
+{"run":"F","mode":"grid","reached":false,"end":"preview_lost"}

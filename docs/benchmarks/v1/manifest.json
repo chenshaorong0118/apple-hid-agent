@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "format": "jsonl",
+  "documentation": "README.md",
+  "tables": [
+    {
+      "file": "about.jsonl",
+      "unit": "event",
+      "rows": 40,
+      "sha256": "5e5bcc3e2c50f618bab87da5cdc59a353355cd921244f9ea07a181441ae0e8b4"
+    },
+    {
+      "file": "grounding.jsonl",
+      "unit": "static_query",
+      "rows": 108,
+      "sha256": "1aeaf58fdb975bf6f91ae34487b8085d0aab088c7c5ff2f3dbd30709459b248a"
+    },
+    {
+      "file": "keyboard_runs.jsonl",
+      "unit": "navigation_attempt",
+      "rows": 8,
+      "sha256": "dc554d1e346aa1f5a6b486b91330bf13f6499638517db0f4ae036e65fee62362"
+    },
+    {
+      "file": "navigation.jsonl",
+      "unit": "executed_action",
+      "rows": 41,
+      "sha256": "a9a991142e7c84b4afe17feeac19ef0b8514c3bb618097b0fd5d636f8dedbaa9"
+    },
+    {
+      "file": "skydive.jsonl",
+      "unit": "operator_session_summary",
+      "rows": 5,
+      "sha256": "e7bf0fec1219f122e45c87189fecb5bb7779b093395d056bb0184287163a8122"
+    },
+    {
+      "file": "receiver.jsonl",
+      "unit": "timing_series",
+      "rows": 3,
+      "sha256": "12e5f49ccc3d20fc0f5d5ee9c701b5e3c92338029b4eda2dec7fcf050a5f6d5f"
+    }
+  ]
+}

@@ -2,6 +2,8 @@
 
 [English](../README.md#benchmarks) · [简体中文](../README.zh-CN.md#benchmarks)
 
+[Machine-readable experiments · 跨实验数据与失败记录](benchmarks/v1/README.md) · [JSON manifest](benchmarks/v1/manifest.json)
+
 ## Recorded Real-Device Benchmarks
 
 Each row describes an archived real-device run (Linux + ESP32-S3 unless noted). Synthetic tests do not establish real-device success rates.

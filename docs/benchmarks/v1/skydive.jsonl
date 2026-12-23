@@ -1,0 +1,5 @@
+{"session":1,"duration_s":64.7,"accepted":12,"video":"ended_early","task_success":null}
+{"session":2,"duration_s":120,"accepted":26,"video":"recovered_then_stalled","task_success":null}
+{"session":3,"duration_s":120,"accepted":22,"video":"recovery_observed","task_success":null}
+{"session":4,"duration_s":120,"accepted":36,"video":"no_stall_observed","task_success":null}
+{"session":5,"duration_s":120,"accepted":28,"video":"paused_after_96s","task_success":null}
