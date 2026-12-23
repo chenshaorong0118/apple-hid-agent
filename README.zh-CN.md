@@ -1,7 +1,7 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg"><img width="100%" src="assets/hero.svg" alt="让 AI 操作你的 iPhone 和 iPad"></picture>
 
-<p align="center"><strong>让 AI 在 iPhone 和 iPad 上使用原生 N 指触控、输入文字或接入双向通话，手机端免装 App。</strong></p>
-<p align="center"><img alt="HID Multi-touch" src="https://img.shields.io/badge/HID-Multi--touch-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Linux ESP32-S3" src="https://img.shields.io/badge/Linux-ESP32--S3-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
+<p align="center"><strong>让 AI 用原生 N 指真手指触控、直接打字甚至接打电话操作真机 iPhone / iPad，手机端零 App。</strong><br>通过 MCP 与 Web KVM 无缝接入 Claude Code、Codex、OpenClaw、Gemini Live 或本地 Ollama。</p>
+<p align="center"><img alt="Native N-finger Touch" src="https://img.shields.io/badge/Touch-Native%20N--finger-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Zero iOS App" src="https://img.shields.io/badge/iOS-Zero%20App-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
 
 <p align="center"><a href="#minimal-hardware">最低配置</a> · <a href="#quick-start"><b>快速开始</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh">网页刷机</a> · <a href="README.md">English</a> · <a href="docs/mcp-kvm.md">使用文档</a></p>
 
@@ -29,22 +29,22 @@ https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 [合奏动图](assets/demo-multitouch-call.gif) · [天气动图](assets/demo-live-weather.gif) · [备忘录中日韩与表情输入截图](assets/ipad-notes-demo.jpg)
 
 <a id="comparison"></a>
-## 为什么加一块蓝牙板？
+## 原生真手指触控，而不是虚拟鼠标
 
-- **保留原生系统。** 免装 App、免越狱、免辅助触控，无需开启开发者模式或用 Apple ID 签名。
-- **多个触点同时落下。** 物理 BLE HID `0x0D` 按绝对坐标发送原生 N 指触控手势。
-- **直接输入中日韩文字和 Emoji。** [HID `0x10`](https://doi.org/10.5281/zenodo.25009719) 原生发送 UTF-16LE，不改写剪贴板。
-- **随时手动接管。** Web KVM 和 17 个 MCP 工具共享实时画面，手动控制无需模型密钥。
-- **双向 AI 语音通话。** 可选[经典蓝牙 HFP](docs/hardware-and-protocol.md)，通过 Linux 主机收发通话音频。
+大多数硬件控屏方案只是模拟一只蓝牙鼠标——必须开着 AssistiveTouch 悬浮球，靠指针慢慢滑过去点一下。**apple-hid-agent 直接模拟原生多指触控屏与物理键盘：**
 
-| 蓝牙 HID | 开发通道 | 鼠标 | 系统镜像 |
-| --- | --- | --- | --- |
-| ✓ 免开发模式 | 看配置 | ✓ | ✓ |
-| ✓ N 指 | HID / WDA | 指针 | 系统 |
-| ✓ `0x10` | 看实现 | 常用粘贴 | 系统 |
-| ✓ HFP | 另接音频 | 另接音频 | 看系统 |
+- **瞬时 N 指落指，告别悬浮球。** 任意数量触点直接同时落下——无 AssistiveTouch 小圆点、无光标滑动延迟、支持四方向横竖屏同步，且**人手与 AI 同屏操作互不打架**（能直接双机弹多指钢琴和弦）。
+- **中日韩与 Emoji 直接打字，不碰剪贴板。** 无视手机当前输入法状态，文字直接落进光标，不弹快捷指令、不覆盖你复制的内容（详见[底层协议论文](https://doi.org/10.5281/zenodo.25009719)）。
+- **手机彻底保持原生。** 免装任何 iOS App、免 TestFlight、免越狱、免开发者模式、免 Apple ID 签名，也不挑 iPhone / iPad 机型。
+- **随时在浏览器手动接管。** Web KVM 与 17 个 MCP 工具共享实时画面，纯手动遥控无需任何模型密钥。
+- **不仅会点屏幕，更会接打电话。** 可选[蓝牙通话音频](docs/hardware-and-protocol.md)直接通过 Linux 收发通话声音，支持边通电话边操作屏幕。
 
-蓝牙 HID 指本项目，开发通道指 CoreDevice / WDA，鼠标方案搭配快捷指令，系统镜像指平台自带投屏。
+| 能力对比 | **apple-hid-agent** | 开发者通道（CoreDevice / WDA） | 虚拟鼠标 + 快捷指令 | 系统自带镜像 |
+| --- | :---: | :---: | :---: | :---: |
+| **免装 App / 免开发者模式** | ✅ | ❌ | ✅（需开辅助触控） | ✅（仅 macOS） |
+| **触控体验** | ✅ 原生瞬时 N 指 | 单指 / 受限框架 | ❌ 悬浮球拖光标 | 单指指针 |
+| **中文与 Emoji 输入** | ✅ 直接打字（不碰剪贴板） | 视实现而定 | ⚠️ 剪贴板粘贴 | 宿主机输入法 |
+| **双向 AI 语音通话** | ✅ 原生内置 | ❌ 需另配音频 | ❌ 需另配音频 | ❌ |
 
 <a id="minimal-hardware"></a>
 ## 最低硬件与平台支持
@@ -105,7 +105,7 @@ cd ~/apple-hid-agent
 
 ### 2 · 刷写与配对
 
-用数据线连接原生 USB-OTG 口（闪存 ≥4 MB）。在桌面 Chrome 或 Edge 打开[网页刷机](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)。四段刷写跳过 NVS（`0x9000–0xE000`，不含末地址），升级保留蓝牙配对。
+用数据线连接原生 USB-OTG 口（闪存 ≥4 MB）。在桌面 Chrome 或 Edge 打开[网页刷机](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)，网页升级固件自动保留已保存的蓝牙配对。
 
 刷机会替换原固件，请先关闭占用串口的工具。
 
@@ -179,6 +179,7 @@ uv run --no-sync hub call --channel manual --audio bluetooth --brief "说明自�
 | 设置 → 通用 → 关于本机 | iPhone | 5/5 · 到达目标页中位数 6.71 秒 |
 | 天气雷达与滚动 | iPhone | 全程 9.12 秒 |
 | 备忘录多语言与表情 | iPad mini | 5 轮共 22.5 秒 |
+| 全自动 AI 语音通话 + 实时搜索 | iPhone | 通话中 3 次实时搜索 · 自动挂断 |
 
 [完整实测与追踪记录](docs/benchmarks.md) · [硬件与协议](docs/hardware-and-protocol.md) · [安全说明](SECURITY.md)
 

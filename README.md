@@ -1,7 +1,7 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg"><img width="100%" src="assets/hero.svg" alt="Let AI use your iPhone or iPad"></picture>
 
-<p align="center"><strong>Give AI native N-finger touch, typing and optional voice calls on iPhone and iPad. No iOS app required.</strong></p>
-<p align="center"><img alt="HID Multi-touch" src="https://img.shields.io/badge/HID-Multi--touch-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Linux ESP32-S3" src="https://img.shields.io/badge/Linux-ESP32--S3-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
+<p align="center"><strong>Real N-finger touch, direct typing and optional voice calls on iPhone &amp; iPad — zero iOS app.</strong><br>Works with Claude Code, Codex, OpenClaw, Gemini Live or local Ollama via MCP and Web KVM.</p>
+<p align="center"><img alt="Native N-finger Touch" src="https://img.shields.io/badge/Touch-Native%20N--finger-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Zero iOS App" src="https://img.shields.io/badge/iOS-Zero%20App-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
 
 <p align="center"><a href="#minimal-hardware">Hardware</a> · <a href="#quick-start"><b>Start</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=en">Flash</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/mcp-kvm.md">Docs</a></p>
 
@@ -29,22 +29,22 @@ One spoken request opens Weather and finds when it will rain. [Download MP4](htt
 [Piano GIF](assets/demo-multitouch-call.gif) · [Weather GIF](assets/demo-live-weather.gif) · [CJK and emoji in Notes](assets/ipad-notes-demo.jpg)
 
 <a id="comparison"></a>
-## Why a Bluetooth board?
+## Native touch, not a virtual mouse
 
-- **Keep iOS stock.** No app, jailbreak, AssistiveTouch, Developer Mode or Apple ID signing.
-- **Touch multiple points at once.** BLE HID `0x0D` sends native N-finger gestures at absolute coordinates.
-- **Type directly.** [HID `0x10`](https://doi.org/10.5281/zenodo.25009719) sends UTF-16LE for Chinese, Japanese, Korean and emoji without touching the clipboard.
-- **Take over in a browser.** Web KVM and 17 MCP tools share the live view. Manual control needs no model key.
-- **Talk both ways.** Optional [Classic Bluetooth HFP](docs/hardware-and-protocol.md) routes call audio through Linux.
+Most hardware iPhone controllers fake a Bluetooth mouse—dragging a floating AssistiveTouch dot across the screen one tap at a time. **apple-hid-agent emulates a real multi-touch screen and keyboard:**
 
-| BLE HID | Dev | Mouse | Mirror |
-| --- | --- | --- | --- |
-| ✓ No Dev Mode | Varies | ✓ | ✓ |
-| ✓ N-point | HID / WDA | Cursor | OS |
-| ✓ `0x10` | Varies | Paste¹ | OS |
-| ✓ HFP | Extra | Extra | Varies |
+- **Instant N-finger touch, zero cursor.** Fingers land directly on any point at once—no AssistiveTouch dot, no cursor travel, full four-orientation sync, and human touch coexists with AI gestures on the same screen.
+- **Direct multilingual typing, zero clipboard hacks.** Type Chinese, Japanese, Korean and emoji straight into the cursor regardless of the active keyboard layout—no Shortcuts, no clipboard overwrite ([protocol paper](https://doi.org/10.5281/zenodo.25009719)).
+- **Completely stock iOS.** No iOS app, no TestFlight, no jailbreak, no Developer Mode, no Apple ID signing—and no model-locked phone case.
+- **Take over anytime in a browser.** Web KVM and 17 MCP tools share the live view; manual control needs no model API key.
+- **Two-way AI voice calls.** Optional [Bluetooth call audio](docs/hardware-and-protocol.md) lets the AI talk on real phone calls while operating the screen.
 
-**BLE HID** = apple-hid-agent · **Dev** = CoreDevice / WDA · **Mouse** = pointer + Shortcuts · **Mirror** = system mirroring. ¹ Typical text path. Extra = separate call audio setup.
+| Capability | **apple-hid-agent** | Dev channel (CoreDevice / WDA) | Virtual mouse + Shortcuts | System mirroring |
+| --- | :---: | :---: | :---: | :---: |
+| **Zero iOS app & no Dev Mode** | ✅ | ❌ | ✅ (AssistiveTouch) | ✅ (macOS) |
+| **Touch fidelity** | ✅ Instant N-finger | Single / framework | ❌ Floating cursor | Single pointer |
+| **CJK & emoji typing** | ✅ Direct (no clipboard) | Varies | ⚠️ Clipboard paste | Host keyboard |
+| **Two-way AI voice calls** | ✅ Built-in | ❌ Separate audio | ❌ Separate audio | ❌ |
 
 <a id="minimal-hardware"></a>
 ## Minimum hardware and platform support
@@ -107,7 +107,7 @@ The installer sets up MCP by default. For local OCR, run `bash install.sh --with
 
 ### 2 · Flash and pair
 
-Connect the native USB-OTG port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. The four-part upgrade preserves Bluetooth pairings by skipping NVS (`0x9000–0xE000`, end exclusive).
+Connect the native USB-OTG port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. Browser upgrades preserve saved Bluetooth pairings.
 
 Flashing replaces the installed firmware. Close serial monitors first.
 
@@ -181,6 +181,7 @@ Replace the absolute path with your Linux checkout.
 | Settings → General → About | iPhone | 5/5 · median 6.71 s to target |
 | Weather radar + scroll | iPhone | 9.12 s total |
 | Multilingual Notes + emoji | iPad mini | 5 rounds in 22.5 s |
+| Hands-free AI call + live search | iPhone | 3 live web searches · auto hang-up |
 
 [Full benchmarks and traces](docs/benchmarks.md) · [Hardware and protocol](docs/hardware-and-protocol.md) · [Security](SECURITY.md)
 
