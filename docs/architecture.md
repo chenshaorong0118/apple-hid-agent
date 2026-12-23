@@ -13,7 +13,7 @@ Python filenames are relative to `src/iphone_hub/`. Firmware and test paths star
 | Read frame | [Screen](../src/iphone_hub/screen.py) checks freshness before use. | [Freshness](../tests/test_screen_freshness.py) |
 | Model propose | [Decision routing](../src/iphone_hub/loop_decisions.py) accepts a fast action or asks the planner. | [Providers](../tests/test_multi_provider.py) |
 | Verify ticket | [Manual control](../src/iphone_hub/manual_control.py) verifies MCP/KVM tickets. [Live device](../src/iphone_hub/live_device.py) binds Live input to its observation. | [MCP observations](../tests/test_mcp_observation.py) |
-| Dispatch | [Actions](../src/iphone_hub/loop_actions.py) check the screen before sending absolute coordinates (no cursor travel). | [Conditional actions](../tests/test_conditional_batch.py) |
+| Dispatch | [Actions](../src/iphone_hub/loop_actions.py) check the screen before sending absolute coordinates (no cursor travel), including post-static new-frame pixel re-verification. | [Conditional actions](../tests/test_conditional_batch.py) · [Static re-verify](../tests/test_static_reverify.py) |
 | ACK | [Serial transport](../src/iphone_hub/hid.py) matches the v2 reply tag. An ACK alone cannot confirm a UI change. | [Serial](../tests/test_hid_serial.py) |
 | Observe | [Loop](../src/iphone_hub/loop.py) checks settling locally as variable frame rate (VFR) frames arrive. | [Settling](../tests/test_fast_settle.py) |
 
@@ -21,14 +21,14 @@ Python filenames are relative to `src/iphone_hub/`. Firmware and test paths star
 
 ## Hardware & Screen
 
-- `ports.py` defines the screen, HID and audio interfaces. `screen.py` reads UxPlay frames and checks freshness. `live_device.py` pairs Live observations with daemon input tickets.
-- `hid.py` sends USB serial commands to `firmware/ihidcore_hub/ihidcore_hub.ino`, which emits BLE HID reports. Keep one serial owner per device. A v2 command needs an ACK with its matching tag.
+- `ports.py` defines the screen, HID and audio interfaces. `screen.py` reads UxPlay frames, checks freshness and runs `verify_static_frame()` after VFR pauses. `live_device.py` pairs Live observations with daemon input tickets.
+- `hid.py` sends USB serial commands to `firmware/ihidcore_hub/ihidcore_hub.ino`, which emits BLE HID reports. Keep one serial owner per device. A v2 command needs an ACK with its matching tag. Browser 4-part flashing lives in [web-flasher/](../web-flasher/index.html) and preserves the NVS pairing partition on upgrades.
 - Changes to either of those two files or `tests/test_hid_serial.py` require real-device validation.
 
 ## Vision & Agent Loop
 
 - `loop.py` coordinates observation, decisions and execution. `loop_decisions.py` handles proposals and repetition guards. `loop_actions.py` checks the screen, dispatches input and waits for settling.
-- `uitree.py` builds the OCR UI tree. `backends.py` selects the same providers for CLI and daemon runs. `brain.py` plans from OCR with OpenAI or Gemini. Only OCR runs attach `decisions.py` for OpenAI, Gemini or Jev (TypeSafe, Jagent or OpenRouter). `provider_http.py` handles Gemini and Jev REST requests. `live_brain.py` validates Gemini Live and both grid providers without OCR. `text_live.py` carries text and JPEGs over the Gemini Live socket.
+- `uitree.py` builds the OCR UI tree. `backends.py` selects the same providers for CLI and daemon runs. `brain.py` plans from OCR with OpenAI or Gemini. Only OCR runs attach `decisions.py` for OpenAI, Gemini or Jev (TypeSafe, Jagent or OpenRouter). `provider_http.py` handles Gemini and Jev REST requests. `live_brain.py` validates Gemini Live and both grid providers without OCR. `live_recovery.py` provides opt-in Live warmup and single-step Flash Grid connection fallback. `text_live.py` carries text and JPEGs over the Gemini Live socket.
 - `loop_cache.py` coordinates replay and recording. `cache.py` stores action sequences and checks for risky targets.
 
 ## Web Console, KVM & MCP
