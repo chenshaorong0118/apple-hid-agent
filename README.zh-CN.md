@@ -47,31 +47,24 @@ https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 | **双向 AI 语音通话** | ✅ 原生内置 | ❌ 需另配音频 | ❌ 需另配音频 | ❌ |
 
 <a id="minimal-hardware"></a>
-## 最低硬件与平台支持
+## 硬件与平台支持
 
-**已有 Linux 电脑？** 加一块约 **¥30（$4）的 ESP32-S3** 和一根 USB 数据线即可。只做屏幕控制，主机无需独显，也不用自带蓝牙。
+**轻量运行，无需独立显卡。** 可直接部署在现有电脑、笔记本、迷你主机或低功耗 ARM 设备上。具备兼容蓝牙外设能力的主机可直接驱动 iOS；搭配一块 **ESP32-S3（约 ¥30 / $4）** 是当前最稳定、免折腾系统蓝牙驱动的默认方案。
 
-| 组件 | 需要准备什么 |
+| 部署形态 | 所需条件 |
 | --- | --- |
-| Linux 主机 | USB、Python 3.11+。投屏和控制建议 2–4 核 CPU、至少 1 GB 内存，无需 GPU。本地运行大模型另算。 |
-| ESP32-S3 | 至少 4 MB 闪存，原生 USB-OTG 口，配可传数据的 USB 线。无需 PSRAM。 |
-| iPhone 或 iPad | 蓝牙配对，开启「辅助功能 → 缩放」并保持 **1×**。无需开启辅助触控。 |
-| 投屏 | 同一局域网内能通过 mDNS 发现设备。安装 UxPlay 和支持 H.264 解码、JPEG 编码的 GStreamer。CPU 软解即可。 |
-| 仅通话需要 | Linux 主机需支持经典蓝牙 HFP-HF，安装 BlueZ、PipeWire 和 WirePlumber，手机另行配对主机。 |
+| **复用现有电脑** | 任意 Linux 电脑或笔记本 + **ESP32-S3（约 ¥30 / $4）** 与 USB 数据线 *(当前公开版默认开箱路径)* |
+| **独立常开小主机** | 迷你 Linux 主机、树莓派或兼容 ARM 电视盒子（约 ¥150–250 / $20–35），可外接 ESP32-S3 或使用主机板载蓝牙 *(单盒板载蓝牙原型已实机验证，整理发布中)* |
+| **macOS / Windows** | 通过局域网浏览器 Web KVM 或 MCP 远程操控；macOS 原生触控层见 [skydive-iphone-ipad](https://github.com/chenshaorong0118/skydive-iphone-ipad) *(跨平台主机蓝牙支持见 [#29](https://github.com/chenshaorong0118/apple-hid-agent/issues/29))* |
+| **iPhone / iPad 端** | 仅需开启「设置 → 辅助功能 → 缩放（1×）」并完成蓝牙配对，免装 App、免越狱、无需开启辅助触控。 |
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="现有 Linux 电脑搭配约 4 美元的 ESP32-S3，或使用约 20–35 美元的板载蓝牙单盒原型。"></picture>
 
-**01 · 公开版**　下方架构图与安装步骤使用 ESP32-S3 和 USB 数据线。**02 · 单盒原型**　HK1 RBOX X4 通过定制 Linux 环境使用板载蓝牙，无需外接开发板。当前公开版暂未包含该方案。
+<details><summary>进阶规格、可选语音通话与硬件可移植性</summary>
 
-Mac 和 Windows 客户端可通过安全隧道连接 Linux 上的 Web KVM 或带鉴权的 HTTP MCP。
-
-<details><summary>选板细节、移植方案与 macOS 支持</summary>
-
-- [备忘录实测](docs/benchmarks.md)启用 OCR 时进程峰值 RSS 为 428.5 MB，整机还需要为系统和投屏留内存。
-- 参考固件使用 TinyUSB，启动时开启 CDC。移植需支持 BLE 4.2 或 5.x 外设模式、串口及 429 B HID 报告描述符。ESP32-C3/C6 和 nRF52840 需要另行移植，不能直接刷本固件。
-- ARM Linux 开发板或兼容电视盒子可以作为主机，小主机预算约 ¥150–250。先确认 USB 与驱动支持。公开版仍需 ESP32-S3。
-- 投屏脚本使用 `-avdec -vsync no`，无需 VA-API。其他 AirPlay 接收器或 HDMI/USB 采集卡需适配本地 JPEG/RGB 帧。
-- Mac 上使用 OpenAI Skydive，可看原生触控层项目 [skydive-iphone-ipad](https://github.com/chenshaorong0118/skydive-iphone-ipad)。
+- **低资源占用** · 不启用本地 OCR 时，投屏、MCP 与蓝牙控制可在低功耗主机上轻量运行（归档实测启用本地 OCR 时进程峰值约 428.5 MB RSS）。
+- **可选双向语音通话** · 仅在需要 AI 接打电话时，要求主机支持经典蓝牙通话音频（BlueZ + PipeWire）并与手机另行配对；日常屏幕控制使用 ESP32-S3 时主机无需自带蓝牙。
+- **硬件可移植性** · 任何支持同套多指与 Unicode HID 描述符的 BLE 芯片或主机蓝牙栈均可适配（详见[硬件与协议文档](docs/hardware-and-protocol.md)）；其他投屏接收端或采集卡可通过取帧适配接入。
 
 </details>
 
@@ -105,7 +98,7 @@ cd ~/apple-hid-agent
 
 ### 2 · 刷写与配对
 
-用数据线连接原生 USB-OTG 口（闪存 ≥4 MB）。在桌面 Chrome 或 Edge 打开[网页刷机](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)，网页升级固件自动保留已保存的蓝牙配对。
+用 USB 数据线将 ESP32-S3 的主 USB 口连接至电脑（≥4 MB 闪存）。在桌面 Chrome 或 Edge 打开[网页刷机](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)，网页升级固件自动保留已保存的蓝牙配对。
 
 刷机会替换原固件，请先关闭占用串口的工具。
 
