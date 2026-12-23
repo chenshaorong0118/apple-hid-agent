@@ -1,195 +1,145 @@
-![apple-hid-agent · 让 AI 操作你的 iPhone 和 iPad](assets/hero.svg)
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg"><img width="100%" src="assets/hero.svg" alt="让 AI 操作你的 iPhone 和 iPad"></picture>
 
-**让 AI 操作你的 iPhone 和 iPad。** AI 通过 AirPlay 看屏幕，通过蓝牙点击、滑动、双指缩放和输入中文。用 MCP 接入你的智能体，也可以在浏览器里随时接手。设备上无需安装 App、越狱或开启辅助触控。
+<p align="center"><strong>让 AI 在 iPhone 和 iPad 上使用原生 N 指触控、输入文字或接入双向通话，手机端免装 App。</strong></p>
+<p align="center"><img alt="HID Multi-touch" src="https://img.shields.io/badge/HID-Multi--touch-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Linux ESP32-S3" src="https://img.shields.io/badge/Linux-ESP32--S3-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
 
-[**开始安装 →**](#quick-start) · [刷写 ESP32-S3](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh) · [English](README.md)
-
-**准备硬件**　已有 Linux 电脑，另加一块约 ¥30 的 ESP32-S3 和 USB 数据线即可。想让设备常开，可以改用[小型 Linux 主机](#minimal-hardware)，包括能运行 Linux 的电视盒子。iOS 需开启「缩放」并保持 1×。
+<p align="center"><a href="#quick-start"><b>快速开始</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh">网页刷机</a> · <a href="README.md">English</a> · <a href="docs/mcp-kvm.md">使用文档</a></p>
 
 <a id="demos"></a>
-
 ## 真机演示
 
-[**双机合奏与通话输入 ↗**](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)　看 iPhone 和 iPad 合奏，再看通话中如何输入多种语言。
+<!-- VIDEO 1 · Replace this entire line with the bare GitHub user-attachments URL for give-ai-hands-v2.1-web.mp4 -->
 
-[**让 Gemini Live 查天气 ↗**](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)　从一句提问到操作天气 App，原速录制。
+[▶ 双机合奏与通话输入](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4) · 先看 iPhone 和 iPad 合奏，再看通话中如何直接输入多种语言。
 
-[**查看备忘录输入截图 ↗**](assets/ipad-notes-demo.jpg)　直接输入中日韩文字和表情，不改写剪贴板。
+<!-- VIDEO 2 · Replace this entire line with the bare GitHub user-attachments URL for iphone-hub-live-v5.mp4 -->
 
-[MCP](docs/mcp-kvm.md) · [原理](#how-it-works) · [对比](#comparison) · [实测](#benchmarks) · [安全](SECURITY.md)
+[▶ Gemini Live 原速控屏](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4) · 说一句话，Gemini 就会打开天气 App，查出伦敦什么时候下雨。
+
+<table><tr>
+    <td width="33%" align="center" valign="middle"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4"><img width="100%" src="assets/demo-multitouch-call.gif" alt="🎹 合奏与通话"></a></td>
+    <td width="33%" align="center" valign="middle"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4"><img width="100%" src="assets/demo-live-weather.gif" alt="⚡ 原速控屏"></a></td>
+    <td width="33%" align="center" valign="middle"><a href="assets/ipad-notes-demo.jpg"><img width="100%" src="assets/ipad-notes-demo.jpg" alt="🌏 中日韩与表情"></a></td>
+</tr><tr><th>🎹 合奏通话</th><th>⚡ 原速控屏</th><th>🌏 多语直输</th></tr></table>
+
+<a id="comparison"></a>
+## 为什么加一块蓝牙板？
+
+- **保留原生系统。** 免装 App、免越狱、免辅助触控，无需开启开发者模式或用 Apple ID 签名。
+- **多个触点同时落下。** 物理 BLE HID `0x0D` 按绝对坐标发送原生 N 指触控手势。
+- **直接输入中日韩文字和 Emoji。** [HID `0x10`](https://doi.org/10.5281/zenodo.25009719) 原生发送 UTF-16LE，不改写剪贴板。
+- **随时手动接管。** Web KVM 和 17 个 MCP 工具共享实时画面，手动控制无需模型密钥。
+- **双向 AI 语音通话。** 可选[经典蓝牙 HFP](docs/hardware-and-protocol.md)，通过 Linux 主机收发通话音频。
+
+| 蓝牙 HID | 开发通道 | 鼠标 | 系统镜像 |
+| --- | --- | --- | --- |
+| ✓ 免开发模式 | 看配置 | ✓ | ✓ |
+| ✓ N 指 | HID / WDA | 指针 | 系统 |
+| ✓ `0x10` | 看实现 | 常用粘贴 | 系统 |
+| ✓ HFP | 另接音频 | 另接音频 | 看系统 |
+
+蓝牙 HID 指本项目，开发通道指 CoreDevice / WDA，鼠标方案搭配快捷指令，系统镜像指平台自带投屏。
+
+<a id="minimal-hardware"></a>
+## 从现有电脑到常开小主机
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="现有 Linux 电脑搭配约 4 美元的 ESP32-S3，或使用约 20–35 美元的板载蓝牙单盒原型。"></picture>
+
+**01 · 公开版**　下方架构图与安装步骤使用 ESP32-S3 和 USB 数据线。**02 · 单盒原型**　HK1 RBOX X4 通过定制 Linux 环境使用板载蓝牙，无需外接开发板。当前公开版暂未包含该方案。
+
+Mac 和 Windows 客户端可通过安全隧道连接 Linux 上的 Web KVM 或带鉴权的 HTTP MCP。
+
+<a id="how-it-works"></a>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg"><img width="100%" src="assets/architecture-light.svg" alt="AirPlay 将画面送至 Linux，AI 或操作者通过 ESP32-S3 回传触控。可选 HFP 收发通话音频。"></picture>
+
+<details><summary>触控规格与 429 B 报告描述符</summary>
+
+协议支持 N 指并发。主干四合一固件默认分配 **5 个触控槽**，并提供 Unicode、键盘和 Home。MCP 缩放工具使用两个触点。
+[独立固件](https://github.com/chenshaorong0118/ios-ble-hid-multitouch)在 iPad mini（A17 Pro）实测 12 指并发，在 iPhone 17 Pro 实测 5 指。[16 指](https://github.com/chenshaorong0118/ios-ble-hid-multitouch/issues/1)仅为研究设计。
+
+</details>
 
 <a id="quick-start"></a>
+## 快速开始
 
-## 3 步快速开始
+### 1 · 在 Linux 主机上安装
 
-在装有 Python 3.11+、UxPlay 和 GStreamer 的 Linux 主机上安装轻量 MCP 环境（缺少 `uv` 自动安装）。**手动 Web KVM 与 MCP 设备接口均无需任何模型 API Key。**
+需要 Python 3.11+、UxPlay 和 GStreamer。已有仓库可直接在根目录运行 `bash install.sh`。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash
 cd ~/apple-hid-agent
 ```
 
-已有仓库可在根目录运行 `bash install.sh`，需要本地 OCR 时加 `--with-ocr`。
+### 2 · 刷写与配对
 
-### 第 1 步　刷写开发板并投屏
+用数据线连接原生 USB-OTG 口（闪存 ≥4 MB）。在桌面 Chrome 或 Edge 打开[网页刷机](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)。四段刷写跳过 NVS（`0x9000–0xE000`，不含末地址），升级保留蓝牙配对。
 
-- 在桌面版 Chrome 或 Edge 打开 [ESP32-S3 刷机页](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)。用数据线连接开发板的原生 USB-OTG 口，选择串口后确认写入。需要至少 4 MB 闪存，刷写会替换原固件。
-- **命令行 / 稳定版备用** — 也可从 [Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases)（或 `main` 最新 [固件工作流](https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml) Artifact）下载 `ihidcore-hub-esp32s3-merged.bin` 与 `SHA256SUMS.txt` 离线刷写：
+<details><summary>命令行备用方案 · 会清除蓝牙配对</summary>
+
+从 [Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases) 下载 4 MB 合并固件和 `SHA256SUMS.txt`。写入会覆盖整个 4 MB 闪存，包括 NVS。
 
 ```sh
 sha256sum -c SHA256SUMS.txt &&
 esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin
 ```
 
-1. 拔插一次 USB 重启开发板。在手机或平板的「设置 → 辅助功能 → 缩放」开启缩放并保持 **1×**（无需辅助触控），蓝牙配对 **iHIDCore-Hub**。
-2. 同局域网下在主机运行 `bash scripts/uxplay-runner.sh`，手机「控制中心 → 屏幕镜像」选 **iPhoneHub**。
+</details>
 
-### 第 2 步　打开 Web KVM 试一次遥控
+重新插拔 USB。打开「设置 → 辅助功能 → 缩放」并保持 **1×**，蓝牙配对 **iHIDCore-Hub**。运行 `bash scripts/uxplay-runner.sh`，在同一局域网下用「屏幕镜像」选择 **iPhoneHub**。
+
+### 3 · 先手动点击，再接入 AI
 
 ```sh
 uv run --no-sync hub serve
 ```
 
-在主机浏览器打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。通过仅限本机回环访问的 **Quick Setup · 快速配置** 填写模型与 API Key，无需手改 `.env`。确认预览画面随手机变化，点一次屏幕图标验证触控；控制台页面聚焦且非输入法组字状态时，按 `Esc` 可触发急停（停止自动化并撤销手控票据，默认不挂断正在进行的电话）。
+另开终端运行上面的服务。在主机打开 [Web KVM](http://127.0.0.1:8765/) 点一下图标。接入 [MCP](docs/mcp-kvm.md)，或在快速配置中选择 [Gemini Live](docs/gemini-live.md) 或 Ollama（`openai_grid`）。
 
-### 第 3 步　按需接入 AI 或实时通话
-
-- **Gemini Live（推荐快轨）** — 在快速配置选择 `live` 并填入 `GEMINI_API_KEY`，运行 `uv run --no-sync hub run "打开设置"`；可选 `LIVE_GRID_RECOVERY=1` 开启握手预热与单步网格降级恢复。详见 [Live 指南](docs/gemini-live.md)。
-- **Claude Code / Codex / OpenClaw（MCP）** — 让客户端在仓库根目录启动 `uv run --no-sync hub mcp --transport stdio`。详见 [MCP 与 KVM 指南](docs/mcp-kvm.md)。
-- **OpenAI / 本地 Ollama & vLLM（`openai_grid`）** — 本机回环地址支持免 Key 直连 Ollama/vLLM，或填任意支持图片与 `tool_choice` 的兼容接口。
-- **OpenAI + 本地 OCR（默认不变）** — 保持 `VISION_BACKEND=openai_ocr`，填 `OPENAI_API_KEY` 并运行 `uv sync --extra all`。
-- **经典蓝牙 HFP 通话** — 手机另行配对 Linux 主机，详见 [硬件与音频指南](docs/hardware-and-protocol.md)。
-
-<details>
-<summary>CLI 与 MCP 速查</summary>
+<details><summary>常用命令与 MCP 客户端配置</summary>
 
 ```sh
 uv run --no-sync hub status
 uv run --no-sync hub doctor
 uv run --no-sync hub run "打开设置"
 uv run --no-sync hub mcp --transport stdio
-uv run --no-sync hub bt pair
-uv run --no-sync hub call --channel manual --audio bluetooth --brief "说明自己是 AI 并确认通话音质。"
 ```
 
+将绝对路径改为 Linux 主机上的仓库目录。
+
 ```json
-{
-  "mcpServers": {
-    "iphone-hub": {
-      "command": "uv",
-      "args": ["--directory", "/absolute/path/to/apple-hid-agent", "run", "--no-sync", "hub", "mcp", "--transport", "stdio"]
-    }
-  }
-}
+{"mcpServers": {"iphone-hub": {"command": "uv",
+  "args": ["--directory", "/absolute/path/to/apple-hid-agent", "run", "--no-sync", "hub", "mcp", "--transport", "stdio"]
+}}}
 ```
 
 </details>
 
-<a id="minimal-hardware"></a>
-
-## 最低硬件与平台支持
-
-| 层级 | 最低要求 | 已验证的参考配置 | 可移植方案（需另行验证） |
-| --- | --- | --- | --- |
-| 主机 / 计算 | Python 3.11+、USB，建议 ≥ 1 GB 内存、2–4 核 CPU，**无需 GPU** | Linux · 备忘录任务启用 OCR 峰值 RSS 428.5 MB，无 OCR 更轻 | 百元级 ARM Linux 开发板 / 约 $20 独立电视盒子（板载 BLE 单盒方案已在私有环境验证，公开主干参考仍以 Linux + ESP32-S3 为准），或 macOS/Windows 适配 |
-| HID 执行器 | 支持 BLE 4.2 / 5.0+ 外设模式的 MCU、串口与 **429 B** GATT HID 描述符 | **约 $4 ESP32-S3** · TinyUSB CDCOnBoot，0 PSRAM，4 MB 闪存 | ESP32-C3/C6 或 nRF52840（需移植固件） |
-| 屏幕输入（眼） | 本地 JPEG/RGB 帧 | UxPlay + GStreamer · `-avdec -vsync no` · CPU 软解，无需 VA-API | 其他 AirPlay 接收器或 HDMI/USB 采集卡 |
-| 语音音频（可选） | 主机经典蓝牙支持 HFP-HF，额外硬件 ¥0 | Linux · BlueZ + PipeWire + WirePlumber | 等效双向 HFP 路由，仅做屏控可省略 |
-
-- **预算估算** · 复用旧电脑/笔记本 + 一块 **约 ¥30（$4）ESP32-S3**，或用 **约 ¥150–250（$20–35）** 打造独立运行的 Linux 小主机。
-- **Mac + OpenAI Skydive 用户？** 欢迎看配套原生 macOS 透明触控层项目 [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad)。
-
-<a id="how-it-works"></a>
-
-## 工作原理
-
-```mermaid
-flowchart TD
-  D["iPhone / iPad"]
-  subgraph Eye["眼 · 本地可变帧率视频"]
-    U["UxPlay · CPU 软解"] --> S["帧差 / 判稳 / 静止后新帧像素复核"]
-    S --> G["KVM / MCP · 画面变化护栏 (MAD ≥ 12)"]
-  end
-  subgraph Brain["脑 · 任意接入外部 AI"]
-    L["Gemini Live · MEDIA_RESOLUTION_MEDIUM<br/>取帧前排空旧消息 / 按序绑定最新帧"]
-    F["Flash Grid / OpenAI Grid (Ollama/vLLM) / OCR"]
-    M["MCP (Claude Code / Codex / OpenClaw) / Web KVM"]
-  end
-  subgraph Hand["手 · 429 B 四合一 BLE HID"]
-    A["Serial v2 · tagged ACK"] --> E["ESP32-S3"] --> H["0x0D 五指触控 / 0x10 Unicode<br/>0x07 键盘 / 0x0C Home"]
-  end
-  subgraph Voice["语音 · 可选"]
-    B["Classic BT HFP-HF"] <--> P["PipeWire · 隔离虚拟输出"] <--> R["OpenAI Realtime + web_search"]
-  end
-  D -->|AirPlay| U
-  S --> L
-  S --> F
-  G <--> M
-  L --> A
-  F --> A
-  M --> A
-  H -->|BLE| D
-  D <--> B
-```
-
-- **双频视觉 + 严格护栏。** 本地逐帧判稳、识别动态背景（`ambient_motion`）并支持静止页恢复后的纯像素新帧复核。Web KVM 与 MCP 为每次输入绑定新鲜帧票据，画面突变（MAD ≥ 12）自动拦停。
-- **一份 429 B GATT 报告描述符。** 绝对坐标多指触控（`0x0D`）与原生 UTF-16LE Unicode（`0x10`）合一，文字直接落入焦点输入框，不碰剪贴板也不依赖输入法。
-- **可插拔的物理身体节点。** 既可用内置闭环（Gemini Live / Flash Grid / OpenAI / 本地 Ollama），也可直接通过标准 MCP 交给 Claude Code、Codex 或 OpenClaw 接管。
-
-<a id="comparison"></a>
-
-## 控制方式对比
-
-| 对比维度 | 软件通道（XCTest / WDA / CoreDevice） | 鼠标模拟硬件（单指鼠标 + 剪贴板 / 快捷指令） | **apple-hid-agent** |
-| :--- | :--- | :--- | :--- |
-| **设备配置** | 开发配对，常需开发者模式和签名测试程序 | 配对指针设备，开启辅助触控或快捷指令 | **免装 App、免越狱、免悬浮球、无需开发者模式** |
-| **屏幕表现** | 测试期间出现自动化横幅或屏幕变暗 | 屏幕常驻指针光标，唤醒受限 | **原生干净画面**；Consumer Home 可直接唤醒锁屏 |
-| **触控底层** | 可用手势受限于驱动 | 单指针相对位移，需要慢速移动光标 | **自研 `0x0D` 五指绝对坐标触控**（四方向同步，指哪打哪） |
-| **中文 & Emoji** | 取决于驱动与输入框 | 粘贴覆写剪贴板，或绕道快捷指令 | **自研 [`0x10` UTF-16LE](https://doi.org/10.5281/zenodo.25009719)** 绕过输入法，零剪贴板污染 |
-| **语音通话** | 界面自动化无音频链路 | 鼠标不传输通话音频 | **可选经典蓝牙 HFP-HF** + PipeWire 隔离虚拟声卡（额外硬件 ¥0） |
-| **AI 与控制** | 往往锁死单一 App 或厂商 | 常需配套手机 App 驻留后台 | **标准 17 工具 MCP Server**（Claude Code / Codex / OpenClaw）+ **帧绑定 Web KVM** + **Gemini Live / OpenAI / Ollama** |
-
 <a id="benchmarks"></a>
+## 真机实测
 
-## 真机实测记录
+| 历史任务 | 设备 | 结果 |
+| --- | --- | --- |
+| 设置 → 通用 → 关于本机 | iPhone | 5/5 · 到达目标页中位数 6.71 秒 |
+| 天气雷达与滚动 | iPhone | 全程 9.12 秒 |
+| 备忘录多语言与表情 | iPad mini | 5 轮共 22.5 秒 |
 
-每行对应一次历史真机归档运行（除特别说明外均为 Linux + ESP32-S3）。模拟测试不计入真机验收。
-
-| 实测任务 / 时间线 | 设备 | 关键指标 | 结果 |
-| :--- | :--- | :--- | :--- |
-| **Settings → General → About（Gemini 4 Live MEDIUM · 5 轮连跑）** | iPhone（竖屏 · 零本地 OCR · 遮罩 KVM） | 5/5 通关 · 落地目标页 P50 **`6.71 s`**（最快 `6.10 s`）· 确认闭环 P50 **`7.94 s`**（最快 `7.00 s`） | **5/5 `done` · 0 重试** |
-| **天气动态雷达 + 缓出竖滑 + Live 预热（`main@17a0f62`）** | iPhone（竖屏 · `LIVE_GRID_RECOVERY=1 --precise-scroll`） | 全程 **`9.12 s`** · 动态 `settle_ms` **`103–244 ms`** · 缓出抬手漂移 MAD **`0.05`** · 0 截图落盘 | **`done` · 0 错误** |
-| [备忘录多语言 + Emoji](docs/benchmarks/2026-12-10/run-20261210-001443-ipad-notes.json) | iPad mini A17 Pro（横屏） | 5 轮 · **22.5 s** · 峰值 RSS 428.5 MB | `done` · 0 错误 |
-| [设置 → 关于本机（Cloud Jev）](docs/benchmarks/2026-12-10/run-20261210-002525-ipad-jev-about.json) | iPad mini A17 Pro（横屏） | 5 轮 · **23.6 s** · Jev P50 **`428.8 ms`**（最低 `315.6 ms`，0 输出 token） | `done` · 0 错误 |
-| [微信自动找人拨打语音](docs/benchmarks/2026-12-10/run-20261210-231148-wechat-dial-23s.json) | iPhone（竖屏） | 7 轮 · **23.7 s** · Jev P50 **`390.4 ms`** | `done` · 0 错误 |
-| [全自动 AI 电话 + 3 次通话中实时搜索](docs/benchmarks/2026-12-10/call-20261211-001156-excavator-sales-3x-search.json) | iPhone（经典蓝牙 HFP） | 3 次 `web_search` · 自动挂断 | `ai_completed` |
-
-[JSON 记录](docs/benchmarks/2026-12-10/) · [12 月 9 日工作日志](docs/archive/WORKLOG_2026-12-09.md) · [12 月 10 日工作日志](docs/archive/WORKLOG_2026-12-10.md) · [历史状态](docs/archive/STATUS.md)
+[完整实测与追踪记录](docs/benchmarks.md) · [硬件与协议](docs/hardware-and-protocol.md) · [安全说明](SECURITY.md)
 
 <a id="ecosystem"></a>
-
-## 底层技术支持与关联自研开源项目
+### 关联开源项目
 
 | 关联项目 | 技术职责 |
 | :--- | :--- |
-| [`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode) | BLE HID `0x10` 原生 UTF-16LE Unicode / Emoji 输入（零 App / 零剪贴板 / 论文 [DOI `10.5281/zenodo.25009719`](https://doi.org/10.5281/zenodo.25009719)） |
-| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | 独立多点触控固件、四方向旋转映射及 [16 指触控报告设计](https://github.com/chenshaorong0118/ios-ble-hid-multitouch/issues/1) |
-| [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad) | 原生 macOS AirPlay Receiver 透明触控层，支持 OpenAI Skydive 与触控板五指直控 |
-| [`ios-ble-hid-telephony`](https://github.com/chenshaorong0118/ios-ble-hid-telephony) | BLE HID `0x0B` 通话与 `0x0C` 系统控制协议探测与 iOS 兼容矩阵 |
-| [`ios-ble-ancs`](https://github.com/chenshaorong0118/ios-ble-ancs) | 零依赖 NimBLE 2.x ANCS 通知/来电客户端，与 HID `0x10` 共存 |
-| [`ios-ble-hid-bci`](https://github.com/chenshaorong0118/ios-ble-hid-bci) | ESP32-S3 双向 Apple BCI HID (`0x60`) 协议研究 |
-| [`audio-use`](https://github.com/chenshaorong0118/audio-use) & [`audio-use-esp32`](https://github.com/audio-use/audio-use-esp32) | 跨平台 AI 实时语音通话底座、桌面原生抓音与独立 USB-C UAC 硬件固件 |
-| [`voicebridge`](https://github.com/chenshaorong0118/voicebridge) | 零 API Key 48 kHz 原生 macOS 桌面语音桥 |
+| [`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode) | Unicode 直输 · HID `0x10` |
+| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | 绝对坐标多点触控固件 |
+| [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad) | macOS 投屏触控层 |
+| [`ios-ble-hid-telephony`](https://github.com/chenshaorong0118/ios-ble-hid-telephony) | 通话与 Home 控制 |
+| [`ios-ble-ancs`](https://github.com/chenshaorong0118/ios-ble-ancs) | BLE 通知接收 |
+| [`ios-ble-hid-bci`](https://github.com/chenshaorong0118/ios-ble-hid-bci) | Apple BCI 协议研究 |
+| [`audio-use`](https://github.com/chenshaorong0118/audio-use) & [`audio-use-esp32`](https://github.com/audio-use/audio-use-esp32) | 语音运行时与 USB 音频 |
+| [`voicebridge`](https://github.com/chenshaorong0118/voicebridge) | macOS 语音桥接 |
 
----
+感谢 [LINUX DO](https://linux.do/) 社区的交流与支持。 · [GPL-3.0](LICENSE)
 
-[Unicode 协议研究](https://doi.org/10.5281/zenodo.25009719) · 采用 [GPL-3.0](LICENSE) 许可。
-
-感谢 [LINUX DO 社区](https://linux.do/) 的开源交流与支持。
-
-<p align="center">
-  <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml/badge.svg" alt="ESP32-S3 Firmware CI"></a>
-  <a href="https://github.com/chenshaorong0118/apple-hid-agent/releases"><img src="https://img.shields.io/github/v/release/chenshaorong0118/apple-hid-agent?label=Release" alt="Latest Release"></a>
-  <a href="https://doi.org/10.5281/zenodo.25009719"><img src="https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.25009719-0f6ab4.svg" alt="Zenodo DOI 10.5281/zenodo.25009719"></a>
-</p>
+<p align="center"><a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml/badge.svg" alt="ESP32-S3 Firmware CI"></a> <a href="https://github.com/chenshaorong0118/apple-hid-agent/releases"><img src="https://img.shields.io/github/v/release/chenshaorong0118/apple-hid-agent?label=Release&amp;style=flat&amp;labelColor=17150F&amp;color=2A251B" alt="Latest Release"></a> <a href="https://doi.org/10.5281/zenodo.25009719"><img src="https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.25009719-ff4e20.svg?style=flat&amp;labelColor=17150F" alt="Zenodo DOI 10.5281/zenodo.25009719"></a></p>

@@ -1,195 +1,145 @@
-![apple-hid-agent · Let AI use your iPhone. Also works with iPad.](assets/hero.svg)
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg"><img width="100%" src="assets/hero.svg" alt="Let AI use your iPhone or iPad"></picture>
 
-**Give your AI agent access to a real iPhone or iPad.** It sees the screen over AirPlay and uses Bluetooth to tap, swipe, zoom and type. Connect via MCP or take control in your browser. No iOS app, jailbreak or AssistiveTouch required.
+<p align="center"><strong>Give AI native N-finger touch, typing and optional voice calls on iPhone and iPad. No iOS app required.</strong></p>
+<p align="center"><img alt="HID Multi-touch" src="https://img.shields.io/badge/HID-Multi--touch-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Linux ESP32-S3" src="https://img.shields.io/badge/Linux-ESP32--S3-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
 
-[**Get started →**](#quick-start) · [Flash ESP32-S3](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) · [简体中文](README.zh-CN.md)
-
-**What you need**　A Linux host, an ESP32-S3 board (about $4) and a USB data cable. Reuse a PC or choose a [Linux mini PC or compatible TV box](#minimal-hardware) for an always-on setup. Enable iOS Zoom at 1×.
+<p align="center"><a href="#quick-start"><b>Quick Start</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=en">Web Flasher</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/mcp-kvm.md">Docs</a></p>
 
 <a id="demos"></a>
-
 ## On real devices
 
-[**Piano duet and live call ↗**](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)　Watch an iPhone and iPad play together, then see multilingual input during a call.
+<!-- VIDEO 1 · Replace this entire line with the bare GitHub user-attachments URL for give-ai-hands-v2.1-web.mp4 -->
 
-[**Gemini Live checks the forecast ↗**](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)　Follow one request through the Weather app at normal speed.
+[▶ Piano duet and live call](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4) · Watch an iPhone and iPad play together, then see text appear in multiple languages during a call.
 
-[**Multilingual typing in Notes ↗**](assets/ipad-notes-demo.jpg)　See Chinese, Japanese, Korean and emoji entered without replacing the clipboard.
+<!-- VIDEO 2 · Replace this entire line with the bare GitHub user-attachments URL for iphone-hub-live-v5.mp4 -->
 
-[MCP](docs/mcp-kvm.md) · [Architecture](#how-it-works) · [Comparison](#comparison) · [Benchmarks](#benchmarks) · [Security](SECURITY.md)
+[▶ Gemini Live at normal speed](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4) · One spoken request sends Gemini into Weather to find when it will rain in London.
+
+<table><tr>
+    <td width="33%" align="center" valign="middle"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4"><img width="100%" src="assets/demo-multitouch-call.gif" alt="🎹 Duet + live call"></a></td>
+    <td width="33%" align="center" valign="middle"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4"><img width="100%" src="assets/demo-live-weather.gif" alt="⚡ Live at 1×"></a></td>
+    <td width="33%" align="center" valign="middle"><a href="assets/ipad-notes-demo.jpg"><img width="100%" src="assets/ipad-notes-demo.jpg" alt="🌏 Unicode + emoji"></a></td>
+</tr><tr><th>🎹 Duet + call</th><th>⚡ Live at 1×</th><th>🌏 CJK + emoji</th></tr></table>
+
+<a id="comparison"></a>
+## Why a Bluetooth board?
+
+- **Keep iOS stock.** No app, jailbreak, AssistiveTouch, Developer Mode or Apple ID signing.
+- **Touch multiple points at once.** BLE HID `0x0D` sends native N-finger gestures at absolute coordinates.
+- **Type directly.** [HID `0x10`](https://doi.org/10.5281/zenodo.25009719) sends UTF-16LE for Chinese, Japanese, Korean and emoji without touching the clipboard.
+- **Take over in a browser.** Web KVM and 17 MCP tools share the live view. Manual control needs no model key.
+- **Talk both ways.** Optional [Classic Bluetooth HFP](docs/hardware-and-protocol.md) routes call audio through Linux.
+
+| BLE HID | Dev | Mouse | Mirror |
+| --- | --- | --- | --- |
+| ✓ No Dev Mode | Varies | ✓ | ✓ |
+| ✓ N-point | HID / WDA | Cursor | OS |
+| ✓ `0x10` | Varies | Paste¹ | OS |
+| ✓ HFP | Extra | Extra | Varies |
+
+**BLE HID** = apple-hid-agent · **Dev** = CoreDevice / WDA · **Mouse** = pointer + Shortcuts · **Mirror** = system mirroring. ¹ Typical text path. Extra = separate call audio setup.
+
+<a id="minimal-hardware"></a>
+## From a spare PC to an always-on box
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="Existing Linux PC with a ~$4 ESP32-S3, or a ~$20–35 Linux box prototype with onboard BLE."></picture>
+
+**01 · Public build.** The diagram and Quick Start below use an ESP32-S3 and USB data cable. **02 · Standalone prototype.** The HK1 RBOX X4 uses onboard BLE with a custom Linux setup. This build is not included in this release.
+
+Mac and Windows clients can reach Web KVM or authenticated HTTP MCP through a secure tunnel to Linux.
+
+<a id="how-it-works"></a>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg"><img width="100%" src="assets/architecture-light.svg" alt="AirPlay sends frames to Linux. The agent or operator sends touches back via ESP32-S3. Optional HFP carries call audio."></picture>
+
+<details><summary>Touch limits and the 429 B report map</summary>
+
+The protocol carries N simultaneous contacts. The default four-in-one firmware allocates **5 slots** alongside Unicode, keyboard and Home. The MCP pinch tool uses two.
+[Standalone firmware](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) verified 12 simultaneous contacts on iPad mini (A17 Pro) and 5 on iPhone 17 Pro. [16 contacts](https://github.com/chenshaorong0118/ios-ble-hid-multitouch/issues/1) is a research proposal.
+
+</details>
 
 <a id="quick-start"></a>
+## Quick Start
 
-## Quick Start in 3 Steps
+### 1 · Install on Linux
 
-On Linux with Python 3.11+, UxPlay and GStreamer, install the lightweight MCP environment (installs `uv` if needed). **Manual Web KVM and the MCP device interface need zero model API keys.**
+Requires Python 3.11+, UxPlay and GStreamer. Already cloned? Run `bash install.sh` in the repo.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/main/install.sh | bash
 cd ~/apple-hid-agent
 ```
 
-From an existing checkout, run `bash install.sh`. Add `--with-ocr` for local OCR.
+### 2 · Flash and pair
 
-### 1. Flash the board and mirror your screen
+Connect the native USB-OTG port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. The four-part upgrade preserves Bluetooth pairings by skipping NVS (`0x9000–0xE000`, end exclusive).
 
-- Open the [ESP32-S3 flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. Connect the native USB-OTG port with a data cable, select the port and confirm installation. Requires 4 MB or more of flash. This replaces the existing firmware.
-- **CLI / Stable Release backup** — Download `ihidcore-hub-esp32s3-merged.bin` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases) (or the latest [Firmware workflow](https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml) artifact for `main`), verify checksum, and flash:
+<details><summary>CLI fallback · erases Bluetooth pairings</summary>
+
+Download the 4 MB merged binary and `SHA256SUMS.txt` from [Releases](https://github.com/chenshaorong0118/apple-hid-agent/releases). This overwrites the entire 4 MB flash, including NVS.
 
 ```sh
 sha256sum -c SHA256SUMS.txt &&
 esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin
 ```
 
-1. Unplug and replug USB power. On iPhone or iPad, enable **Settings → Accessibility → Zoom** at **1×** (AssistiveTouch stays OFF) and pair **iHIDCore-Hub** in Bluetooth settings.
-2. On the same network, run `bash scripts/uxplay-runner.sh` on the host, then select **iPhoneHub** under **Control Center → Screen Mirroring**.
+</details>
 
-### 2. Open the Live Web KVM Console
+Reconnect USB. Enable **Settings → Accessibility → Zoom** at **1×** and pair **iHIDCore-Hub** via Bluetooth. Run `bash scripts/uxplay-runner.sh`, then select **iPhoneHub** in Screen Mirroring on the same network.
+
+### 3 · Try a tap, then connect an agent
 
 ```sh
 uv run --no-sync hub serve
 ```
 
-Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/) on the host. Use loopback-only **Quick Setup** to configure API keys and vision backends without editing `.env`. Verify the preview follows your iPhone, tap an icon in the browser to confirm HID works, and press `Esc` while the console has focus (outside IME composition) to trigger emergency stop (cancels active automation and manual tickets without hanging up an ongoing call by default).
+In another terminal, start the service above. Open [Web KVM](http://127.0.0.1:8765/) on Linux and click an icon. Connect [MCP](docs/mcp-kvm.md) or use Quick Setup for [Gemini Live](docs/gemini-live.md) or Ollama (`openai_grid`).
 
-### 3. Connect Your Favorite AI
-
-- **Gemini Live (recommended fast path)** — Select `live` + enter `GEMINI_API_KEY` in Quick Setup, then run `uv run --no-sync hub run "Open Settings"`. Optional `LIVE_GRID_RECOVERY=1` adds warmup and single-step Flash Grid fallback. [Live guide](docs/gemini-live.md).
-- **Claude Code / Codex / OpenClaw via MCP** — Point your MCP client to `uv run --no-sync hub mcp --transport stdio`. [MCP & KVM guide](docs/mcp-kvm.md).
-- **OpenAI / Local Ollama & vLLM (`openai_grid`)** — Point `OPENAI_GRID_BASE_URL` to a loopback Ollama/vLLM server (no key needed) or any OpenAI-compatible multimodal endpoint with `tool_choice`.
-- **OpenAI + local OCR (unchanged default)** — Keep `VISION_BACKEND=openai_ocr`, set `OPENAI_API_KEY`, and run `uv sync --extra all`.
-- **Classic BT HFP calls** — Pair the Linux host separately for HFP. [Audio & hardware guide](docs/hardware-and-protocol.md).
-
-<details>
-<summary>CLI &amp; MCP Quick Reference</summary>
+<details><summary>CLI and MCP client configuration</summary>
 
 ```sh
 uv run --no-sync hub status
 uv run --no-sync hub doctor
 uv run --no-sync hub run "Open Settings"
 uv run --no-sync hub mcp --transport stdio
-uv run --no-sync hub bt pair
-uv run --no-sync hub call --channel manual --audio bluetooth --brief "Introduce yourself as an AI and check audio quality."
 ```
 
+Replace the absolute path with your Linux checkout.
+
 ```json
-{
-  "mcpServers": {
-    "iphone-hub": {
-      "command": "uv",
-      "args": ["--directory", "/absolute/path/to/apple-hid-agent", "run", "--no-sync", "hub", "mcp", "--transport", "stdio"]
-    }
-  }
-}
+{"mcpServers": {"iphone-hub": {"command": "uv",
+  "args": ["--directory", "/absolute/path/to/apple-hid-agent", "run", "--no-sync", "hub", "mcp", "--transport", "stdio"]
+}}}
 ```
 
 </details>
 
-<a id="minimal-hardware"></a>
-
-## Minimal Hardware & Platform Support
-
-| Layer | Minimal requirement | Verified reference stack | Portable alternatives (require validation) |
-| --- | --- | --- | --- |
-| Host / compute | Python 3.11+, USB, ≥ 1 GB RAM and 2–4 CPU cores, **no GPU** | Linux · 428.5 MB peak RSS with OCR, lighter without OCR | Low-cost ARM Linux SBC / ~$20 TV box (standalone onboard-BLE setups validated privately; mainline reference uses Linux + ESP32-S3), or macOS/Windows with service adapters |
-| HID actuator | BLE 4.2 / 5.0+ peripheral MCU, serial link and **429 B** GATT HID report map | **~$4 ESP32-S3** · TinyUSB CDCOnBoot, 0 PSRAM, fits in 4 MB flash | ESP32-C3/C6 or nRF52840 with a firmware port |
-| Screen input (eye) | Local JPEG/RGB frames | UxPlay + GStreamer · `-avdec -vsync no` · CPU only, no VA-API | Other AirPlay receivers or HDMI/USB capture cards with a frame adapter |
-| Voice audio (optional) | Host Classic Bluetooth with HFP-HF, $0 extra hardware | Linux · BlueZ + PipeWire + WirePlumber | Equivalent duplex HFP routing, or omit for screen control |
-
-- **Estimated BOM** · Reuse any existing Linux PC/laptop + a **~$4 ESP32-S3**, or budget **~$20–35** total for a dedicated mini Linux box.
-- **Mac + OpenAI Skydive?** See our companion native macOS overlay repo [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad).
-
-<a id="how-it-works"></a>
-
-## How It Works
-
-```mermaid
-flowchart TD
-  D["iPhone / iPad"]
-  subgraph Eye["Eye · local VFR video"]
-    U["UxPlay · CPU decode"] --> S["Frame diff / settle / static re-verify"]
-    S --> G["KVM / MCP · mutation guard (MAD ≥ 12)"]
-  end
-  subgraph Brain["Brain · plug any AI"]
-    L["Gemini Live · MEDIA_RESOLUTION_MEDIUM<br/>Drain before capture / ordered latest frame"]
-    F["Flash Grid / OpenAI Grid (Ollama/vLLM) / OCR"]
-    M["MCP (Claude Code / Codex / OpenClaw) / Web KVM"]
-  end
-  subgraph Hand["Hand · 429 B 4-in-1 BLE HID"]
-    A["Serial v2 · tagged ACK"] --> E["ESP32-S3"] --> H["0x0D 5-finger touch / 0x10 Unicode<br/>0x07 Keyboard / 0x0C Home"]
-  end
-  subgraph Voice["Voice · optional"]
-    B["Classic BT HFP-HF"] <--> P["PipeWire · isolated sinks"] <--> R["OpenAI Realtime + web_search"]
-  end
-  D -->|AirPlay| U
-  S --> L
-  S --> F
-  G <--> M
-  L --> A
-  F --> A
-  M --> A
-  H -->|BLE| D
-  D <--> B
-```
-
-- **Two rates + strict guards.** Local frames detect settling, dynamic backgrounds (`ambient_motion`), and post-static pixel re-verification. Web KVM and MCP bind every input to a fresh frame ticket and block actions when the screen mutates (MAD ≥ 12).
-- **One 429 B GATT report map.** Absolute multi-touch contacts (`0x0D`) and direct UTF-16LE code units (`0x10`) live in a single BLE HID descriptor — text enters any focused field without touching the clipboard or IME.
-- **Pluggable body for external agents.** Use the built-in loop (Gemini Live / Flash Grid / OpenAI / local Ollama) or plug the standard MCP server straight into Claude Code, Codex, or OpenClaw.
-
-<a id="comparison"></a>
-
-## Comparing input methods
-
-| Dimension | Software channels (XCTest / WDA / CoreDevice) | Mouse hardware (single pointer + clipboard / Shortcuts) | **apple-hid-agent** |
-| :--- | :--- | :--- | :--- |
-| **Device setup** | Developer pairing, often Developer Mode and a signed test runner | Pair a pointer and configure AssistiveTouch or shortcuts | **No iOS app, jailbreak, AssistiveTouch dot, or Developer Mode** |
-| **Screen** | Test sessions may show an automation banner or dim the screen | Floating cursor stays visible; wake depends on the setup | **Clean native screen**; Consumer Home wakes a locked device |
-| **Touch** | Framework gestures depend on the driver | Single pointer with relative cursor travel | **In-house `0x0D` 5-finger absolute digitizer** with 4-orientation sync (zero cursor travel) |
-| **CJK & emoji** | Text injection depends on the driver and focused field | Paste mutates the clipboard or needs a Shortcut | **In-house [`0x10` UTF-16LE](https://doi.org/10.5281/zenodo.25009719)** bypasses active IME, zero clipboard mutation |
-| **Calls** | UI automation needs a separate audio path | Pointer control carries no call audio | **Optional Classic BT HFP-HF** + isolated PipeWire sinks ($0 extra sound card) |
-| **AI & Control** | Tightly coupled to one app or vendor | Often requires a companion mobile app | **Standard 17-tool MCP Server** (Claude Code / Codex / OpenClaw) + **Frame-bound Web KVM** + **Gemini Live / OpenAI / Ollama** |
-
 <a id="benchmarks"></a>
+## Real-device results
 
-## Recorded Real-Device Benchmarks
+| Archived task | Device | Result |
+| --- | --- | --- |
+| Settings → General → About | iPhone | 5/5 · median 6.71 s to target |
+| Weather radar + scroll | iPhone | 9.12 s total |
+| Multilingual Notes + emoji | iPad mini | 5 rounds in 22.5 s |
 
-Each row describes an archived real-device run (Linux + ESP32-S3 unless noted). Synthetic tests do not establish real-device success rates.
-
-| Benchmark / Trace | Device | Key Metrics | Outcome |
-| :--- | :--- | :--- | :--- |
-| **Settings → General → About (Gemini 4 Live MEDIUM, 5× consecutive)** | iPhone (Portrait, no local OCR, masked KVM) | 5/5 passed · target page P50 **`6.71 s`** (min `6.10 s`) · verified P50 **`7.94 s`** (min `7.00 s`) | **5/5 `done` · 0 retries** |
-| **Dynamic Weather Radar + Ease-Out Scroll + Live Warmup (`main@17a0f62`)** | iPhone (Portrait, `LIVE_GRID_RECOVERY=1 --precise-scroll`) | Total **`9.12 s`** · dynamic `settle_ms` **`103–244 ms`** · ease-out lift drift MAD **`0.05`** · 0 screenshots on disk | **`done` · 0 errors** |
-| [Notes Multilingual + Emoji](docs/benchmarks/2026-12-10/run-20261210-001443-ipad-notes.json) | iPad mini A17 Pro (Landscape) | 5 rounds · **22.5 s** · Peak RSS 428.5 MB | `done` · 0 errors |
-| [Settings → About (Cloud Jev)](docs/benchmarks/2026-12-10/run-20261210-002525-ipad-jev-about.json) | iPad mini A17 Pro (Landscape) | 5 rounds · **23.6 s** · Jev P50 **`428.8 ms`** (min `315.6 ms`, `0` out tokens) | `done` · 0 errors |
-| [WeChat Auto-Dial (from WeChat)](docs/benchmarks/2026-12-10/run-20261210-231148-wechat-dial-23s.json) | iPhone (Portrait) | 7 rounds · **23.7 s** · Jev P50 **`390.4 ms`** | `done` · 0 errors |
-| [Full Hands-Free AI Sales Call + 3× Live `web_search`](docs/benchmarks/2026-12-10/call-20261211-001156-excavator-sales-3x-search.json) | iPhone (Classic Bluetooth HFP) | 3 `web_search` calls · automatic hang-up | `ai_completed` |
-
-[JSON traces](docs/benchmarks/2026-12-10/) · [Dec 9 log](docs/archive/WORKLOG_2026-12-09.md) · [Dec 10 log](docs/archive/WORKLOG_2026-12-10.md) · [Archived status](docs/archive/STATUS.md)
+[Full benchmarks and traces](docs/benchmarks.md) · [Hardware and protocol](docs/hardware-and-protocol.md) · [Security](SECURITY.md)
 
 <a id="ecosystem"></a>
-
-## Underlying Open-Source Protocol Stack & Ecosystem
+### Related projects
 
 | Project | Role |
 | :--- | :--- |
-| [`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode) | Native iOS UTF-16LE Unicode & Emoji input over BLE HID `0x10` (no App / no clipboard / [DOI `10.5281/zenodo.25009719`](https://doi.org/10.5281/zenodo.25009719)) |
-| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | Standalone multi-touch firmware, four screen orientations and [16-contact report design](https://github.com/chenshaorong0118/ios-ble-hid-multitouch/issues/1) |
-| [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad) | Native macOS AirPlay Receiver transparent touch overlay for OpenAI Skydive / trackpad 5-finger control |
-| [`ios-ble-hid-telephony`](https://github.com/chenshaorong0118/ios-ble-hid-telephony) | BLE HID Telephony (`0x0B`) & Consumer (`0x0C`) system-control probe & iOS compatibility matrix |
-| [`ios-ble-ancs`](https://github.com/chenshaorong0118/ios-ble-ancs) | Zero-dependency NimBLE 2.x ANCS notification/call client coexisting with HID `0x10` |
-| [`ios-ble-hid-bci`](https://github.com/chenshaorong0118/ios-ble-hid-bci) | Bidirectional Apple BCI HID Usage Page `0x60` research on ESP32-S3 |
-| [`audio-use`](https://github.com/chenshaorong0118/audio-use) & [`audio-use-esp32`](https://github.com/audio-use/audio-use-esp32) | Cross-platform AI voice runtime, native desktop audio capture & standalone USB-C UAC headset firmware |
-| [`voicebridge`](https://github.com/chenshaorong0118/voicebridge) | Zero-API-key 48 kHz native macOS desktop voice bridge |
+| [`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode) | Unicode input · HID `0x10` |
+| [`ios-ble-hid-multitouch`](https://github.com/chenshaorong0118/ios-ble-hid-multitouch) | Absolute multi-touch firmware |
+| [`skydive-iphone-ipad`](https://github.com/chenshaorong0118/skydive-iphone-ipad) | macOS AirPlay overlay |
+| [`ios-ble-hid-telephony`](https://github.com/chenshaorong0118/ios-ble-hid-telephony) | Call and Home controls |
+| [`ios-ble-ancs`](https://github.com/chenshaorong0118/ios-ble-ancs) | iOS notifications over BLE |
+| [`ios-ble-hid-bci`](https://github.com/chenshaorong0118/ios-ble-hid-bci) | Apple BCI research |
+| [`audio-use`](https://github.com/chenshaorong0118/audio-use) & [`audio-use-esp32`](https://github.com/audio-use/audio-use-esp32) | Voice runtime and USB audio |
+| [`voicebridge`](https://github.com/chenshaorong0118/voicebridge) | macOS voice bridge |
 
----
+Thanks to the [LINUX DO](https://linux.do/) community. · [GPL-3.0](LICENSE)
 
-[Unicode research](https://doi.org/10.5281/zenodo.25009719) · Licensed under [GPL-3.0](LICENSE).
-
-Thanks to the [LINUX DO](https://linux.do/) community for open-source discussion and support.
-
-<p align="center">
-  <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml/badge.svg" alt="ESP32-S3 Firmware CI"></a>
-  <a href="https://github.com/chenshaorong0118/apple-hid-agent/releases"><img src="https://img.shields.io/github/v/release/chenshaorong0118/apple-hid-agent?label=Release" alt="Latest Release"></a>
-  <a href="https://doi.org/10.5281/zenodo.25009719"><img src="https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.25009719-0f6ab4.svg" alt="Zenodo DOI 10.5281/zenodo.25009719"></a>
-</p>
+<p align="center"><a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml"><img src="https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml/badge.svg" alt="ESP32-S3 Firmware CI"></a> <a href="https://github.com/chenshaorong0118/apple-hid-agent/releases"><img src="https://img.shields.io/github/v/release/chenshaorong0118/apple-hid-agent?label=Release&amp;style=flat&amp;labelColor=17150F&amp;color=2A251B" alt="Latest Release"></a> <a href="https://doi.org/10.5281/zenodo.25009719"><img src="https://img.shields.io/badge/Zenodo-10.5281%2Fzenodo.25009719-ff4e20.svg?style=flat&amp;labelColor=17150F" alt="Zenodo DOI 10.5281/zenodo.25009719"></a></p>
