@@ -1,0 +1,73 @@
+name: Web Flasher (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/**', 'web-flasher/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-pages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install board and BLE library
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+          arduino-cli lib install NimBLE-Arduino@2.5.1
+      - name: Compile merged firmware and assemble web flasher site
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app,FlashMode=dio --output-dir build-out firmware/ihidcore_hub
+          test -s build-out/ihidcore_hub.ino.merged.bin
+          mkdir -p site
+          cp web-flasher/index.html site/index.html
+          cp build-out/ihidcore_hub.ino.merged.bin site/ihidcore-hub-esp32s3-merged.bin
+          touch site/.nojekyll
+          (cd site && sha256sum ihidcore-hub-esp32s3-merged.bin > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          site = Path("site")
+          sha = site.joinpath("SHA256SUMS.txt").read_text(encoding="utf-8").split()[0]
+          short_commit = os.environ.get("GITHUB_SHA", "")[:7]
+          ref_name = os.environ.get("GITHUB_REF_NAME", "main")
+          version = f"{ref_name} ({short_commit})" if short_commit else ref_name
+
+          manifest = json.loads(Path("web-flasher/manifest.json").read_text(encoding="utf-8"))
+          manifest["version"] = version
+          site.joinpath("manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          site.joinpath("build-info.json").write_text(
+              json.dumps({"version": version, "sha256": sha, "commit": short_commit}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build-pages
+    runs-on: ubuntu-latest
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
