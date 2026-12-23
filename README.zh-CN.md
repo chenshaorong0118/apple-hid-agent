@@ -45,9 +45,11 @@
 <a id="minimal-hardware"></a>
 ## 从现有电脑到常开小主机
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="约 4 美元的 ESP32-S3 搭配现有 Linux 电脑或约 20–35 美元的 Linux 小主机。"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="现有 Linux 电脑搭配约 4 美元的 ESP32-S3，或使用约 20–35 美元的板载蓝牙单盒原型。"></picture>
 
-两种方案都需要开发板和 USB 数据线。Mac 和 Windows 客户端可通过安全隧道连接 Linux 上的 Web KVM 或带鉴权的 HTTP MCP。
+**01 · 公开版**　下方架构图与安装步骤使用 ESP32-S3 和 USB 数据线。**02 · 单盒原型**　HK1 RBOX X4 通过定制 Linux 环境使用板载蓝牙，无需外接开发板。当前公开版暂未包含该方案。
+
+Mac 和 Windows 客户端可通过安全隧道连接 Linux 上的 Web KVM 或带鉴权的 HTTP MCP。
 
 <a id="how-it-works"></a>
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg"><img width="100%" src="assets/architecture-light.svg" alt="AirPlay 将画面送至 Linux，AI 或操作者通过 ESP32-S3 回传触控。可选 HFP 收发通话音频。"></picture>

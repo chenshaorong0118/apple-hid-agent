@@ -45,9 +45,11 @@ On iOS 27+, iphone-control supports native control without WDA or an Apple ID. C
 <a id="minimal-hardware"></a>
 ## From a spare PC to an always-on box
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="Use a ~$4 ESP32-S3 with an existing Linux host or a ~$20–35 Linux box."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="Existing Linux PC with a ~$4 ESP32-S3, or a ~$20–35 Linux box prototype with onboard BLE."></picture>
 
-Both setups use the board and a USB data cable. Mac and Windows clients can reach Web KVM or authenticated HTTP MCP through a secure tunnel to Linux.
+**01 · Public build.** The diagram and Quick Start below use an ESP32-S3 and USB data cable. **02 · Standalone prototype.** The HK1 RBOX X4 uses onboard BLE with a custom Linux setup. This build is not included in this release.
+
+Mac and Windows clients can reach Web KVM or authenticated HTTP MCP through a secure tunnel to Linux.
 
 <a id="how-it-works"></a>
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg"><img width="100%" src="assets/architecture-light.svg" alt="AirPlay sends frames to Linux. The agent or operator sends touches back via ESP32-S3. Optional HFP carries call audio."></picture>

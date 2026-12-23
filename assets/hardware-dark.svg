@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="550" viewBox="0 0 1200 550" font-family="Arial,Helvetica,sans-serif" role="img">
-<title>Linux host options with ESP32-S3</title>
+<title>Linux PC with ESP32-S3 or standalone Linux box prototype</title>
 <defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.4" fill="#333330"/></pattern></defs>
 <rect width="1200" height="550" fill="#151514"/>
 <rect width="1200" height="550" fill="url(#dots)"/>
@@ -13,7 +13,7 @@
 <text x="650" y="59" font-size="22" font-weight="700" fill="#171717" font-family="Consolas,monospace">02</text>
 <text x="705" y="62" font-size="35" font-weight="700" fill="#f5f3ee">Always-on Linux box</text>
 <text x="640" y="406" font-size="54" font-weight="700" fill="#f5f3ee">~$20–35</text>
-<text x="870" y="404" font-size="24" font-weight="500" fill="#a8a69e">Linux box  +  ~$4 board</text>
+<text x="870" y="404" font-size="24" font-weight="500" fill="#a8a69e">Onboard BLE · prototype</text>
 <defs><g id="s3"><defs>
 <linearGradient id="metal" x2="1" y2=".5"><stop stop-color="#868581"/><stop offset=".25" stop-color="white"/><stop offset=".45" stop-color="#c6c6c3"/><stop offset=".9" stop-color="#f6f6f2"/><stop offset="1" stop-color="#aaa9a6"/></linearGradient>
 <linearGradient id="pcb" x2="1" y2="1"><stop stop-color="#454546"/><stop offset=".45" stop-color="#202123"/><stop offset="1" stop-color="#101113"/></linearGradient>
@@ -48,7 +48,7 @@
 </g></g></defs><use href="#s3" transform="translate(52 52) scale(.89)"/><path d="M48 139h62l27 51M455 165l36-49h75" fill="none" stroke="#a8a69e" stroke-width="1.7" stroke-dasharray="6 4"/>
 <text x="46" y="123" font-size="19" font-weight="600" fill="#a8a69e" font-family="Consolas,monospace">BLE</text>
 <text x="498" y="106" font-size="19" font-weight="600" fill="#a8a69e" font-family="Consolas,monospace">USB-C</text>
-<g transform="translate(679 164)">
+<g transform="translate(693 194)">
 <path d="M0 0l130-70h278L278 0Z" fill="#565654" stroke="#83837f" stroke-width="2"/>
 <path d="M278 0l130-70v89L278 89Z" fill="#222223" stroke="#676765"/>
 <rect width="278" height="89" rx="5" fill="#303032" stroke="#797976"/>
@@ -71,8 +71,12 @@
 <circle cx="18" cy="-8" r="6.8"/>
 <circle cx="36" cy="-12" r="6.8"/>
 <circle cx="54" cy="-8" r="6.8"/>
-<circle cx="72" cy="1" r="6.8"/></g></g></g><path d="M894 214v65q0 24 25 24h59q19 0 19-23" fill="none" stroke="#ff4e20" stroke-width="8" />
-<use href="#s3" transform="translate(1190 331) rotate(180) scale(.43)"/><text x="740" y="220" font-size="21" font-weight="600" fill="#f5f3ee" font-family="Consolas,monospace">24 / 7</text>
+<circle cx="72" cy="1" r="6.8"/></g></g></g>
+<g transform="translate(1132 199)" stroke="#ff4e20" stroke-width="5" stroke-linecap="round" fill="none">
+  <path d="M-11-10 11 10 0 20V-20L11-10-11 10"/>
+  <path d="M22-12Q32 0 22 12M32-21Q50 0 32 21"/>
+</g>
+<text x="754" y="250" font-size="21" font-weight="600" fill="#f5f3ee" font-family="Consolas,monospace">24 / 7</text>
 <text x="40" y="512" font-size="28" font-weight="700" fill="#f5f3ee">Mac / Windows</text>
 <text x="270" y="512" font-size="26" font-weight="400" fill="#a8a69e">Web KVM or MCP via a secure tunnel to the Linux host</text>
 </svg>
