@@ -1,0 +1,3 @@
+{"test":"legacy","metric":"request_to_jpeg","samples_ms":[278,275]}
+{"test":"updated","metric":"request_to_jpeg","samples_ms":[340]}
+{"test":"ble","metric":"reconnect","samples_ms":[11450,11580,13780]}
