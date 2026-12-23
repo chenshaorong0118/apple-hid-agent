@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.chenshaorong0118/apple-hid-agent",
+  "title": "apple-hid-agent",
+  "description": "Control a real iPhone or iPad from Linux using AirPlay and an ESP32-S3 Bluetooth HID board.",
+  "repository": {
+    "url": "https://github.com/chenshaorong0118/apple-hid-agent",
+    "source": "github"
+  },
+  "version": "0.3.3",
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "status": "draft",
+      "publicationRequirements": "Add a verified distribution package or public remote before publishing. Local checkout only.",
+      "license": "GPL-3.0-or-later",
+      "localLaunch": {
+        "workingDirectory": "Repository root after bash install.sh",
+        "command": "uv",
+        "args": [
+          "run",
+          "--no-sync",
+          "hub",
+          "mcp",
+          "--transport",
+          "stdio"
+        ]
+      },
+      "tools": [
+        "phone_screen",
+        "phone_status",
+        "phone_tap",
+        "phone_swipe",
+        "phone_multitouch",
+        "phone_type",
+        "phone_home",
+        "phone_call_start",
+        "phone_call_nudge",
+        "phone_call_status",
+        "phone_call_hangup",
+        "phone_stop",
+        "phone_read_list",
+        "phone_lease",
+        "phone_memory_list",
+        "phone_memory_read",
+        "phone_memory_write"
+      ]
+    }
+  }
+}

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="650" viewBox="0 0 1200 650" font-family="Arial,Helvetica,sans-serif" role="img">
+<title>AirPlay capture, control, BLE input and optional call audio</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.4" fill="#cac7c0"/></pattern></defs>
+<rect width="1200" height="650" fill="#f5f3ee"/>
+<rect width="1200" height="650" fill="url(#dots)"/>
+<rect x="50" y="88" width="202" height="362" rx="35" fill="#171717" stroke="#171717" stroke-width="2"/>
+<rect x="59" y="97" width="184" height="344" rx="28" fill="#f5f3ee" stroke="#f5f3ee" stroke-width="2"/>
+<rect x="119" y="108" width="64" height="16" rx="8" fill="#171717" stroke="#171717" stroke-width="2"/>
+<g transform="translate(115 220)"><g fill="#ff4e20"><circle cx="0" cy="1" r="6.8"/>
+<circle cx="18" cy="-8" r="6.8"/>
+<circle cx="36" cy="-12" r="6.8"/>
+<circle cx="54" cy="-8" r="6.8"/>
+<circle cx="72" cy="1" r="6.8"/></g></g><text x="100" y="285" font-size="31" font-weight="700" fill="#171717">iPhone</text>
+<text x="119" y="324" font-size="31" font-weight="700" fill="#171717">iPad</text>
+<path d="M110 424h82" fill="none" stroke="#575752" stroke-width="5" />
+<rect x="330" y="38" width="376" height="187" rx="12" fill="#f6f5f0" stroke="#b6b4ad" stroke-width="2"/>
+<text x="354" y="86" font-size="33" font-weight="700" fill="#171717">Eye</text>
+<text x="644" y="83" font-size="24" font-weight="600" fill="#575752" font-family="Consolas,monospace">01</text>
+<path d="M354 103h45" fill="none" stroke="#ff4e20" stroke-width="5" />
+<text x="354" y="143" font-size="24" font-weight="400" fill="#575752">AirPlay → UxPlay</text>
+<text x="354" y="178" font-size="24" font-weight="400" fill="#575752">Frame stability + change guard</text>
+<rect x="772" y="38" width="382" height="187" rx="12" fill="#f6f5f0" stroke="#b6b4ad" stroke-width="2"/>
+<text x="796" y="86" font-size="33" font-weight="700" fill="#171717">Brain</text>
+<text x="1092" y="83" font-size="24" font-weight="600" fill="#575752" font-family="Consolas,monospace">02</text>
+<path d="M796 103h45" fill="none" stroke="#ff4e20" stroke-width="5" />
+<text x="796" y="143" font-size="24" font-weight="400" fill="#575752">Gemini Live / Ollama</text>
+<text x="796" y="178" font-size="24" font-weight="400" fill="#575752">MCP · 17 tools / Web KVM</text>
+<rect x="330" y="293" width="824" height="179" rx="12" fill="#f6f5f0" stroke="#b6b4ad" stroke-width="2"/>
+<text x="354" y="341" font-size="33" font-weight="700" fill="#171717">Hand</text>
+<text x="1092" y="338" font-size="24" font-weight="600" fill="#575752" font-family="Consolas,monospace">03</text>
+<path d="M354 358h45" fill="none" stroke="#ff4e20" stroke-width="5" />
+<text x="354" y="398" font-size="24" font-weight="400" fill="#575752">Serial v2 → ESP32-S3 → BLE HID</text>
+<text x="354" y="439" font-size="22" font-weight="600" fill="#171717">0x0D  N-finger touch   ·   0x10  UTF-16LE   ·   0x07  Keyboard   ·   0x0C  Home</text>
+<rect x="330" y="520" width="824" height="94" rx="12" fill="#f6f5f0" stroke="#b6b4ad" stroke-width="2"/>
+<text x="354" y="578" font-size="32" font-weight="700" fill="#171717">Voice</text>
+<text x="477" y="577" font-size="25" font-weight="400" fill="#575752">Optional  /  Classic BT HFP-HF + PipeWire</text>
+<text x="1092" y="577" font-size="24" font-weight="600" fill="#575752" font-family="Consolas,monospace">04</text>
+<path d="M252 163h75m-15-10 15 10-15 10M706 134h63m-15-10 15 10-15 10M964 225v65m-10-15 10 15 10-15M330 385h-76m15-10-15 10 15 10" fill="none" stroke="#ff4e20" stroke-width="4" />
+<path d="M151 454v113h176" fill="none" stroke="#575752" stroke-width="3" stroke-dasharray="8 6"/>
+<path d="M141 469l10-15 10 15M312 557l15 10-15 10" fill="none" stroke="#575752" stroke-width="3" />
+</svg>
