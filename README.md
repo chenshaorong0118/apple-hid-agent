@@ -3,24 +3,30 @@
 <p align="center"><strong>Give AI native N-finger touch, typing and optional voice calls on iPhone and iPad. No iOS app required.</strong></p>
 <p align="center"><img alt="HID Multi-touch" src="https://img.shields.io/badge/HID-Multi--touch-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Linux ESP32-S3" src="https://img.shields.io/badge/Linux-ESP32--S3-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
 
-<p align="center"><a href="#quick-start"><b>Quick Start</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=en">Web Flasher</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/mcp-kvm.md">Docs</a></p>
+<p align="center"><a href="#minimal-hardware">Hardware</a> · <a href="#quick-start"><b>Start</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=en">Flash</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/mcp-kvm.md">Docs</a></p>
 
 <a id="demos"></a>
 ## On real devices
 
+<div align="center">
+<table><tr><td width="560">
+
 https://github.com/user-attachments/assets/d3c4ff80-b8cc-4665-b7d1-610a57deb488
 
-[▶ Piano duet and live call](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4) · Watch an iPhone and iPad play together, then see text appear in multiple languages during a call.
+</td></tr></table>
+</div>
+
+An iPhone and iPad play a duet, followed by multilingual typing during a call. [Download · 1:27](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4)
+
+<details><summary>Watch Gemini Live check the London forecast · 0:46 at 1×</summary>
 
 https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 
-[▶ Gemini Live at normal speed](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4) · One spoken request sends Gemini into Weather to find when it will rain in London.
+One spoken request opens Weather and finds when it will rain. [Download MP4](https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4)
 
-<table><tr>
-    <td width="33%" align="center" valign="middle"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/give-ai-hands-v2.1-web.mp4"><img width="100%" src="assets/demo-multitouch-call.gif" alt="🎹 Duet + live call"></a></td>
-    <td width="33%" align="center" valign="middle"><a href="https://github.com/chenshaorong0118/apple-hid-agent/releases/download/v0.3.3/iphone-hub-live-v5.mp4"><img width="100%" src="assets/demo-live-weather.gif" alt="⚡ Live at 1×"></a></td>
-    <td width="33%" align="center" valign="middle"><a href="assets/ipad-notes-demo.jpg"><img width="100%" src="assets/ipad-notes-demo.jpg" alt="🌏 Unicode + emoji"></a></td>
-</tr><tr><th>🎹 Duet + call</th><th>⚡ Live at 1×</th><th>🌏 CJK + emoji</th></tr></table>
+</details>
+
+[Piano GIF](assets/demo-multitouch-call.gif) · [Weather GIF](assets/demo-live-weather.gif) · [CJK and emoji in Notes](assets/ipad-notes-demo.jpg)
 
 <a id="comparison"></a>
 ## Why a Bluetooth board?
@@ -41,16 +47,42 @@ https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 **BLE HID** = apple-hid-agent · **Dev** = CoreDevice / WDA · **Mouse** = pointer + Shortcuts · **Mirror** = system mirroring. ¹ Typical text path. Extra = separate call audio setup.
 
 <a id="minimal-hardware"></a>
-## From a spare PC to an always-on box
+## Minimum hardware and platform support
+
+**Already have a Linux PC?** Add a **~$4 ESP32-S3** and a USB data cable. Screen control needs neither a GPU nor host Bluetooth.
+
+| Component | What you need |
+| --- | --- |
+| Linux host | USB, Python 3.11+. Recommended for control and mirroring: 2–4 CPU cores and at least 1 GB RAM. Running a model locally needs additional resources. |
+| ESP32-S3 | At least 4 MB flash, native USB-OTG with a data cable. No PSRAM required. |
+| iPhone or iPad | Pair over Bluetooth. Enable Accessibility → Zoom at **1×**. Leave AssistiveTouch off. |
+| Mirroring | Same LAN with mDNS, UxPlay and GStreamer with H.264 and JPEG support. CPU decoding works without VA-API. |
+| Calls only | The Linux host needs Classic Bluetooth with HFP-HF, BlueZ, PipeWire and WirePlumber. Pair the phone with the host separately. |
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/hardware-dark.svg"><img width="100%" src="assets/hardware-light.svg" alt="Existing Linux PC with a ~$4 ESP32-S3, or a ~$20–35 Linux box prototype with onboard BLE."></picture>
 
-**01 · Public build.** The diagram and Quick Start below use an ESP32-S3 and USB data cable. **02 · Standalone prototype.** The HK1 RBOX X4 uses onboard BLE with a custom Linux setup. This build is not included in this release.
+**01 · Public build.** The diagram and Quick Start below use an ESP32-S3 and USB data cable.
+
+**02 · Standalone prototype.** The HK1 RBOX X4 uses onboard BLE with a custom Linux setup. This build is not included in this release.
 
 Mac and Windows clients can reach Web KVM or authenticated HTTP MCP through a secure tunnel to Linux.
 
+<details><summary>Hardware notes, alternatives and macOS</summary>
+
+- The [Notes run](docs/benchmarks.md) peaked at 428.5 MB RSS with OCR. This measures one process, not the entire host.
+- The reference firmware uses TinyUSB CDC on boot. A port needs BLE peripheral mode (4.2 or 5.x), a serial interface and room for the 429 B HID report map. ESP32-C3/C6 and nRF52840 require new firmware.
+- A Linux ARM board or compatible TV box can serve as the host. Budget ~$20–35 for a small host. Check USB and driver support first. The public build still needs the ESP32-S3.
+- The runner uses `-avdec -vsync no`. Other AirPlay receivers or HDMI/USB capture need an adapter producing local JPEG/RGB frames.
+- For a native Mac overlay with OpenAI Skydive, see [skydive-iphone-ipad](https://github.com/chenshaorong0118/skydive-iphone-ipad).
+
+</details>
+
+## How it works
+
 <a id="how-it-works"></a>
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg"><img width="100%" src="assets/architecture-light.svg" alt="AirPlay sends frames to Linux. The agent or operator sends touches back via ESP32-S3. Optional HFP carries call audio."></picture>
+
+Web KVM and MCP bind input to a recent frame. A stale frame, a changed orientation or a sudden screen change can block a gesture. [Frame checks and recovery](docs/mcp-kvm.md).
 
 <details><summary>Touch limits and the 429 B report map</summary>
 
@@ -71,9 +103,13 @@ curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/ma
 cd ~/apple-hid-agent
 ```
 
+The installer sets up MCP by default. For local OCR, run `bash install.sh --with-ocr` in the checkout.
+
 ### 2 · Flash and pair
 
 Connect the native USB-OTG port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. The four-part upgrade preserves Bluetooth pairings by skipping NVS (`0x9000–0xE000`, end exclusive).
+
+Flashing replaces the installed firmware. Close serial monitors first.
 
 <details><summary>CLI fallback · erases Bluetooth pairings</summary>
 
@@ -88,13 +124,33 @@ esptool.py write_flash 0x0 ihidcore-hub-esp32s3-merged.bin
 
 Reconnect USB. Enable **Settings → Accessibility → Zoom** at **1×** and pair **iHIDCore-Hub** via Bluetooth. Run `bash scripts/uxplay-runner.sh`, then select **iPhoneHub** in Screen Mirroring on the same network.
 
+<details><summary>No serial port, no iPhoneHub or no touch response?</summary>
+
+- **USB** · Check the native port, data cable and serial permissions. Use `ls -l /dev/serial/by-id/` and set `SERIAL_PORT` in `.env` if discovery fails. [udev and firmware](docs/hardware-and-protocol.md) · [Latest firmware builds](https://github.com/chenshaorong0118/apple-hid-agent/actions/workflows/firmware.yml).
+- **AirPlay** · Allow mDNS on the LAN and check `/usr/bin/uxplay` and GStreamer plugins. Restart `bash scripts/uxplay-runner.sh` after disconnecting, then mirror again.
+- **No input** · Verify **iHIDCore-Hub** pairing and Zoom at **1×**. Check `uv run --no-sync hub status` after starting the service.
+
+</details>
+
 ### 3 · Try a tap, then connect an agent
 
 ```sh
 uv run --no-sync hub serve
 ```
 
-In another terminal, start the service above. Open [Web KVM](http://127.0.0.1:8765/) on Linux and click an icon. Connect [MCP](docs/mcp-kvm.md) or use Quick Setup for [Gemini Live](docs/gemini-live.md) or Ollama (`openai_grid`).
+Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/) on the host. Check that the preview updates, then tap an icon. Manual KVM and the MCP device interface need no model API key. Use local-only **Quick Setup** for model credentials.
+
+**Emergency stop** · Press `Esc` with the console focused and no IME composition active. This stops automation and invalidates pending gestures. It does not hang up a call by default. Re-enable manual control to resume. [Access and safety](docs/mcp-kvm.md).
+
+<details><summary>Connect Gemini Live, Claude Code, Codex, OpenClaw, Ollama or HFP calls</summary>
+
+- **Gemini Live (recommended fast path)** — Select `live` + enter `GEMINI_API_KEY` in Quick Setup, then run `uv run --no-sync hub run "Open Settings"`. Optional `LIVE_GRID_RECOVERY=1` adds warmup and single-step Flash Grid fallback. [Live guide](docs/gemini-live.md).
+- **Claude Code / Codex / OpenClaw via MCP** — Point your MCP client to `uv run --no-sync hub mcp --transport stdio`. [MCP & KVM guide](docs/mcp-kvm.md).
+- **OpenAI / Local Ollama & vLLM (`openai_grid`)** — Point `OPENAI_GRID_BASE_URL` to a loopback Ollama/vLLM server (no key needed) or any OpenAI-compatible multimodal endpoint with `tool_choice`.
+- **OpenAI + local OCR (unchanged default)** — Keep `VISION_BACKEND=openai_ocr`, set `OPENAI_API_KEY`, and run `uv sync --extra all`.
+- **Classic BT HFP calls** — Pair the Linux host separately for HFP. [Audio & hardware guide](docs/hardware-and-protocol.md).
+
+</details>
 
 <details><summary>CLI and MCP client configuration</summary>
 
@@ -103,6 +159,8 @@ uv run --no-sync hub status
 uv run --no-sync hub doctor
 uv run --no-sync hub run "Open Settings"
 uv run --no-sync hub mcp --transport stdio
+uv run --no-sync hub bt pair
+uv run --no-sync hub call --channel manual --audio bluetooth --brief "Introduce yourself as an AI and check audio quality."
 ```
 
 Replace the absolute path with your Linux checkout.
