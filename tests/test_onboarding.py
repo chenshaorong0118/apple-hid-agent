@@ -26,7 +26,7 @@ def test_firmware_workflow():
     assert build["runs-on"] == "ubuntu-latest"
     commands = "\n".join(step.get("run", "") for step in build["steps"])
     for expected in ("core update-index", "esp32:esp32@3.3.12", "NimBLE-Arduino@2.5.1",
-                     "esp32:esp32:esp32s3:USBMode=hwcdc,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app",
+                     "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app,FlashMode=dio",
                      "--output-dir build-out", "test -s build-out/ihidcore_hub.ino.merged.bin",
                      "sha256sum ihidcore-hub-esp32s3-merged.bin > SHA256SUMS.txt"):
         assert expected in commands

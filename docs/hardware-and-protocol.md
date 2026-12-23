@@ -18,8 +18,10 @@
 
 | Setting | Reference value |
 | --- | --- |
-| USBMode | `hwcdc` |
+| USBMode | `default` (USB-OTG / TinyUSB) |
+| CDCOnBoot | `cdc` (Enabled) |
 | FlashSize | `4M` |
+| FlashMode | `dio` |
 | PSRAM | `disabled` |
 | PartitionScheme | `huge_app` |
 
