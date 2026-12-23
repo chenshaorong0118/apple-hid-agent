@@ -12,14 +12,20 @@ from .screen import Frame
 from .uitree import UITree
 
 
+_REVERIFY_SAFE_KINDS = frozenset({"tap", "tap_id", "tap_text", "swipe", "back", "home"})
+
+
 class LoopActions:
     def _resume_static(self):
-        if self.cfg.use_ocr or not hasattr(self.screen, "wait_live_again"):
+        if not hasattr(self.screen, "wait_live_again"):
             return False
         state = self.screen.status()
         if state.get("frame_state") != "stale" or not state.get("airplay_connected"):
             return False
         start = time.perf_counter()
+        # Drop stale background prep and cache state before waiting on a new generation.
+        self._prep = None
+        self.cache.gap()
         # A suspended turn can outlive the Live socket deadline. Discard
         # that session before re-planning, including any queued tool output.
         if getattr(self.brain, "early", False) is True:
@@ -27,6 +33,38 @@ class LoopActions:
         self._generation = self.screen.wait_live_again(cancelled=self._is_stopped)
         self.logger.record_stage("static_wait_ms", (time.perf_counter()-start)*1000)
         return True
+
+    def _reverify_after_static(self, frame: Frame, reply, tree: UITree, step_idx: int) -> Frame | None:
+        """Re-authorize a single safe OCR navigation action on a freshly resumed frame."""
+        from . import loop
+
+        if not self.cfg.use_ocr or self._is_stopped() or len(reply.actions) != 1:
+            return None
+        act = reply.actions[0]
+        if act.kind not in _REVERIFY_SAFE_KINDS:
+            return None
+
+        target_norm: tuple[int, int] | None = None
+        if act.kind in {"tap", "tap_id", "tap_text"}:
+            spot, label, err = self._resolve_target(act, tree)
+            if err or spot is None or loop.is_high_risk(act, label):
+                return None
+            target_norm = spot
+        elif loop.is_high_risk(act, ""):
+            return None
+
+        started = time.perf_counter()
+        fresh = self.screen.grab(target_width=frame.bgr.shape[1])
+        loop.require_live_screen(self.screen, self._generation)
+        if self._is_stopped():
+            raise loop.ScreenUnavailable("Stopped by user")
+        ok, metrics = loop.verify_static_frame(frame.bgr, fresh.bgr, target_norm=target_norm)
+        self.logger.record_stage("reverify_ms", (time.perf_counter() - started) * 1000.0)
+        if ok:
+            self.logger.log("static_reverified", step=step_idx, ok=True, action=act.kind, **metrics)
+            return fresh
+        self.logger.log("static_reverify_rejected", step=step_idx, ok=False, action=act.kind, **metrics)
+        return None
 
     def _check_input(self, reference: Frame | None = None, *, threshold: float = 12) -> None:
         from . import loop

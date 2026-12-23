@@ -38,9 +38,10 @@ class LoopCache:
         if self._prep is not None:
             frame, fut = self._prep
             self._prep = None
-            tree = fut.result()
-            self._record_tree(tree)
-            return frame, tree
+            if not fresh:
+                tree = fut.result()
+                self._record_tree(tree)
+                return frame, tree
         frame = self.screen.grab(target_width=self.cfg.screen_width)
         self.logger.record_stage("frame_capture", frame.capture_ms)
         if not self.cfg.use_ocr:

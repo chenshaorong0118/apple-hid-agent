@@ -190,6 +190,88 @@ def region_mad(a_gray, b_gray, roi=(0., 0., 1., 1.)):
     return cv2.mean(cv2.absdiff(a_gray[sl], b_gray[sl]))[0]
 
 
+def verify_static_frame(
+    before_bgr: np.ndarray,
+    after_bgr: np.ndarray,
+    *,
+    target_norm: tuple[int, int] | None = None,
+    body_top: float = 0.06,
+    global_mad_max: float = 1.0,
+    block_mad_max: float = 4.0,
+    roi_mad_max: float = 1.5,
+    grid: tuple[int, int] = (8, 4),
+) -> tuple[bool, dict[str, float | str]]:
+    """Verify a fresh post-static frame still matches the planned screen and target."""
+    if (
+        before_bgr.ndim != 3
+        or after_bgr.ndim != 3
+        or before_bgr.shape != after_bgr.shape
+        or before_bgr.shape[0] < 32
+        or before_bgr.shape[1] < 32
+        or int(after_bgr.max()) < 8
+    ):
+        return False, {"reason": "shape_or_black"}
+
+    gray_a = cv2.cvtColor(before_bgr, cv2.COLOR_BGR2GRAY)
+    gray_b = cv2.cvtColor(after_bgr, cv2.COLOR_BGR2GRAY)
+    diff = cv2.absdiff(gray_a, gray_b)
+
+    h, w = diff.shape
+    top = min(h - 1, max(0, int(np.ceil(h * body_top))))
+    body = diff[top:, :]
+    body_mad = float(np.mean(body))
+    if body_mad >= global_mad_max:
+        return False, {"reason": "body_changed", "body_mad": round(body_mad, 3)}
+
+    rows, cols = grid
+    bh, bw = body.shape
+    row_edges = np.linspace(0, bh, rows + 1, dtype=int)
+    col_edges = np.linspace(0, bw, cols + 1, dtype=int)
+    max_block_mad = 0.0
+    for r in range(rows):
+        r0, r1 = int(row_edges[r]), int(row_edges[r + 1])
+        if r1 <= r0:
+            continue
+        for c in range(cols):
+            c0, c1 = int(col_edges[c]), int(col_edges[c + 1])
+            if c1 <= c0:
+                continue
+            block_mad = float(np.mean(body[r0:r1, c0:c1]))
+            if block_mad > max_block_mad:
+                max_block_mad = block_mad
+    if max_block_mad >= block_mad_max:
+        return False, {
+            "reason": "block_changed",
+            "body_mad": round(body_mad, 3),
+            "max_block_mad": round(max_block_mad, 3),
+        }
+
+    metrics: dict[str, float | str] = {
+        "reason": "ok",
+        "body_mad": round(body_mad, 3),
+        "max_block_mad": round(max_block_mad, 3),
+    }
+    if target_norm is not None:
+        tx, ty = target_norm
+        if not (0 <= tx <= 1000 and 0 <= ty <= 1000):
+            return False, {**metrics, "reason": "invalid_target"}
+        cx = round(w * tx / 1000.0)
+        cy = round(h * ty / 1000.0)
+        half_w = max(12, round(w * 0.08))
+        half_h = max(12, round(h * 0.04))
+        x0, x1 = max(0, cx - half_w), min(w, cx + half_w)
+        y_min = top if cy >= top else 0
+        y0, y1 = max(y_min, cy - half_h), min(h, cy + half_h)
+        if x1 <= x0 or y1 <= y0:
+            return False, {**metrics, "reason": "empty_target_roi"}
+        roi_mad = float(np.mean(diff[y0:y1, x0:x1]))
+        metrics["roi_mad"] = round(roi_mad, 3)
+        if roi_mad >= roi_mad_max:
+            return False, {**metrics, "reason": "target_changed"}
+
+    return True, metrics
+
+
 def draw_coord_grid(bgr, step=100):
     if not 1 <= step <= 1000:
         raise ValueError("invalid grid step")
