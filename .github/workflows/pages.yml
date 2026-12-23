@@ -31,30 +31,102 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.12
           arduino-cli lib install NimBLE-Arduino@2.5.1
-      - name: Compile merged firmware and assemble web flasher site
+      - name: Compile firmware parts and assemble web flasher site
         run: |
           arduino-cli compile --fqbn esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app,FlashMode=dio --output-dir build-out firmware/ihidcore_hub
+          test -s build-out/ihidcore_hub.ino.bootloader.bin
+          test -s build-out/ihidcore_hub.ino.partitions.bin
+          test -s build-out/ihidcore_hub.ino.bin
           test -s build-out/ihidcore_hub.ino.merged.bin
           mkdir -p site
           cp web-flasher/index.html site/index.html
+          cp build-out/ihidcore_hub.ino.bootloader.bin site/ihidcore-hub-esp32s3-bootloader.bin
+          cp build-out/ihidcore_hub.ino.partitions.bin site/ihidcore-hub-esp32s3-partitions.bin
+          cp build-out/ihidcore_hub.ino.bin site/ihidcore-hub-esp32s3-app.bin
           cp build-out/ihidcore_hub.ino.merged.bin site/ihidcore-hub-esp32s3-merged.bin
           touch site/.nojekyll
           (cd site && sha256sum ihidcore-hub-esp32s3-merged.bin > SHA256SUMS.txt)
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os, shutil, struct
           from pathlib import Path
 
           site = Path("site")
+          boot_app0_candidates = sorted(
+              (Path.home() / ".arduino15/packages/esp32/hardware/esp32").glob("*/tools/partitions/boot_app0.bin")
+          )
+          assert len(boot_app0_candidates) == 1, f"expected 1 boot_app0.bin, got {boot_app0_candidates}"
+          shutil.copyfile(boot_app0_candidates[0], site / "ihidcore-hub-esp32s3-boot_app0.bin")
+
+          merged = site.joinpath("ihidcore-hub-esp32s3-merged.bin").read_bytes()
+          assert len(merged) == 4 * 1024 * 1024, f"unexpected merged size: {len(merged)}"
           sha = site.joinpath("SHA256SUMS.txt").read_text(encoding="utf-8").split()[0]
+          assert hashlib.sha256(merged).hexdigest() == sha
+
+          manifest = json.loads(Path("web-flasher/manifest.json").read_text(encoding="utf-8"))
+          parts = manifest["builds"][0]["parts"]
+          expected_limits = {
+              0x0: ("./ihidcore-hub-esp32s3-bootloader.bin", 0x8000),
+              0x8000: ("./ihidcore-hub-esp32s3-partitions.bin", 0x1000),
+              0xE000: ("./ihidcore-hub-esp32s3-boot_app0.bin", 0x2000),
+              0x10000: ("./ihidcore-hub-esp32s3-app.bin", 0x300000),
+          }
+          assert [(p["offset"], p["path"]) for p in parts] == [
+              (off, path) for off, (path, _) in expected_limits.items()
+          ], f"unexpected manifest parts: {parts}"
+
+          parts_info = []
+          prev_erase_end = 0
+          for part in parts:
+              off = part["offset"]
+              rel = part["path"]
+              _, max_size = expected_limits[off]
+              raw = site.joinpath(rel.removeprefix("./")).read_bytes()
+              assert 0 < len(raw) <= max_size, f"{rel} size {len(raw)} exceeds {max_size}"
+              assert off >= prev_erase_end, f"{rel} at 0x{off:x} overlaps previous part end 0x{prev_erase_end:x}"
+              # 4 KB erase sectors must never touch the NVS pairing partition (0x9000..0xE000)
+              erase_end = ((off + len(raw) + 0xFFF) // 0x1000) * 0x1000
+              assert erase_end <= 0x9000 or off >= 0xE000, (
+                  f"{rel} erase span 0x{off:x}..0x{erase_end:x} overlaps NVS"
+              )
+              assert merged[off : off + len(raw)] == raw, f"{rel} mismatch with merged.bin at 0x{off:x}"
+              prev_erase_end = erase_end
+              parts_info.append({
+                  "path": rel,
+                  "offset": off,
+                  "size": len(raw),
+                  "sha256": hashlib.sha256(raw).hexdigest(),
+              })
+
+          bl = site.joinpath("ihidcore-hub-esp32s3-bootloader.bin").read_bytes()
+          assert bl[0] == 0xE9 and bl[2] == 0x02 and (bl[3] & 0xF0) == 0x20, (
+              f"unexpected bootloader header: {bl[:4].hex()}"
+          )
+          pt = site.joinpath("ihidcore-hub-esp32s3-partitions.bin").read_bytes()
+          table = {}
+          for i in range(0, len(pt), 32):
+              magic, _, _, addr, size = struct.unpack("<HBBII", pt[i : i + 12])
+              if magic == 0x50AA:
+                  label = pt[i + 12 : i + 28].split(b"\x00", 1)[0].decode("ascii")
+                  table[label] = (addr, size)
+              elif magic in (0xEBEB, 0xFFFF):
+                  break
+          assert table.get("nvs") == (0x9000, 0x5000), f"unexpected nvs partition: {table}"
+          assert table.get("otadata") == (0xE000, 0x2000), f"unexpected otadata partition: {table}"
+          assert table.get("app0") == (0x10000, 0x300000), f"unexpected app0 partition: {table}"
+          app = site.joinpath("ihidcore-hub-esp32s3-app.bin").read_bytes()
+          assert app[0] == 0xE9, f"unexpected app magic: {app[:4].hex()}"
+
           short_commit = os.environ.get("GITHUB_SHA", "")[:7]
           ref_name = os.environ.get("GITHUB_REF_NAME", "main")
           version = f"{ref_name} ({short_commit})" if short_commit else ref_name
 
-          manifest = json.loads(Path("web-flasher/manifest.json").read_text(encoding="utf-8"))
           manifest["version"] = version
           site.joinpath("manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           site.joinpath("build-info.json").write_text(
-              json.dumps({"version": version, "sha256": sha, "commit": short_commit}, indent=2) + "\n",
+              json.dumps(
+                  {"version": version, "sha256": sha, "commit": short_commit, "parts": parts_info},
+                  indent=2,
+              ) + "\n",
               encoding="utf-8",
           )
           PY
