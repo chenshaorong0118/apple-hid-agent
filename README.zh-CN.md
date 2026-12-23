@@ -38,9 +38,7 @@
 | ✓ `0x10` | 看实现 | 常用粘贴 | 系统 |
 | ✓ HFP | 另接音频 | 另接音频 | 看系统 |
 
-蓝牙 HID 指本项目，开发通道以 [CoreDevice / WDA](https://github.com/Derrors/iphone-control) 为例，鼠标方案搭配快捷指令。
-
-在 iOS 27 及以上，iphone-control 可免 WDA、免 Apple ID 原生控制，适合希望通过 USB 或 Wi-Fi 连接且不加开发板的用户。
+蓝牙 HID 指本项目，开发通道指 CoreDevice / WDA，鼠标方案搭配快捷指令，系统镜像指平台自带投屏。
 
 <a id="minimal-hardware"></a>
 ## 从现有电脑到常开小主机

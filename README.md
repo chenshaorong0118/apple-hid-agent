@@ -38,9 +38,7 @@
 | ✓ `0x10` | Varies | Paste¹ | OS |
 | ✓ HFP | Extra | Extra | Varies |
 
-**BLE HID** = apple-hid-agent · **Dev** = [CoreDevice / WDA](https://github.com/Derrors/iphone-control) · **Mouse** = pointer + Shortcuts · **Mirror** = system mirroring. ¹ Typical text path. Extra = separate call audio setup.
-
-On iOS 27+, iphone-control supports native control without WDA or an Apple ID. Choose it for USB or Wi-Fi without an extra board.
+**BLE HID** = apple-hid-agent · **Dev** = CoreDevice / WDA · **Mouse** = pointer + Shortcuts · **Mirror** = system mirroring. ¹ Typical text path. Extra = separate call audio setup.
 
 <a id="minimal-hardware"></a>
 ## From a spare PC to an always-on box
