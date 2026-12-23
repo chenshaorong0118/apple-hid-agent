@@ -3,7 +3,7 @@
 <p align="center"><strong>Real N-finger touch, direct typing and optional voice calls on iPhone &amp; iPad — zero iOS app.</strong><br>Works with Claude Code, Codex, OpenClaw, Gemini Live or local Ollama via MCP and Web KVM.</p>
 <p align="center"><img alt="Native N-finger Touch" src="https://img.shields.io/badge/Touch-Native%20N--finger-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Zero iOS App" src="https://img.shields.io/badge/iOS-Zero%20App-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
 
-<p align="center"><a href="#minimal-hardware">Hardware</a> · <a href="#quick-start"><b>Start</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=en">Flash</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/mcp-kvm.md">Docs</a></p>
+<p align="center"><a href="#minimal-hardware">Hardware</a> · <a href="#quick-start"><b>Start</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=en">Flash</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/mcp-kvm.md">Docs</a> · <a href="docs/skydive.md">Skydive guide</a></p>
 
 <a id="demos"></a>
 ## On real devices

@@ -3,7 +3,7 @@
 <p align="center"><strong>让 AI 用原生 N 指真手指触控、直接打字甚至接打电话操作真机 iPhone / iPad，手机端零 App。</strong><br>通过 MCP 与 Web KVM 无缝接入 Claude Code、Codex、OpenClaw、Gemini Live 或本地 Ollama。</p>
 <p align="center"><img alt="Native N-finger Touch" src="https://img.shields.io/badge/Touch-Native%20N--finger-ff4e20?style=flat&amp;labelColor=17150F"> <img alt="Zero iOS App" src="https://img.shields.io/badge/iOS-Zero%20App-2A251B?style=flat&amp;labelColor=17150F"> <img alt="MCP 17 tools" src="https://img.shields.io/badge/MCP-17%20tools-2A251B?style=flat&amp;labelColor=17150F"></p>
 
-<p align="center"><a href="#minimal-hardware">最低配置</a> · <a href="#quick-start"><b>快速开始</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh">网页刷机</a> · <a href="README.md">English</a> · <a href="docs/mcp-kvm.md">使用文档</a></p>
+<p align="center"><a href="#minimal-hardware">最低配置</a> · <a href="#quick-start"><b>快速开始</b></a> · <a href="https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh">网页刷机</a> · <a href="README.md">English</a> · <a href="docs/mcp-kvm.md">使用文档</a> · <a href="docs/skydive.zh-CN.md">Skydive 接入指南</a></p>
 
 <a id="demos"></a>
 ## 真机演示
