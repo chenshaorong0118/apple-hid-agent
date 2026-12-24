@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from bridge import Bridge, Hub, Source, aiohttp, computer_actions
@@ -18,9 +19,23 @@ from skydive.frame_timing import FrameIndex, TimedH264Encoder
 async def test(port):
     async with aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(force_close=True), trust_env=False
-    ) as client:
+    ) as client, AsyncExitStack() as stack:
         hub = Hub(client, port)
         assert (await hub.status())["ready"]
+        initial = hub.epoch
+        await stack.enter_async_context(hub.writer())
+        assert hub.epoch != initial and (await hub.status())["writer"]["held_by_client"]
+        viewer = Hub(client, port)
+        assert (await viewer.status())["busy"]
+        preview, read_only = await viewer.frame()
+        assert preview.width > 0 and read_only.frame is None
+        try:
+            await viewer.post("input", {"action": "home", "control_epoch": viewer.epoch})
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Observer sent input")
+        print("PASS preview during another writer's session has no action ticket")
         source = Source(hub)
         index = FrameIndex()
 
@@ -128,8 +143,10 @@ async def test(port):
         enc.encode(await source.recv(), True)
         stamp = index._recent[-1]
 
+        home_ticket = source.pending[stamp.pts]
+
         async def home_post(path, data):
-            assert data == dict(action="home", control_epoch=hub.epoch)
+            assert data == dict(action="home", control_epoch=hub.epoch, frame_id=home_ticket.frame)
             return await post(path, data)
 
         hub.post = home_post
@@ -141,7 +158,7 @@ async def test(port):
             )
             assert await b.apply(parse(k, **args), stamp, True)
         assert not await b.apply(release, stamp, True)
-        print("PASS bottom-edge swipe -> Home, no image dependency, no duplicate")
+        print("PASS bottom-edge swipe -> ticketed Home, no duplicate")
 
         for key, action in SHORTCUTS.items():
             assert key + "=" + action in phone_context()
@@ -150,7 +167,7 @@ async def test(port):
             stamp = index._recent[-1]
 
             async def check_post(path, data):
-                assert data["action"] == action and ("frame_id" in data) == (action != "home")
+                assert data["action"] == action and data.get("frame_id")
                 return await post(path, data)
 
             hub.post = check_post
@@ -251,27 +268,46 @@ async def test(port):
         except Done:
             print("PASS local WebRTC offer: H264 + data channel; no external signaling")
 
+        await stack.aclose()
+        assert "writer" not in await hub.status()
+
 
 if __name__ == "__main__":
     # Directly construct the server on port 0 so this check never targets a live Hub.
     with tempfile.TemporaryDirectory() as td:
         code = (
+            "import sys, threading\n"
             "from iphone_hub.server import create_server, HubController\n"
             "from iphone_hub.config import Config\n"
             "ctrl = HubController(Config(), mock=True)\n"
             "server = create_server(ctrl, host='127.0.0.1', port=0)\n"
+            "worker = threading.Thread(target=server.serve_forever, daemon=True)\n"
+            "worker.start()\n"
             "print(server.server_port, flush=True)\n"
-            "server.serve_forever()\n"
+            "sys.stdin.buffer.read(1)\n"
+            "server.shutdown()\n"
+            "worker.join()\n"
+            "server.server_close()\n"
+            "ctrl.close()\n"
         )
         env = {"PATH": os.environ["PATH"], "HOME": td, "PYTHONPATH": str(Path(sys.argv[2]).resolve())}
         for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP"):
             if key in os.environ:
                 env[key] = os.environ[key]
         proc = subprocess.Popen(
-            [sys.argv[1], "-B", "-c", code], cwd=td, env=env, stdout=subprocess.PIPE, text=True
+            [sys.argv[1], "-B", "-c", code], cwd=td, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
         try:
             asyncio.run(test(int(proc.stdout.readline())))
         finally:
-            proc.terminate()
-            proc.wait()
+            # A Windows venv launcher may spawn a second process. Closing stdin
+            # lets the actual server release its cwd before the directory is removed.
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate(timeout=5)
+                raise
+            if proc.returncode:
+                raise RuntimeError(f"Offline hub exited with {proc.returncode}")

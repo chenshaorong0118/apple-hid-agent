@@ -6,7 +6,7 @@ import struct
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -23,6 +23,7 @@ class Frame:
     jpeg: bytes
     captured_at: float
     capture_ms: float
+    source: LiveJPEG | None = field(default=None, repr=False, compare=False)
 
 
 def jpeg_dimensions(raw: bytes) -> tuple[int, int] | None:
@@ -133,6 +134,7 @@ class LiveJPEG:
     generation: str
     width: int
     height: int
+    frame_id: str | None = field(default=None, repr=False, compare=False)
 
 
 def wait_settled_jpeg(
@@ -360,7 +362,7 @@ class VideoProbe:
                     break
                 self.last_settle_mode = ("quiet" if quiet >= quiet_frames else
                                          "stable_window" if now >= stable_at else "ambient_motion")
-                return Frame(bgr, jpg, f.mtime_ns/1e9, (time.perf_counter()-start)*1000)
+                return Frame(bgr, jpg, f.mtime_ns / 1_000_000_000, (time.perf_counter()-start)*1000, source=f)
             time.sleep(max(0, min(tick+1/30, deadline)-now))
         raise FrameTimeout("No fresh settled frame satisfying the visual condition")
 
@@ -610,7 +612,8 @@ class UxPlayScreen(VideoProbe):
                 jpg = encode_jpeg(small, quality=80)
                 if (self._after_ns == generation and 0 <= time.time_ns() - mt <= min(max_age_s, MAX_FRAME_AGE_S) * 1e9
                         and time.perf_counter() < deadline):
-                    return Frame(small, jpg, mt / 1_000_000_000, round((time.perf_counter() - t0) * 1000, 1)), mt
+                    source = LiveJPEG(sample.raw, mt, sample.generation, bgr.shape[1], bgr.shape[0])
+                    return Frame(small, jpg, mt / 1_000_000_000, round((time.perf_counter() - t0) * 1000, 1), source), mt
             time.sleep(max(0.0, min(0.05, deadline - time.perf_counter())))
         return None
 
@@ -777,14 +780,13 @@ class MockScreen(VideoProbe):
 
     def grab(self, target_width: int = 540) -> Frame:
         t0 = time.perf_counter()
-        small = resize_to_width(self._full.copy(), target_width)
+        image = self._full.copy()
+        stamp = time.time_ns()
+        small = resize_to_width(image, target_width)
         jpg = encode_jpeg(small, quality=80)
-        return Frame(
-            bgr=small,
-            jpeg=jpg,
-            captured_at=time.time(),
-            capture_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-        )
+        raw = resize_to_width(image, 720)
+        source = LiveJPEG(encode_jpeg(raw), stamp, getattr(self, "observed_generation", "0"), raw.shape[1], raw.shape[0])
+        return Frame(small, jpg, stamp / 1_000_000_000, round((time.perf_counter() - t0) * 1000, 1), source)
 
     def wait_settled(self, timeout_s: float = 1.2, stable_ms: int = 220, target_width: int = 540) -> Frame:
         return self.grab(target_width=target_width)

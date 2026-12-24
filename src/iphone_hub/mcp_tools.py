@@ -29,6 +29,13 @@ class Empty(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
 
+class CallWriter(Empty):
+    call_lease_id: str | None = Field(
+        None, pattern="^[0-9a-f]{64}$", exclude=True, repr=False,
+        description="Private grant from phone_call_start. Use only for the owning call. Never log or save it.",
+    )
+
+
 class Epoch(Empty):
     control_epoch: Ticket
 
@@ -37,7 +44,7 @@ class Framed(Epoch):
     frame_id: Ticket
 
 
-class Home(Epoch):
+class Home(Epoch, CallWriter):
     return_screen: bool = Field(False, description="On confirmed ACK, also request a settled JPEG and new ticket.")
 
 
@@ -75,7 +82,7 @@ class Start(Empty):
     brief: str = Field(min_length=1, max_length=2048)
 
 
-class Nudge(Empty):
+class Nudge(CallWriter):
     text: str = Field(min_length=1, max_length=512)
 
 
@@ -83,7 +90,7 @@ class CallStatus(Empty):
     include_transcript: bool = False
 
 
-class ReadList(Framed):
+class ReadList(Framed, CallWriter):
     max_pages: int = Field(default=4, ge=1, le=4)
     direction: Literal["up", "down"] = "up"
     lease_id: Ticket | None = None
@@ -120,17 +127,17 @@ class MemoryWrite(Empty):
 
 
 TOOLS = {
-    "phone_screen": (Empty, "Get a live JPEG, frame_id and control_epoch. Reobserve before each gesture or text input."),
-    "phone_status": (Empty, "Check screen, BLE and control_epoch only. Does not return call content or input text."),
+    "phone_screen": (CallWriter, "Get a live JPEG, frame_id and control_epoch. Reobserve before each gesture or text input."),
+    "phone_status": (CallWriter, "Check screen, BLE and control_epoch only. Does not return call content or input text."),
     "phone_tap": (Tap, "Tap once at normalized coordinates 0..1000."),
     "phone_swipe": (Swipe, "Swipe once via HID 0x0D. Coordinates 0..1000."),
     "phone_multitouch": (Pinch, "HID 0x0D horizontal two-finger pinch only. cx ± r1 and cx ± r2 must be in 0..1000."),
     "phone_type": (TypeText, "Native HID 0x10 Unicode, no clipboard or Enter. Confirm focus first. Max 128 UTF-16 units."),
     "phone_home": (Home, "Send Home (may wake a dark screen). Use control_epoch from phone_status or phone_screen."),
-    "phone_call_start": (Start, "Start the existing voice bridge for a manual call. Requires voice API key; no dialing or search."),
+    "phone_call_start": (Start, "Start the existing voice bridge for a manual call. Requires voice API key; no dialing or search. Keep call_lease_id for call controls and same-task input."),
     "phone_call_nudge": (Nudge, "Send a private instruction to the running voice session."),
     "phone_call_status": (CallStatus, "Voice session status. Only true includes up to 80 redacted current/last in-memory turns. May still contain private information."),
-    "phone_call_hangup": (Empty, "Stop voice and request verified device hangup. Null hung_up is unconfirmed; do not retry blindly."),
+    "phone_call_hangup": (CallWriter, "Stop voice and request verified device hangup. Null hung_up is unconfirmed; do not retry blindly."),
     "phone_stop": (Empty, "Latch emergency stop for input and run/voice without hanging up. Only the host operator can rearm."),
     "phone_read_list": (ReadList, "Physically scroll up to 4 pages including the current one. During read-only inspection, requires an explicit allow_list grant and lease_id. Only final.index has a usable ticket; do not replay partial batches."),
     "phone_lease": (Lease, "Acquire a read-only inspection lease; scrolling is denied unless explicitly authorized with allow_list. Release with lease_id and current control_epoch."),
@@ -319,9 +326,30 @@ def _read_list(daemon: MCPDaemon, args: ReadList) -> tuple[dict, list[bytes] | N
             final = {"index": index, **_live_ticket(target, info, args)}
         except (ValueError, KeyError, TypeError, AttributeError):
             reason = "unavailable"
+    # Return only the bounded action journal. Never forward pictures, raw
+    # serial replies, upstream errors or credentials inside individual steps.
+    journal = {}
+    if "steps" in data:
+        states = ["sent"] * swipes
+        if reason in ("unknown", "rejected"):
+            states.append("outcome_unknown" if reason == "unknown" else "rejected")
+        if (unknown != (reason == "unknown") or len(states) >= args.max_pages
+                or not isinstance(data["steps"], list) or len(data["steps"]) != len(states)
+                or any(step.get("action") != "swipe" or step.get("outcome") != state
+                       or step.get("ok") is not (state == "sent")
+                       or step.get("outcome_unknown") is not (state == "outcome_unknown")
+                       for state, step in zip(states, data["steps"], strict=True))):
+            raise ValueError("Inconsistent list acknowledgment")
+        partial = len(states) > swipes > 0
+        journal = {
+            "steps": [outcome("swipe", state) for state in states],
+            "partial": partial,
+            "outcome": "partial" if partial and not unknown else states[-1] if states else None,
+            "observation": "ready" if final is not None else reason, "goal_verification": "unverified",
+        }
     return {
         "ok": complete and final is not None, "pages": pages, "swipes": swipes, "reason": reason,
-        "outcome_unknown": unknown, "frames": [info.model_dump() for info, _ in items], "final": final,
+        "outcome_unknown": unknown, "frames": [info.model_dump() for info, _ in items], "final": final, **journal,
     }, [jpeg for _, jpeg in items]
 
 
@@ -409,17 +437,28 @@ def _mutate(daemon: MCPDaemon, name: str, args: dict) -> dict:
                     "device_hangup_requested": False}
     elif name == "phone_call_start":
         data = daemon.request("/api/call/start", {**args, "channel": "manual", "auto_dial": False, "web_search": False})
+        if data.get("ok") is True and "writer_token" in data:
+            grant = CallWriter(call_lease_id=data["writer_token"]).call_lease_id
+            if not grant or data.get("outcome_unknown", False) is not False:
+                raise ValueError("Missing grant")
+            return {"ok": True, "call_lease_id": grant}
     elif name == "phone_call_nudge":
         data = daemon.request("/api/call/nudge", args)
     elif name == "phone_call_hangup":
         data = daemon.request("/api/call/hangup", {})
         if data.get("ok") is False and data.get("read_only") is True:
             return {"ok": False, "hung_up": None, "outcome_unknown": False, "error": "read_only"}
+        if data.get("ok") is False and data.get("outcome_unknown", False) is False:
+            return {**outcome("tap", "rejected", "Call control refused"), "hung_up": None}
         nested = data.get("hangup") or {}
         hung = nested.get("hung_up")
         if type(hung) is not bool or (hung and not (data.get("ok") is True and nested.get("ok") is True)):
             hung = None
         state = nested.get("outcome")
+        if (hung is True and nested.get("already_ended") is True and state is None
+                and nested.get("outcome_unknown") is False):
+            return {"ok": True, "hung_up": True, "already_ended": True, "outcome": None,
+                    "outcome_unknown": False, "observation": "ready", "goal_verification": "verified"}
         if state in ("sent", "rejected", "outcome_unknown"):
             return {"ok": hung is True, "hung_up": hung, "outcome": state,
                     "outcome_unknown": state == "outcome_unknown",
@@ -471,6 +510,8 @@ def invoke(cfg: Config, daemon: MCPDaemon, name: str, arguments: dict) -> tuple[
         return {"ok": False, "error": "Invalid tool or arguments."}, None
 
     try:
+        if isinstance(args, CallWriter) and args.call_lease_id:
+            daemon = daemon.for_writer(args.call_lease_id)
         if name in _ACTIONS:
             return _action(daemon, name, args)
         if name == "phone_read_list":

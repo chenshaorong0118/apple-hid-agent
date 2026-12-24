@@ -147,6 +147,8 @@ Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/
 
 **Script migration**  Start `hub serve` first. Save the JPEG with `hub observe --output view.jpg`, choose the action from those pixels and pass its `--frame-id` and `--control-epoch` once. Unticketed writes to `/api/hid` now fail. The CLI never falls back to serial after a daemon failure. See the [migration examples and direct mode](docs/control-api.md).
 
+**Who can act**  One task holds device control at a time. Other clients can still watch or use emergency stop. Before automatic dialing or physical hangup, check that AirPlay, the BLE keyboard and HFP all belong to the same phone. Confirm the device in the local console using the separate operator key. Repeat after a connection or route change. For detached calls keep the private file printed by the CLI and pass it with `--writer-file` on later commands. See [call ownership](docs/control-api.md#call-ownership).
+
 ```sh
 uv run --no-sync hub status
 uv run --no-sync hub doctor

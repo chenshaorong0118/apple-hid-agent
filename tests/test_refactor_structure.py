@@ -1,5 +1,6 @@
 """Compatibility checks for module boundaries and documented entry points."""
 
+import ast
 import asyncio
 import inspect
 import re
@@ -98,3 +99,14 @@ def test_architecture_paths():
     for path in paths:
         base = root if path.startswith(("tests/", "firmware/", "src/")) else package
         assert (base / path).is_file(), path
+
+
+def test_only_device_session_constructs_a_physical_serial_driver():
+    package = Path(controller.__file__).resolve().parent
+    constructors = []
+    for path in package.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+            if getattr(call.func, "id", None) == "SerialHID" or getattr(call.func, "attr", None) == "SerialHID":
+                constructors.append(path.relative_to(package).as_posix())
+    assert constructors == ["device_session.py"]

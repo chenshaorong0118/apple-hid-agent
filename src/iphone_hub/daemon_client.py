@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import http.client
 import json
+import os
+import re
 import socket
+import stat
 from typing import Any
 
 from .action_result import outcome
@@ -14,6 +18,26 @@ from .config import Config
 def _daemon_base(cfg: Config) -> str:
     host = f"[{cfg.web_host}]" if ":" in cfg.web_host else cfg.web_host
     return f"http://{host}:{cfg.web_port}"
+
+
+def writer_options(args, cfg: Config) -> dict[str, str]:
+    """Read a host-bound call grant once. Never fall back to unscoped input."""
+    path = getattr(args, "writer_file", None)
+    if path is None:
+        return {}
+    if getattr(args, "direct", False) or getattr(args, "mock", False):
+        raise ValueError("A writer file is only valid with the daemon")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        mode = os.fstat(stream.fileno()).st_mode
+        if not stat.S_ISREG(mode) or (os.name != "nt" and mode & 0o077):
+            raise ValueError("Expected a private writer file")
+        data = stream.read(2049)
+    record = json.loads(data) if len(data) <= 2048 else None
+    if (not isinstance(record, dict) or record.get("daemon") != _daemon_base(cfg)
+            or not isinstance(record.get("writer"), str) or not re.fullmatch("[0-9a-f]{64}", record["writer"])):
+        raise ValueError("No valid grant for this daemon")
+    return {"writer": record["writer"]}
 
 
 def _exchange(
@@ -64,6 +88,11 @@ def _daemon_request(
     try:
         status, result = _exchange(host, cfg.web_port, cfg.web_api_token, path, payload, timeout, writer=writer)
         if status >= 500 and payload is not None:
+            # A 503 may include a confirmed prefix of a compound HID operation.
+            if (status == 503 and path == "/api/hid" and result.get("ok") is False
+                    and result.get("outcome_unknown") is True and result.get("outcome") == "outcome_unknown"
+                    and result.get("action") == payload.get("action")):
+                return result
             raise ValueError("Unconfirmed write")
         if status >= 400:
             return {**result, "ok": False, "error": result.get("error") or f"HTTP {status}"}
@@ -91,11 +120,18 @@ class MCPDaemon:
             raise ValueError("MCP requires hub serve on 127.0.0.1 and a valid WEB_PORT")
         self._port = cfg.web_port
         self._token = cfg.web_api_token
+        self._writer: str | None = None
+
+    def for_writer(self, token: str) -> MCPDaemon:
+        # Stateless HTTP calls may use this same adapter concurrently.
+        bound = copy.copy(self)
+        bound._writer = token
+        return bound
 
     def request(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         if path not in (self._POST if payload is not None else self._GET):
             raise ValueError("Unsupported daemon endpoint")
-        status, result = _exchange("127.0.0.1", self._port, self._token, path, payload, 10)
+        status, result = _exchange("127.0.0.1", self._port, self._token, path, payload, 10, writer=self._writer)
         if status >= 500:
             raise ValueError("Unexpected daemon status")
         if status != 200:

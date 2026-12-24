@@ -50,7 +50,7 @@ async function page(kvmFetch, runs = []) {
     document: {getElementById: get, createElement: element,
       addEventListener(name, cb) { listeners[name] = cb; }},
     addEventListener(name, cb) { listeners[name] = cb; },
-    location: {search: ''},
+    location: {search: '', hostname: '127.0.0.1'},
     URL: {
       createObjectURL(blob) { const url = 'blob:' + (++serial); urls.set(url, blob); return url; },
       revokeObjectURL(url) { urls.delete(url); },
@@ -111,6 +111,10 @@ async function manual(auto = true) {
         'X-Frame-Width':String(image.width), 'X-Frame-Height':String(image.height),
         'X-Control-Epoch':api.status.control_epoch, ...api.headers,
       };
+      if (opts.headers['X-Ticket-Pool'] === 'observer') {
+        delete headers['X-Frame-Id'];
+        headers['X-Frame-Read-Only'] = 'true';
+      }
       return {ok:true, headers:{get:key => headers[key] ?? null}, blob:async () => image};
     }
     const body = JSON.parse(opts.body);
@@ -121,6 +125,10 @@ async function manual(auto = true) {
     if (path === '/api/kvm/rearm') {
       api.recovery = body;
       return api.rearm ?? json({ok:false}, 403);
+    }
+    if (path === '/api/kvm/confirm-device') {
+      api.confirmation = body;
+      return json({ok:true, device_association:{operator_confirmed:true}});
     }
     assert.equal(path, '/api/kvm/input');
     api.inputs.push(body);
@@ -594,4 +602,90 @@ test('Escape triggers emergency stop and connection_states refines BLE/HFP badge
   }));
   assert.equal(p.get('b-ble').textContent, 'BLE HID: 未接开发板');
   assert.match(p.get('b-bt').textContent, /通话中/);
+});
+
+
+test('operator confirmation consumes only the displayed ticket and immediately clears the secret', async () => {
+  const p = await consolePage();
+  const key = 'a'.repeat(64);
+  p.get('confirm-device-key').value = key;
+  p.get('confirm-device').emit('click');
+  assert.equal(p.get('confirm-device-key').value, '');
+  await tick();
+  assert.deepEqual(p.api.confirmation, {operator_token:key, control_epoch:epoch, frame_id:'1'.padStart(32, '0')});
+  assert.equal(p.api.inputs.length, 0);
+  for (const id of ['call-log','log-box','confirm-note','kvm-note']) {
+    assert.ok(!p.get(id).textContent?.includes(key));
+  }
+  await p.ctx.hidAct({action:'enter'});
+  assert.equal(p.api.inputs[0].frame_id, '2'.padStart(32, '0'));
+});
+
+test('call ownership stays in the local page and is retired on emergency stop', async () => {
+  const p = await consolePage();
+  const token = '4'.repeat(64);
+  const original = p.ctx.fetch;
+  const requests = [];
+  p.ctx.fetch = async (path, options) => {
+    requests.push([path, options]);
+    if (path === '/api/call/start') {
+      p.api.status.control_epoch = epoch2;
+      return json({ok:true, call_id:'C', writer_token:token, control_epoch:epoch2});
+    }
+    if (path === '/api/status') return consoleStatus({}, {
+      control_epoch:epoch2, writer:{scope:'call', held_by_client:true}, audio:{call:{active:true}},
+    });
+    if (path === '/api/call/nudge') return json({ok:true});
+    return original(path, options);
+  };
+  p.get('call-brief').value = 'offline';
+  p.get('call-target').value = '';
+  p.get('call-channel').value = 'manual';
+  await p.ctx.startCall();
+  await tick();
+  await p.ctx.hidAct({action:'enter'});
+  p.get('nudge-input').value = 'offline';
+  await p.ctx.sendNudge();
+  await tick();
+  for (const path of ['/api/status', '/api/kvm/frame', '/api/kvm/input', '/api/call/nudge']) {
+    const headers = requests.find(([url]) => url === path)?.[1].headers;
+    assert.equal(headers?.['X-Writer-Token'], token, path);
+  }
+  for (const id of ['call-log', 'log-box', 'kvm-note']) assert.ok(!p.get(id).textContent?.includes(token));
+  await p.click('stop');
+  await p.ctx.callRequest('nudge', {text:'offline'});
+  assert.equal(requests.at(-1)[1].headers['X-Writer-Token'], undefined);
+  assert.equal(requests.find(([path]) => path === '/api/kvm/stop')[1].headers['X-Writer-Token'], undefined);
+});
+
+test('a new observation after an unknown write is possible even when Home is blocked', async () => {
+  const p = await manual(false);
+  p.api.status = {...p.api.status, needs_observation:true, ready:false};
+  await p.click('toggle');
+  assert.equal(p.api.serial, 1);
+  await p.click('home');
+  assert.deepEqual(p.api.inputs, []);
+  p.api.status = {...p.api.status, needs_observation:false, ready:true};
+  await p.refresh();
+  await p.click('home');
+  assert.equal(p.api.inputs.length, 1);
+});
+
+
+test('an observer keeps video without getting a ticket or mutating through the preview', async () => {
+  const p = await consolePage();
+  p.api.status.control_epoch = epoch2;
+  await p.poll(consoleStatus({}, {control_epoch:epoch2, ready:false, writer:{scope:'run', held_by_client:false},
+    job:{running:true}}));
+  await tick();
+  const frame = p.api.reads.filter(([path]) => path === '/api/kvm/frame').at(-1);
+  assert.equal(frame[1].headers['X-Ticket-Pool'], 'observer');
+  assert.equal(p.img().style.display, 'block');
+  assert.match(p.get('b-airplay').textContent, /只读/);
+  p.img().emit('pointerdown');
+  p.img().emit('pointerup');
+  await p.ctx.hidAct({action:'home'});
+  assert.equal(p.api.inputs.length, 0);
+  await p.click('stop');
+  assert.equal(p.api.stops.length, 1);
 });

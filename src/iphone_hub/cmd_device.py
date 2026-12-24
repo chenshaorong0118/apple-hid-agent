@@ -8,6 +8,7 @@ from typing import Any
 
 from .action_result import ControlDenied, outcome
 from .config import Config
+from .daemon_client import writer_options
 from .manual_control import migration_required
 from .request_schema import decode_object
 
@@ -39,13 +40,13 @@ def _ticket(headers) -> dict[str, str]:
     return {"control_epoch": headers["X-Control-Epoch"], "frame_id": headers["X-Frame-Id"]}
 
 
-def _observe(args: argparse.Namespace, cfg: Config, ctrl) -> int:
+def _observe(args: argparse.Namespace, cfg: Config, ctrl, auth: dict[str, str]) -> int:
     from . import cli
 
     if ctrl is not None:
         jpeg, headers = ctrl.manual.frame()
     else:
-        frame = cli._daemon_request(cfg, "/api/kvm/frame")
+        frame = cli._daemon_request(cfg, "/api/kvm/frame", **auth)
         if not frame or "jpeg" not in frame:
             return _report(frame)
         jpeg, headers = frame["jpeg"], frame["headers"]
@@ -73,6 +74,7 @@ def cmd_hid(args: argparse.Namespace, cfg: Config) -> int:
 
     ctrl = None
     try:
+        auth = writer_options(args, cfg)
         if args.direct and args.cmd != "observe" and not args.mock:
             return _report(outcome("input", "rejected", "Use hub observe --direct --output FILE, "
                                    "then send one JSON action with the displayed ticket on stdin."))
@@ -80,7 +82,7 @@ def cmd_hid(args: argparse.Namespace, cfg: Config) -> int:
             ctrl = cli.HubController(cfg, mock=args.mock)
             ctrl.device.claim()
         if args.cmd == "observe":
-            return _observe(args, cfg, ctrl)
+            return _observe(args, cfg, ctrl, auth)
         payload = cli._build_hid_payload(args)
         if args.mock:
             _, headers = ctrl.manual.frame()
@@ -91,12 +93,12 @@ def cmd_hid(args: argparse.Namespace, cfg: Config) -> int:
         payload["control_epoch"] = epoch
         if frame_id is not None:
             payload["frame_id"] = frame_id
-        status = cli._daemon_request(cfg, "/api/kvm/status")
+        status = cli._daemon_request(cfg, "/api/kvm/status", **auth)
         if not status or status.get("ok") is not True:
             return _report(status)
         if (status.get("control_capabilities") or {}).get("hid_version") != 2:
             return _report(outcome("input", "rejected", "Upgrade hub serve before sending ticketed input."))
-        result = cli._daemon_request(cfg, "/api/hid", payload=payload, timeout=8.0)
+        result = cli._daemon_request(cfg, "/api/hid", payload=payload, timeout=8.0, **auth)
         if result is not None and result.get("ok") is not False and (
                 result.get("action") != payload["action"] or result.get("outcome") != "sent"
                 or result.get("outcome_unknown") is not False):

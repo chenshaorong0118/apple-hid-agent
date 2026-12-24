@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
+import tempfile
 import time
+from contextlib import ExitStack
 from urllib.parse import urlencode
 
 from .cmd_agent import _new_entries
 from .config import Config
+from .daemon_client import writer_options
 
 
 def cmd_search(args: argparse.Namespace, cfg: Config) -> int:
@@ -36,7 +41,33 @@ def cmd_call(args: argparse.Namespace, cfg: Config) -> int:
         "wait_for_answer": not args.no_wait,
         "auto_dial": args.channel != "manual" and bool(args.target),
     }
-    res = cli._daemon_request(cfg, "/api/call/start", payload=payload, timeout=5.0)
+    path = getattr(args, "writer_file", None)
+    submitted = False
+    try:
+        with ExitStack() as stack:
+            output = None
+            if path is not None or args.detach:
+                # Claim a new private destination before doing anything on the phone.
+                if path is None:
+                    fd, path = tempfile.mkstemp(prefix="hub-call-", suffix=".json")
+                else:
+                    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+                output = stack.enter_context(os.fdopen(fd, "w", encoding="utf-8"))
+            submitted = True
+            res = cli._daemon_request(cfg, "/api/call/start", payload=payload, timeout=10.0)
+            writer = res.pop("writer_token", None) if res else None
+            if writer is not None and (not isinstance(writer, str) or not re.fullmatch("[0-9a-f]{64}", writer)):
+                raise ValueError
+            if res and res.get("ok") and output is not None:
+                if not writer:
+                    raise ValueError
+                json.dump({"daemon": cli._daemon_base(cfg), "writer": writer}, output)
+                print(f"[call] Private grant for --writer-file {path}", file=sys.stderr)
+    except (OSError, ValueError):
+        print("Cannot save call grant. Check the phone. Do not retry." if submitted else
+              "Choose a new private writer file. No call attempted.", file=sys.stderr)
+        return 1
+    auth = {"writer": writer} if writer else {}
     if res is None:
         print(f"Error: iphone-hub-web daemon is not running on {cli._daemon_base(cfg)}. Start it with `iphone-hub serve` or `systemctl --user start iphone-hub-web`.", file=sys.stderr)
         return 1
@@ -57,7 +88,7 @@ def cmd_call(args: argparse.Namespace, cfg: Config) -> int:
     try:
         while True:
             time.sleep(0.8)
-            au = cli._daemon_request(cfg, path, timeout=3.0)
+            au = cli._daemon_request(cfg, path, timeout=3.0, **auth)
             if not au:
                 if time.monotonic() - last_contact >= 15:
                     print("Daemon disconnected for 15 seconds", file=sys.stderr)
@@ -78,24 +109,37 @@ def cmd_call(args: argparse.Namespace, cfg: Config) -> int:
                 return 0 if call.get("state") == "ended" else 1
     except KeyboardInterrupt:
         print("\n[call] Stopping AI voice session...", file=sys.stderr)
-        cli._daemon_request(cfg, "/api/call/stop", payload={"call_id": call_id}, timeout=3.0)
+        cli._daemon_request(cfg, "/api/call/stop", payload={"call_id": call_id}, timeout=3.0, **auth)
         return 130
 
 
 def cmd_call_ctl(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
 
+    try:
+        auth = writer_options(args, cfg)
+    except (OSError, ValueError, RecursionError):
+        print("Check the private writer file and daemon address.", file=sys.stderr)
+        return 1
     if args.cmd == "hangup":
         if not getattr(args, "direct", False):
-            res = cli._daemon_request(cfg, "/api/call/hangup", payload={}, timeout=8.0)
+            if getattr(args, "confirm_device", False):
+                print("Confirm the device in the local Web console.", file=sys.stderr)
+                return 1
+            res = cli._daemon_request(cfg, "/api/call/hangup", payload={}, timeout=8.0, **auth)
             if res is None:
                 print("Daemon unreachable. No local action attempted.", file=sys.stderr)
                 return 1
             print(json.dumps(res, ensure_ascii=False))
             return 0 if res.get("ok") and (res.get("hangup") or {}).get("ok") else 1
+        if not getattr(args, "confirm_device", False):
+            print("Verify AirPlay, BLE and HFP on the same phone before --direct --confirm-device.", file=sys.stderr)
+            return 1
         ctrl = cli.HubController(cfg)
         try:
             ctrl.device.claim()
+            _, headers = ctrl.manual.frame()
+            ctrl.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
             res = ctrl.hangup_call_on_device(force=True)
             print(json.dumps(res, ensure_ascii=False))
             return 0 if res.get("ok") else 1
@@ -105,15 +149,17 @@ def cmd_call_ctl(args: argparse.Namespace, cfg: Config) -> int:
         finally:
             ctrl.close()
     if args.cmd == "call-stop":
-        res = cli._daemon_request(cfg, "/api/call/stop", payload={"hangup_device": bool(getattr(args, "hangup", False))}, timeout=8.0)
+        res = cli._daemon_request(cfg, "/api/call/stop", payload={"hangup_device": bool(getattr(args, "hangup", False))}, timeout=8.0, **auth)
     elif args.cmd == "nudge":
-        res = cli._daemon_request(cfg, "/api/call/nudge", payload={"text": args.text}, timeout=3.0)
+        res = cli._daemon_request(cfg, "/api/call/nudge", payload={"text": args.text}, timeout=3.0, **auth)
     elif args.cmd == "dtmf":
-        res = cli._daemon_request(cfg, "/api/call/dtmf", payload={"digits": args.digits}, timeout=3.0)
+        res = cli._daemon_request(cfg, "/api/call/dtmf", payload={"digits": args.digits}, timeout=3.0, **auth)
     else:
         return 1
     if res is None:
         print("Error: daemon unreachable", file=sys.stderr)
         return 1
     print(json.dumps(res, ensure_ascii=False))
+    if getattr(args, "hangup", False) and not (res.get("hangup") or {}).get("ok"):
+        return 1
     return 0 if res.get("ok") else 1

@@ -199,8 +199,10 @@ def test_run_transport_failure_fences_manual_and_legacy_entry_points(hub, method
     hub.cfg.auto_orient = True
     hub._hid.orient = int(method == "set_orient")
     previous = command(hub)
-    stamp = hub._screen.live_jpeg()
+    frame = hub._screen.grab()
+    stamp = frame.source
     with patch("iphone_hub.controller.make_backends", return_value=(brain, None, False)), \
+            patch.object(hub._screen, "grab", return_value=frame), \
             patch.object(hub._screen, "live_jpeg", return_value=stamp), \
             patch.object(hub._hid, method, side_effect=TimeoutError("sensitive")) as send:
         assert hub.start_run("offline", use_jev=False, safety_confirm=False)["ok"]
@@ -217,3 +219,56 @@ def test_run_transport_failure_fences_manual_and_legacy_entry_points(hub, method
             hub.manual.frame()
     assert hub.manual.execute(command(hub))["ok"]
     assert hub._hid.history == ["key enter"]
+
+
+@pytest.mark.parametrize("case", ["same", "reconnect", "revoked", "stop", "expired"])
+def test_final_serial_check_covers_reconnect_and_ownership_changes(hub, case):
+    # The driver is real. Both serial endpoints and every exchange are synthetic.
+    from iphone_hub.task_device import TaskDevice
+
+    with patch("iphone_hub.hid.serial.Serial", side_effect=[Mock(), Mock()]), patch("iphone_hub.hid.time.sleep"):
+        driver = SerialHID("inert")
+        ctrl = HubController(Config(), hid=driver, screen=hub._screen, mock=True)
+        with ctrl._job_lock:
+            owner = ctrl.writers.claim_locked("run")
+        client = TaskDevice(ctrl, owner)
+        current = client.grab()
+        observed = []
+
+        def exchange(line, _):
+            observed.append(line)
+            return HIDResult(True, line, "[STATUS] conn=1 enc=1 orient=0" if line == "s" else "[OK]", 1)
+
+        def enter_driver(*args):
+            if case == "reconnect":
+                driver.ser.is_open = False
+            elif case == "stop":
+                ctrl.manual.stop()
+            elif case == "revoked":
+                with ctrl._job_lock:
+                    ctrl.writers.release_locked(owner)
+            elif case == "expired":
+                owner.deadline = 0
+            return SerialHID.tap(driver, *args)
+
+        try:
+            with patch.object(driver, "_send_once", side_effect=exchange), patch.object(driver, "tap", enter_driver):
+                assert not driver.home().ok  # no submission outside the gate
+                result = client.submit("tap", (10, 20), current, lambda: None)
+            assert result["outcome"] == ("sent" if case == "same" else "rejected")
+            assert len([line for line in observed if line != "s"]) == int(case == "same")
+            if case == "reconnect":
+                assert observed == ["s", "s"] and owner.revoked.is_set()
+        finally:
+            ctrl.close()
+
+
+def test_unknown_rotates_even_the_unframed_wake_permission(hub):
+    before = hub.manual.epoch
+    with patch.object(hub._hid, "tap", side_effect=TimeoutError):
+        result = hub.manual.execute({**command(hub, "tap"), "x": 3, "y": 4})
+    assert result["outcome_unknown"] and hub.manual.epoch != before
+    hub.manual.frame()  # A different observer may clear the fence, never restore old Home.
+    with pytest.raises(ControlDenied):
+        hub.manual.execute(dict(action="home", control_epoch=before))
+    assert not hub._hid.history

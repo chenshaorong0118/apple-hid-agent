@@ -85,6 +85,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_cs.add_argument("--hangup", action="store_true", help="Also request one verified hangup attempt")
     p_hu = sub.add_parser("hangup", help="Locate and verify a hangup control on iPhone/iPad")
     p_hu.add_argument("--direct", action="store_true", help="Use an exclusive local device session")
+    p_hu.add_argument("--confirm-device", action="store_true", default=argparse.SUPPRESS,
+                      help="With --direct, attest AirPlay, BLE and HFP all belong to the intended phone")
     p_ndg = sub.add_parser("nudge", help="Send a mid-call Whisper Nudge to the live AI voice session")
     p_ndg.add_argument("text")
     p_dtmf = sub.add_parser("dtmf", help="Send DTMF keypad tones into the active Bluetooth HFP call")
@@ -135,7 +137,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_or.add_argument("--mock", action="store_true")
     p_or.add_argument("--direct", action="store_true")
 
-    for name in ("home", "back", "clear", "tap", "swipe", "type", "key", "orient"):
+    p_call.add_argument("--writer-file", default=argparse.SUPPRESS, metavar="NEWFILE",
+                        help="Save the private call grant for a second local command")
+    actions = ("home", "back", "clear", "tap", "swipe", "type", "key", "orient")
+    for name in (*actions, "observe", "status", "call-stop", "hangup", "nudge", "dtmf"):
+        sub.choices[name].add_argument("--writer-file", default=argparse.SUPPRESS, metavar="FILE",
+                                       help="Use the grant from hub call for this request")
+    for name in actions:
         command = sub.choices[name]
         command.add_argument("--control-epoch", default=argparse.SUPPRESS, help="Epoch returned by hub observe")
         command.add_argument("--frame-id", default=argparse.SUPPRESS, help="Original ticket from hub observe")

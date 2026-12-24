@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .action_result import outcome
 from .voice import VoiceCallSession
+from .writer_lease import as_writer
 
 if TYPE_CHECKING:
     from .controller import HubController
@@ -19,12 +20,36 @@ def _voice_write(method: Callable) -> Callable:
     def guarded(self: HubController, *args: Any, **kwargs: Any) -> dict[str, Any]:
         from . import controller
 
+        starting = method.__name__ == "start_call"
+        stopping = method.__name__ == "stop_call"
+        signal_only = stopping and not kwargs.get("hangup_device", False)
+        owner = None
+        created = False
+        result = {}
         try:
-            stopping = method.__name__ == "stop_call" and not kwargs.get("hangup_device", False)
-            with self.lease.mutation(stopping=stopping):
-                return method(self, *args, **kwargs)
+            with self._job_lock:
+                self.lease.check_locked()
+                if starting or (stopping and not signal_only and self.writers.active is None):
+                    owner = self.writers.claim_locked("call")
+                    created = True
+                elif not (signal_only and self.manual.inhibited.is_set()):
+                    owner = self.writers.check_locked(voice=True)
+                    if owner is None and not stopping:
+                        raise controller.ControlDenied("No active call writer")
+            with as_writer(owner), self.lease.mutation(stopping=signal_only, voice=True):
+                result = method(self, *args, **kwargs)
+                if starting and result["ok"]:
+                    return {**result, "writer_token": owner.token, "control_epoch": owner.epoch}
+                return result
         except controller.LeaseDenied as exc:
             return {"ok": False, "read_only": True, "error": str(exc)}
+        except controller.ControlDenied as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            stopped_here = stopping and owner is not None and owner.stopping_thread is threading.current_thread()
+            if owner is not None and ((created and not result.get("ok")) or (stopping and created) or stopped_here):
+                with self._job_lock:
+                    self.writers.release_locked(owner)
     return guarded
 
 
@@ -50,7 +75,8 @@ class ControllerCall:
             if active and isinstance(bridge, controller.PipeWireAudioBridge) and bridge.disconnected:
                 owner.disconnect_hfp()
         with self._call_lock:
-            if not self._mock_audio and owner is not self._call:
+            stale = not self._mock_audio and owner is not self._call
+            if stale:
                 # A delayed poll belongs to a different call. Keep the host
                 # diagnostics, never attribute its phone/route to the new owner.
                 base = {**base, "hfp_link_ready": None,
@@ -62,6 +88,11 @@ class ControllerCall:
             call_evs = list(self._call_events)[-40:]
             if call_id is not None and call_id != call_snap.get("call_id"):
                 call_snap, call_evs = self._call_history.get(call_id, ({}, []))
+            bt = base.get("bluetooth") or {}
+            if not self._mock_audio and not stale and "selected_address" in bt:
+                self.links.hfp({"selected_address": bt["selected_address"], "hfp_link_ready": base.get("hfp_link_ready"),
+                                "route_conflict": (base.get("pipewire") or {}).get("route_conflict"),
+                                "pipewire_ok": (base.get("pipewire") or {}).get("ok", True)})
         base["voice_config"] = {
             "model": self.cfg.voice_model,
             "voice": self.cfg.voice_name,
@@ -136,7 +167,13 @@ class ControllerCall:
     ) -> dict[str, Any]:
         from . import controller
 
-        call_epoch = self.manual.epoch
+        with self._job_lock:
+            writer = self.writers.check_locked(voice=True)
+            if writer is None:
+                return {"ok": False, "error": "Control stopped"}
+            call_epoch = writer.epoch
+            if not self.mock and auto_dial and target.strip() and channel.strip().lower() != "manual":
+                self.links.require_locked()
         brief = brief.strip()
         if not brief:
             return {"ok": False, "error": "请填写通话任务说明 (brief)"}
@@ -171,12 +208,24 @@ class ControllerCall:
                 if ev.get("event") == "hfp_disconnected" and self._dial_run_id is not None:
                     self.stop_run(owner=(session.call_id, self._dial_run_id))
                     self._dial_run_id = None
+                if ev.get("event") == "bt_route" and "selected_address" in ev:
+                    self.links.hfp(ev)
+                if ev.get("event") == "hfp_disconnected":
+                    self.links.hfp({})
+                    with self._job_lock:
+                        self.writers.release_locked(writer)
                 self._call_events.append(ev)
+
+        def _closed() -> None:
+            with self._job_lock:
+                if not writer.stopping:
+                    self.writers.release_locked(writer, interrupt=self._run_owner is writer)
 
         # An old asynchronous farewell must not hang up a new call or outlive manual stop.
         def _on_ai_end(_summary: str) -> None:
             if not self.mock and vcfg.audio_mode == "bluetooth" and session.end_reason != "hfp_disconnected":
-                res = self.hangup_call_on_device(force=False, epoch=call_epoch, owner=session)
+                with as_writer(writer):
+                    res = self.hangup_call_on_device(force=False, epoch=call_epoch, owner=session)
                 _on_call_ev({"event": "auto_hangup", "ts": round(controller.time.time(), 3), **res})
 
         def _check_ui_answered() -> str | None:
@@ -218,6 +267,10 @@ class ControllerCall:
                     self._call_events.clear()
                     self.audio = audio
                     self._call = self._starting_call = session
+                    writer.session = session
+                    session.writer_revoked = writer.revoked
+                    session.writer_ready = lambda: self.writers.voice_ready(writer)
+                    session.on_closed = _closed
                     self._dial_run_id = None
         if error:
             self._request_voice_stop(session, "start_failed")
@@ -285,6 +338,14 @@ class ControllerCall:
             if call_id is not None and (owner is None or owner.call_id != call_id
                                         or (owner is not self._starting_call and not owner.snapshot()["active"])):
                 return {"ok": False, "message": "Call no longer current"}
+            with self._job_lock:
+                if self.writers.active is not None:
+                    writer = self.writers.check_locked(voice=True)
+                    if writer.session is not None and writer.session is not owner:
+                        return {"ok": False, "message": "Call no longer current"}
+                    if writer.stopping:
+                        return {"ok": False, "message": "Call already stopping"}
+                    writer.stopping_thread = threading.current_thread()
             call_id = owner.call_id if owner is not None else None
             if owner is not None:
                 if owner is self._starting_call:
@@ -333,18 +394,24 @@ class ControllerCall:
         """
         from . import controller
 
-        audio = self.audio
+        with self._job_lock:
+            writer = self.writers.check_locked()
+            bridge = self.audio
+            audio = bridge if writer and writer.session is not None else self._idle_audio
         selected_address = None
         if owner is None:
             owner = self._call
 
         def _current() -> bool:
-            return epoch == self.manual.epoch and owner is self._call and audio is self.audio
+            return epoch == self.manual.epoch and owner is self._call and bridge is self.audio
 
         def _call_state(*, confirming: bool = False) -> str | None:
             nonlocal selected_address
             try:
                 pw = audio.inspect_hfp()
+                if not _current():
+                    return None
+                self.links.hfp(pw)
                 if (not _current() or pw.get("pipewire_ok") is not True
                         or pw.get("hfp_link_ready", True) is not True or pw.get("route_conflict")):
                     return None
@@ -372,14 +439,10 @@ class ControllerCall:
             initial = _call_state()
             if initial is None:
                 return {"ok": False, "hung_up": None, "error": "PipeWire call state unknown", "attempts": []}
-            if initial == "ended" and not force:
-                return {"ok": True, "already_ended": True, "attempts": []}
+            if initial == "ended":
+                return {"ok": True, "hung_up": True, "already_ended": True, "attempts": []}
 
         attempts: list[dict[str, Any]] = []
-        try:
-            hid = self._get_hid()
-        except Exception:
-            return {"ok": False, "error": "HID unavailable for hangup tap", "attempts": attempts}
 
         def _visual_release(after_ns: int, deadline: float) -> bool | None:
             # The phone may redraw before the HID ACK arrives. Only after success,
@@ -443,95 +506,99 @@ class ControllerCall:
             frame = self._screen.grab(target_width=self.cfg.screen_width)
             if frame is None:
                 return _stop("No AirPlay frame")
+            ticket = self.manual.hangup_ticket(frame.source)
         except Exception as exc:
             return _stop(str(exc))
 
         def _tap(stage: str, spot: tuple[int, int]) -> dict[str, Any]:
-            # OCR and HFP verification can take seconds. Never apply a fallback to
-            # an unavailable screen, a different call UI, or after an ambiguous tap.
+            def still_present(sample) -> bool:
+                if not _current():
+                    return False
+                if self.mock:
+                    return True
+                image = controller.cv2.imdecode(controller.np.frombuffer(sample.raw, controller.np.uint8),
+                                                controller.cv2.IMREAD_COLOR)
+                if image is None:
+                    return False
+                current = controller.resize_to_width(image, self.cfg.screen_width)
+                if frame.bgr.shape != current.shape or controller.frames_changed(frame.bgr, current, threshold=12)[0]:
+                    return False
+                if stage == "red_button":
+                    target = controller._dependency("find_red_hangup_button")(current)
+                else:
+                    tree = self._get_tree_builder().build(current, use_cache=False)
+                    _, pairs = tree.find_text_elements(stage.removeprefix("ocr:"))
+                    target = next(((e.cx, max(660, e.cy - 55)) for e, _ in pairs if e.cy >= 650), None)
+                return bool(target and all(abs(a - b) <= 10 for a, b in zip(target, spot)) and _current())
+
             try:
                 if not self.mock:
                     state = _call_state()
-                    if state is None or (attempts and state == "no_duplex"):
+                    if state is None:
                         return _stop("PipeWire call state unknown")
-                    if initial != "ended" and state == "ended":
+                    if state == "ended":
                         return {"ok": True, "hung_up": True, "already_ended": True, "attempts": attempts}
-                current = self._screen.grab(target_width=self.cfg.screen_width)
-                if (frame.bgr.shape != current.bgr.shape or
-                        controller.frames_changed(frame.bgr, current.bgr, threshold=12)[0]):
-                    return _stop("Call screen changed; hangup not confirmed")
-                if not self.mock and state == "no_duplex":
-                    # Global MAD alone can miss a vanished button on an otherwise static UI.
-                    if stage == "red_button":
-                        target = controller._dependency("find_red_hangup_button")(current.bgr)
-                    else:
-                        tree = self._get_tree_builder().build(current.bgr, use_cache=False)
-                        _, pairs = tree.find_text_elements(stage.removeprefix("ocr:"))
-                        target = next(((e.cx, max(660, e.cy - 55)) for e, _ in pairs if e.cy >= 650), None)
-                    if target is None or any(abs(a - b) > 10 for a, b in zip(target, spot)):
-                        return _stop("Hangup target disappeared or moved; tap withheld")
                 controller.require_live_screen(self._screen, generation)
-            except Exception as exc:
+                after_ns, res = self.manual.verified_tap(ticket, spot, still_present)
+            except controller.ControlDenied as exc:
                 return _stop(str(exc))
-            if not _current():
-                return _stop("Control stopped or call replaced; tap withheld")
-            after_ns = max(int(controller.time.time_ns()), int(current.captured_at * 1e9))
-            res = self.manual.dispatch(hid, "tap", spot)
+            except Exception:
+                return _stop("Cannot verify hangup target; tap withheld")
             attempts.append({"stage": stage, "spot": spot, **res})
             if not res["ok"]:
                 return _stop("Hangup tap not confirmed; no further taps")
-            ended = _wait_hangup(after_ns)
+            try:
+                ended = _wait_hangup(after_ns)
+            except Exception:
+                return _stop("Hangup tap acknowledged. Observation unavailable.")
             if ended is None or not _current():
                 return _stop("Hangup not confirmed; no further taps")
             return {"ok": ended, "hung_up": ended, "stage": stage, "attempts": attempts}
 
-        result = None
+
         red_spot = controller._dependency("find_red_hangup_button")(frame.bgr)
         if red_spot is not None:
             return _tap("red_button", red_spot)
 
         try:
             tree = self._get_tree_builder().build(frame.bgr)
-        except Exception as exc:
-            return _stop(f"Hangup OCR failed: {exc}")
+        except Exception:
+            return _stop("Hangup OCR unavailable")
         for lbl in controller._HANGUP_LABELS:
             status, pairs = tree.find_text_elements(lbl)
             hits = [e for e, _ in pairs if e.cy >= 650] if status != "none" else []
             if hits:
                 elem = hits[0]
-                result = _tap(f"ocr:{lbl}", (elem.cx, max(660, elem.cy - 55)))
-                if result["hung_up"] is not False:
-                    return result
-                break
+                return _tap(f"ocr:{lbl}", (elem.cx, max(660, elem.cy - 55)))
         if self.mock:
             return _tap("fallback_center_500_840", (500, 840))
-        if result is not None:
-            return {**result, "error": "Call still active; no blind fallback"}
+
         return _stop("No hangup control detected; hangup not confirmed")
+
+    def _voice_session(self) -> VoiceCallSession:
+        from . import controller
+
+        # No blocking third-party callback under the call or admission lock.
+        with self._call_lock, self._job_lock:
+            writer = self.writers.check_locked(voice=True)
+            if writer is None or writer.stopping or self._call is None or writer.session is not self._call:
+                raise controller.ControlDenied("No active call")
+            return self._call
 
     @_voice_write
     def open_call_gate(self) -> dict[str, Any]:
-        with self._call_lock:
-            if self._call is None:
-                return {"ok": False, "error": "No active call"}
-            ok = self._call.open_gate_now("manual")
-            return {"ok": ok, "call_id": self._call.call_id}
+        session = self._voice_session()
+        return {"ok": session.open_gate_now("manual"), "call_id": session.call_id}
 
     @_voice_write
     def nudge_call(self, text: str) -> dict[str, Any]:
-        with self._call_lock:
-            if self._call is None:
-                return {"ok": False, "error": "No active call"}
-            ok = self._call.nudge(text)
-            return {"ok": ok, "call_id": self._call.call_id}
+        session = self._voice_session()
+        return {"ok": session.nudge(text), "call_id": session.call_id}
 
     @_voice_write
     def dtmf_call(self, digits: str) -> dict[str, Any]:
-        with self._call_lock:
-            if self._call is None:
-                return {"ok": False, "error": "No active call"}
-            ok = self._call.send_dtmf(digits)
-            return {"ok": ok, "call_id": self._call.call_id, "digits": digits}
+        session = self._voice_session()
+        return {"ok": session.send_dtmf(digits), "call_id": session.call_id}
 
     def test_web_search(self, query: str) -> dict[str, Any]:
         from . import controller

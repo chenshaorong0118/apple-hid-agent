@@ -1,7 +1,8 @@
 import base64
 import json
 import time
-from unittest.mock import MagicMock
+import threading
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -78,52 +79,92 @@ def test_transition(tmp_path, monkeypatch):
     assert status == "done" and not sent and retries[0]["cause"] == "Page changed"
 
 
-def test_drift_check_preserves_model_ticket(monkeypatch):
-    from iphone_hub import live_device
-    monkeypatch.setattr(live_device.UxPlayScreen, "__init__", lambda *a, **k: None)
-    jpeg = MockScreen().grab().jpeg
-    invoke = MagicMock(side_effect=[
-        (dict(ok=True, control_epoch="a"), None),
-        (dict(ok=True, control_epoch="a", frame_id="frame-A", age_ms=10), jpeg),
-        (dict(ok=True, control_epoch="a", frame_id="frame-B", age_ms=5), jpeg),
-        (dict(ok=False), None)])
-    monkeypatch.setattr(live_device, "invoke", invoke)
-    device = live_device.LiveDevice(Config(vision_backend="live"))
-    device.status = lambda: dict(airplay_connected=True, has_frame=True)
+@pytest.fixture
+def remote(tmp_path):
+    from iphone_hub.controller import HubController
+    from iphone_hub.live_device import LiveDevice
+    from iphone_hub.screen import UxPlayScreen
+    from iphone_hub.server import create_server
+
+    cfg = Config(vision_backend="live", web_api_token="offline", runs_dir=tmp_path)
+    screen = MockScreen.__new__(MockScreen)
+    screen._full = np.full((300, 150, 3), 123, np.uint8)
+    hub = HubController(cfg, mock=True, screen=screen, hid=MockHID())
+    with create_server(hub, port=0) as server, patch.object(UxPlayScreen, "__init__", side_effect=AssertionError):
+        cfg.web_port = server.server_port
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            device = LiveDevice(cfg)
+            assert not isinstance(device, UxPlayScreen)
+            try:
+                yield device, hub
+            finally:
+                device.close()
+                assert hub.writers.active is None
+        finally:
+            server.shutdown()
+            thread.join(2)
+            hub.close()
+
+
+def test_drift_check_preserves_model_ticket(remote):
+    device, hub = remote
     loop = AgentLoop(device, device, MagicMock(), None, MagicMock(), LoopConfig(use_ocr=False))
     frame = device.grab()
     loop._check_input(frame)
-    assert not device.tap(100, 200).ok
-    assert invoke.call_args.args[-1]["frame_id"] == "frame-A"
+    assert len(hub.manual._tickets) == 2
+    assert device.ticket == frame.source.frame_id
+    assert not hub.execute_hid({"action": "home", "control_epoch": device.epoch})["ok"]
+    with patch.object(hub.manual, "execute", wraps=hub.manual.execute) as execute:
+        assert loop._write("tap", (100, 200), frame)
+        assert execute.call_args.args[0]["frame_id"] == frame.source.frame_id
     with pytest.raises(ScreenUnavailable, match="Missing checked frame"):
         device.tap(100, 200)
+    assert hub._hid.history == ["tap 100 200 45"]
 
 
-def test_device_ticket(monkeypatch):
-    from iphone_hub import live_device
-    cfg = Config(vision_backend="live")
-    monkeypatch.setattr(live_device.UxPlayScreen, "__init__", lambda *a, **k: None)
-    frame = MockScreen().grab()
-    invoke = MagicMock(side_effect=[
-        (dict(ok=True, control_epoch="a"), None),
-        (dict(ok=True, control_epoch="a", frame_id="checked", age_ms=10), frame.jpeg),
-        (dict(ok=True), None),
-        (dict(ok=True, control_epoch="a", frame_id="next", age_ms=10), frame.jpeg),
-        (dict(ok=True, outcome_unknown=True), None),
-        (dict(ok=True, control_epoch="b"), frame.jpeg)])
-    monkeypatch.setattr(live_device, "invoke", invoke)
-    device = live_device.LiveDevice(cfg)
-    device.grab()
+def test_device_ticket(remote):
+    device, hub = remote
+    frame = device.grab()
     assert device.tap(100, 200).ok
-    assert invoke.call_args.args[-1] == dict(x=100, y=200, frame_id="checked", control_epoch="a")
     with pytest.raises(ScreenUnavailable):
         device.tap(100, 200)
-    device.grab()
-    result = device.home()
-    assert not result.ok and result.outcome_unknown
-    assert invoke.call_args.args[-1] == dict(control_epoch="a")
+    assert not device.submit("tap", (10, 10), frame, lambda: None)["ok"]
+    with patch.object(hub._hid, "home", side_effect=TimeoutError("private")) as home:
+        device.grab()
+        result = device.home()
+        assert not result.ok and result.outcome_unknown
+        home.assert_called_once()
     with pytest.raises(ScreenUnavailable):
         device.grab()
+    assert hub.manual._needs_observation
+
+
+def test_remote_lost_response_never_replays_even_if_server_saw_ack(remote):
+    device, hub = remote
+    device.grab()
+    request = device._request
+
+    def lost(path, payload):
+        assert request(path, payload)["ok"]
+        return {}
+
+    with patch.object(device, "_request", side_effect=lost):
+        assert device.tap(10, 20).outcome_unknown
+        with pytest.raises(ScreenUnavailable):
+            device.grab()
+    assert hub._hid.history == ["tap 10 20 45"]
+
+
+def test_remote_fast_settle_uses_original_producer_stamp_and_no_local_screen(remote):
+    device, hub = remote
+    first = device.grab()
+    after = device.wait_fast(timeout_s=1, target_width=120, after_ns=first.source.mtime_ns)
+    assert after.source.mtime_ns > first.source.mtime_ns
+    assert after.source.frame_id != first.source.frame_id
+    assert device.submit("tap", (22, 55), after, lambda: None)["ok"]
+    assert hub._hid.history == ["tap 22 55 45"]
 
 
 def test_no_repeated_text_after_reconnect(tmp_path, monkeypatch):
@@ -285,13 +326,13 @@ def test_precise_list_scroll(dy, expected):
     from iphone_hub.live_device import LiveDevice
     device = LiveDevice.__new__(LiveDevice)
     device.precise_scroll = True
-    device._input = MagicMock()
-    device.swipe(500, 600, 500, 600+dy)
-    args = device._input.call_args.kwargs
+    args = dict(x1=500, y1=600, x2=500, y2=600+dy)
+    device._limit_scroll(args)
     assert args["y2"] - args["y1"] == expected
     assert args["ms"] == max(280, abs(expected)*2)
-    device.swipe(120, 500, 900, 500)
-    assert device._input.call_args.kwargs["x2"] == 900
+    args = dict(x1=120, y1=500, x2=900, y2=500)
+    device._limit_scroll(args)
+    assert args["x2"] == 900
 
 
 def test_audio_grace_is_bounded_and_reconnects_on_new_image(monkeypatch):

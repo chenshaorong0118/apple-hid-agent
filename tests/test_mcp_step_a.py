@@ -96,6 +96,8 @@ def test_read_only_requires_both_explicit_grant_and_holder_credential(daemon):
             data = result.structured_content
             assert data["ok"] and data["reason"] == "unchanged"
             assert data["pages"] == data["swipes"] == len(daemon._hid.history) == 1
+            assert data["outcome"] == "sent" and data["observation"] == "ready" and not data["partial"]
+            assert [step["action"] for step in data["steps"]] == ["swipe"]
             assert len(result.content) == 2 and data["final"]["index"] == 0
             assert data["final"]["frame_id"] != current["frame_id"]
             assert grant["lease_id"] not in result.model_dump_json()

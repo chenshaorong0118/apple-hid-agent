@@ -105,6 +105,8 @@ async def run(args):
             if input("Unofficial client sends live audio + video and acts on the phone. Type YES > ").strip() != "YES":
                 return
 
+        await hub.status()
+        await stack.enter_async_context(hub.writer())
         initial = await hub.status()
         if (
             not initial["ready"]

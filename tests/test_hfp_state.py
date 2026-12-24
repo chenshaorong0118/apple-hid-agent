@@ -218,6 +218,11 @@ def test_duplex_does_not_mean_answer_and_lost_route_fences_pcm_and_late_ui(tmp_p
 
 def test_controller_disconnect_aborts_only_owned_dial_and_cannot_hang_up_new_session(tmp_path, native):
     hub = HubController(Config(openai_api_key="offline", runs_dir=tmp_path), screen=MockScreen(), hid=MockHID())
+    def confirm():
+        _, headers = hub.manual.frame()
+        hub.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
+
+    confirm()
     with patch.object(VoiceCallSession, "start"), patch.object(hub, "start_run", return_value={"ok": True, "run_id": "run"}) as dial, \
             patch.object(hub, "stop_run") as stop, patch.object(hub, "hangup_call_on_device") as hangup:
         assert hub.start_call(brief="offline", target="offline")["ok"]
@@ -230,6 +235,7 @@ def test_controller_disconnect_aborts_only_owned_dial_and_cannot_hang_up_new_ses
         assert old.end_reason == "hfp_disconnected" and not hub._dial_run_id
         native["gateway"] = gateways(MAC)
         old.state = "ended"
+        confirm()
         assert hub.start_call(brief="new", target="new")["ok"]
         old._emit("hfp_disconnected")
         assert hub._dial_run_id == "run" and stop.call_count == 1 and dial.call_count == 2

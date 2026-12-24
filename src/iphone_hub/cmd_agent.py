@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 from .backends import make_backends
 from .config import Config
+from .task_device import TaskDevice
 
 
 def _new_entries(entries, last_seq):
@@ -104,7 +105,9 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
         ctrl = cli.HubController(cfg, mock=args.mock, screen=screen)
         try:
             ctrl.device.claim()
-            hid, screen = ctrl._get_hid(), ctrl._screen
+            with ctrl._job_lock:
+                owner = ctrl.writers.claim_locked("run")
+            hid = screen = TaskDevice(ctrl, owner)
         except (OSError, RuntimeError) as exc:
             ctrl.close()
             print(str(exc), file=sys.stderr)
@@ -152,7 +155,6 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             ),
             jev=jev,
             confirm_fn=(lambda *_: False) if via_mcp else None,
-            on_unknown=ctrl.manual.mark_unknown if ctrl else None,
         )
         summary = loop.run(args.goal)
         print(json.dumps(summary, ensure_ascii=False, indent=2))

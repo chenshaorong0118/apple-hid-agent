@@ -37,8 +37,14 @@ MCP 客户端（如启用 `use_structured_content=True` 的 OpenAI Agents SDK）
 | --- | --- |
 | `phone_screen`、`phone_status` | 返回有效屏幕和最小设备状态；`phone_status` 不返回通话转录、密钥或输入原文。 |
 | `phone_tap`、`phone_swipe`、`phone_multitouch`、`phone_type`、`phone_home` | 单次物理操作。坐标是整数 0–1000。多点仅支持当前固件现有的双指捏合，不提供任意五指轨迹。屏幕相关动作需新鲜画面凭据。 |
-| `phone_call_start`、`phone_call_nudge`、`phone_call_status`、`phone_call_hangup` | 接管现有语音会话、不启动规划器代拨。模型语音路径仍需原有 Key。挂断报告以原生挂断结果为准；找不到可靠挂断控件就不盲点。 |
+| `phone_call_start`、`phone_call_nudge`、`phone_call_status`、`phone_call_hangup` | 为手动通话启动语音会话，不启动规划器代拨。语音仍需原有 Key。挂断需要本地人工确认同机，找不到可靠挂断控件就停止。 |
 | `phone_stop` | 停止受管操作与 AI 通话，不等价于结束手机系统通话。 |
+
+### 通话期间的控制权
+
+`phone_call_start` 成功返回私有的 `call_lease_id`。需要同一通话的写权限时，每次调用 `phone_screen`、`phone_status`、手势、输入、`phone_home`、`phone_read_list`、`phone_call_nudge` 或 `phone_call_hangup` 都传入它。挂断会先停止语音，设备结果看 `hung_up`，为 `null` 时不要重试。会话结束、换代或急停后旧凭据作废。仅在当前任务内存中保存，不要写入设备笔记、脚本、日志或网址。
+
+这与 `phone_lease` 的只读检查授权分开。MCP 无权确认同机、解除急停或申请独立的屏幕写权限。使用本地控制台核对投屏、BLE 和 HFP，详见[通话控制权和凭据](control-api.md#call-ownership)。其他客户端可以看只读预览或急停。
 
 `phone_screen` 和 `/api/kvm/frame` 签发的 `frame_id` 最长有效 15 秒，仍为单次票据，消费或急停等事件可提前作废。动作发出前，服务端独立检查当前最新画面是否仍在 3 秒内、可用且与出票时同一投屏代次、相同尺寸。相同页面的 VFR 新帧不会延长原票据的时限。
 

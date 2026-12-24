@@ -135,7 +135,7 @@ def test_web_kvm_without_model_key(hub):
         assert set(data) == {"ok", "screen", "busy", "ready", "ble_connected", "control_epoch",
                              "stopped", "abort_inflight", "needs_observation", "control_capabilities"}
         assert data["stopped"] is False and data["abort_inflight"] is False
-        assert set(data["screen"]) == {"ready", "connected", "age_ms", "generation"}
+        assert set(data["screen"]) == {"ready", "connected", "age_ms", "generation", "state"}
         for action in [
             dict(action="tap", x=0, y=1000),
             dict(action="swipe", x1=100, y1=300, x2=900, y2=500, ms=350),
@@ -654,3 +654,98 @@ def test_all_post_routes_check_origin_auth_and_types(hub):
                 assert request(endpoint, body, **auth)[0] == 400
             assert request(endpoint, b"", **auth, **{"Content-Length": "17000"})[0] == 400
         assert not hub._hid.history and not hub._job_state["running"] and hub._call is None
+
+
+def test_operator_confirms_only_the_live_displayed_set_of_connections(hub):
+    from iphone_hub.daemon_client import MCPDaemon
+
+    phone = {"pipewire_ok": True, "hfp_link_ready": True, "selected_address": "phone"}
+    hub.cfg.web_api_token = "web-only"
+    auth = {"Authorization": "Bearer web-only"}
+    path = "/api/kvm/confirm-device"
+    with serving(hub, operator=True) as (request, key), patch.object(hub.audio, "inspect_hfp", return_value=phone):
+        secret = key.read_text().strip()
+        original = ticket(request("/api/kvm/frame", **auth)[1])
+        payload = {**original, "operator_token": secret}
+        assert not request("/api/status", **auth)[2]["device_association"]["operator_confirmed"]
+        assert request(path, {**original, "operator_token": "web-only"}, **auth)[0] == 403
+        assert request(path, original, **auth)[0] == 403
+        with pytest.raises(ValueError):
+            MCPDaemon(hub.cfg).request(path, payload)
+        with pytest.raises(ValueError):
+            MCPDaemon(hub.cfg).request("/api/kvm/writer", {})
+        hub._screen._full.fill(67)
+        assert request(path, payload, **auth)[0] == 409
+        payload.update(ticket(request("/api/kvm/frame", **auth)[1]))
+        status, _, answer = request(path, payload, **auth)
+        assert status == 200 and answer["device_association"]["operator_confirmed"]
+        assert secret not in str(answer) and not hub._hid.history
+        assert request(path, payload, **auth)[0] == 409  # spent observation
+        assert request("/api/status", **auth)[2]["device_association"]["operator_confirmed"]
+        stopped = request("/api/kvm/stop", {}, **auth)[2]
+        assert not request("/api/status", **auth)[2]["device_association"]["operator_confirmed"]
+        assert request("/api/kvm/rearm", {"control_epoch": stopped["control_epoch"],
+                                         "operator_token": secret}, **auth)[0] == 200
+        assert not request("/api/status", **auth)[2]["device_association"]["operator_confirmed"]
+        assert not hub._hid.history
+
+
+def test_observer_gets_jpeg_without_permission_or_writer_interference(hub):
+    with serving(hub) as request:
+        epoch = hub.manual.epoch
+        grant = request("/api/kvm/writer", {"operation": "acquire", "control_epoch": epoch})[2]
+        auth = {"X-Writer-Token": grant["writer_token"]}
+        holder = ticket(request("/api/kvm/frame", **auth)[1])
+        assert request("/api/kvm/frame")[0] == 409
+        status, headers, jpeg = request("/api/kvm/frame", **{"X-Ticket-Pool": "observer"})
+        assert status == 200 and jpeg_dimensions(jpeg) == (48, 80)
+        assert headers["X-Frame-Read-Only"] == "true" and "X-Frame-Id" not in headers
+        assert request("/api/status")[2]["writer"] == {"scope": "screen", "held_by_client": False}
+        assert request("/api/settings", {"voice_name": "changed"}, **auth)[0] == 409
+        with patch.object(hub.audio, "ensure_route") as route:
+            assert request("/api/audio/bt-route", {}, **auth)[0] == 409
+            route.assert_not_called()
+        assert request("/api/call/start", {"brief": "other"}, **auth)[0] == 409
+        assert request("/api/kvm/input", {**holder, "action": "enter"})[0] == 409
+        assert request("/api/kvm/input", {**holder, "action": "enter"}, **auth)[0] == 200
+        assert hub._hid.history == ["key enter"]
+
+
+def test_hfp_changed_during_operator_confirmation_requires_another_review(hub):
+    route = dict(hfp_link_ready=True, pipewire_ok=True, selected_address="first")
+    hub.links.hfp(route)
+    with patch.object(hub.audio, "inspect_hfp", return_value={**route, "selected_address": "second"}):
+        _, headers = hub.manual.frame()
+        with pytest.raises(ControlDenied, match="changed"):
+            hub.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
+        assert not hub.get_status()["device_association"]["operator_confirmed"]
+        _, headers = hub.manual.frame()
+        assert hub.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])["ok"]
+    assert not hub._hid.history
+
+
+@pytest.mark.parametrize("lost", ["grant", "input", "other", "observer"])
+def test_broken_response_retires_only_its_own_writer(hub, lost):
+    from iphone_hub.writer_lease import as_writer
+
+    grant = hub.writers.update({"operation": "acquire", "control_epoch": hub.manual.epoch})
+    token = grant["writer_token"]
+    with create_server(hub, port=0) as server:
+        handler = object.__new__(server.RequestHandlerClass)
+        handler.send_response = handler.send_header = handler.end_headers = Mock()
+        handler.wfile = Mock()
+        handler.wfile.write.side_effect = BrokenPipeError()
+        handler.command = "GET" if lost == "observer" else "POST"
+        handler.headers = {"X-Writer-Token": token if lost == "input" else "0" * 64}
+        body = grant if lost == "grant" else {"ok": True}
+        if lost == "input":
+            with as_writer(token):
+                body = hub.manual.execute(tap(hub))
+            assert body["outcome"] == "sent"
+        with pytest.raises(BrokenPipeError):
+            handler._send_json(body)
+    assert bool(hub.writers.active) == (lost in ("other", "observer"))
+    if lost == "input":
+        with as_writer(token), pytest.raises(ControlDenied):
+            hub.manual.execute({"action": "home", "control_epoch": hub.manual.epoch})
+        assert hub._hid.history == ["tap 400 500 45"]

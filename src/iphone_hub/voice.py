@@ -84,6 +84,9 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
         self.cfg = cfg
         self.on_event = on_event
         self.on_end_call = on_end_call
+        self.writer_ready: Callable[[], bool] | None = None
+        self.writer_revoked: threading.Event | None = None
+        self.on_closed: Callable[[], None] | None = None
         self.check_ui_answered = check_ui_answered
         self.call_id = f"call-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}"
         self.run_dir = self.cfg.runs_dir / self.call_id
@@ -291,6 +294,8 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
                 loop.run_until_complete(loop.shutdown_asyncgens())
             finally:
                 loop.close()
+                if self.on_closed is not None:
+                    self.on_closed()
 
     def _build_session_update(self) -> dict[str, Any]:
         tools: list[dict[str, Any]] = [

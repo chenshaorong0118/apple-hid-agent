@@ -15,6 +15,7 @@ import pytest
 from iphone_hub import cli
 from iphone_hub.brain import BrainReply, ParsedAction, is_high_risk, parse_do_line, parse_reply
 from iphone_hub.cache import ActionCache, TapStep
+from iphone_hub.writer_lease import as_writer
 from iphone_hub.config import Config
 from iphone_hub.hid import HIDResult, MockHID, _to10k
 from iphone_hub.loop import AgentLoop, LoopConfig
@@ -174,6 +175,13 @@ class _FakeBrain:
                 prompt_tokens=100,
                 completion_tokens=20,
             )
+        if self.calls == 2:
+            assert any("Replan the remaining actions" in s for s in history)
+            return BrainReply(
+                model="mock-fast", raw_text="DO: type 瑞幸咖啡", think="", plan=None,
+                actions=[parse_do_line("type 瑞幸咖啡")], total_ms=9.0,
+                prompt_tokens=90, completion_tokens=10,
+            )
         return BrainReply(
             model="mock-fast",
             raw_text="THINK: done\nDO: done completed",
@@ -202,9 +210,10 @@ def test_agent_loop_end_to_end_and_telemetry(tmp_path: Path, debug):
     summary = loop.run("search coffee")
     assert summary["status"] == "done"
     assert summary["answer"] == "completed"
-    assert summary["counters"]["rounds"] == 2
+    assert summary["counters"]["rounds"] == 3
     assert summary["counters"]["actions"] == 2
-    assert summary["tokens"]["prompt"] == 180
+    assert [item["action"] for item in summary["writes"]] == ["tap", "type"]
+    assert summary["tokens"]["prompt"] == 270
     assert (tmp_path / "test-run" / "events.jsonl").exists()
     assert (tmp_path / "test-run" / "summary.json").exists()
     loaded = json.loads((tmp_path / "test-run" / "summary.json").read_text(encoding="utf-8"))
@@ -564,7 +573,9 @@ def test_web_server_api_endpoints(tmp_path: Path):
         assert cres["ok"] is True
         assert cres["web_search"] is True
 
-        streq = urllib.request.Request(f"{base}/api/call/stop", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+        streq = urllib.request.Request(f"{base}/api/call/stop", data=b"{}",
+                                       headers={"Content-Type": "application/json", "X-Writer-Token": cres["writer_token"]},
+                                       method="POST")
         stres = json.loads(urllib.request.urlopen(streq).read().decode("utf-8"))
         assert stres["ok"] is True
     finally:
@@ -914,18 +925,22 @@ def test_call_start_stop_owns_dial_run(tmp_path):
         assert result["dial"]["run_id"] == "dial"
         assert ctrl._job_state["call_id"] == result["call_id"]
         assert not ctrl.start_call(brief="duplicate")["ok"]
-        ctrl.stop_call()
+        with as_writer(result["writer_token"]):
+            ctrl.stop_call()
         assert ctrl._stop_event.is_set()
         ctrl._job_state["running"] = False
-        assert ctrl.start_call(brief="test", target="123")["ok"]
+        second = ctrl.start_call(brief="test", target="123")
+        assert second["ok"]
         ctrl._job_state["running"] = False
-        assert ctrl.start_run("unrelated")["ok"]  # even if IDs collide within one second
-        ctrl.stop_call()
+        assert not ctrl.start_run("unrelated")["ok"]
+        with as_writer(second["writer_token"]):
+            ctrl.stop_call()
+        assert ctrl.start_run("unrelated")["ok"]
         assert not ctrl._stop_event.is_set()
         with patch.object(VoiceCallSession, "stop") as stop:
             assert not ctrl.start_call(brief="busy", target="123")["ok"]
-            stop.assert_called_once()
-            assert ctrl._call is None
+            stop.assert_not_called()  # Rejected before creating a new session.
+            assert ctrl._call.call_id == second["call_id"]
 
 
 def test_call_claim_before_worker_and_rollback(tmp_path):
@@ -934,10 +949,12 @@ def test_call_claim_before_worker_and_rollback(tmp_path):
         assert not ctrl.start_call(brief="test")["ok"]
         assert ctrl._call is None
     with patch("threading.Thread.start") as start:
-        assert ctrl.start_call(brief="test")["ok"]
+        started = ctrl.start_call(brief="test")
+        assert started["ok"]
         assert not ctrl.start_call(brief="duplicate")["ok"]
         start.assert_called_once()
-        ctrl.stop_call()
+        with as_writer(started["writer_token"]):
+            ctrl.stop_call()
 
 
 def test_cli_parser_keeps_legacy_surface_and_adds_observation():
@@ -994,7 +1011,7 @@ def test_cli_module_reexports_and_patch_propagation():
         assert cli.cmd_call_ctl(parse(["hangup"]), cfg) == 1
         hid.assert_not_called()
         ctrl.assert_not_called()
-        ctrl.return_value._get_hid.return_value.status_info.return_value = {"ble_connected": False}
+        ctrl.return_value.manual.hid_status.return_value = {"ble_connected": False}
         assert cmd_agent.cmd_run(parse(["run", "test", "--direct"]), cfg) == 2
         ctrl.return_value.device.claim.assert_called_once()
         ctrl.return_value.close.assert_called_once()
@@ -1167,7 +1184,10 @@ def test_ports_protocol_conformance_and_injection(tmp_path):
     try:
         status = ctrl.get_status()
         assert status["ready"] and status["audio"]["source"] == "offline"
-        assert ctrl.hangup_call_on_device(force=False)["already_ended"]
+        ended = ctrl.hangup_call_on_device(force=False)
+        assert ended["already_ended"] and ended["hung_up"] is True
+        assert ended["goal_verification"] == "verified" and ended["outcome"] is None
+        assert ended["observation"] == "ready" and not ended["attempts"]
         assert not hid.history
         with _unbound_server(ctrl) as server:
             headers = "Content-Type: application/json\r\n"
@@ -1354,7 +1374,10 @@ def test_device_hangup_only_taps_detected_targets(tmp_path, stage):
         UIElement(1, "text", "挂断", (0, 0, 1, 1), 420, 800)
     ])
     red = None if stage == "ocr" else (600, 700)
-    active = {"pipewire_ok": True, "hfp_call_active": True}
+    active = {"pipewire_ok": True, "hfp_call_active": True, "selected_address": "phone", "hfp_link_ready": True}
+    audio.inspect_hfp.return_value = active
+    _, headers = ctrl.manual.frame()
+    ctrl.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
     if stage == "still_active":
         audio.inspect_hfp.return_value = active
     else:

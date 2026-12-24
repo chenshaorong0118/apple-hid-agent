@@ -1,6 +1,7 @@
 """Offline CLI and device ownership tests, including a second interpreter."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ from iphone_hub import cli
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.device_session import DeviceBusy, DeviceLock
-from iphone_hub.hid import MockHID
+from iphone_hub.hid import HIDResult, MockHID
 from iphone_hub.screen import MockScreen
 from iphone_hub.server import create_server
 
@@ -56,6 +57,32 @@ def test_cli_image_is_the_original_authority(rig, tmp_path, capsys):
             assert cli.cmd_hid(tap, cfg) == 0
             assert cli.cmd_hid(tap, cfg) == 1
             assert rig._hid.history == ["tap 45 888 45"]
+        finally:
+            server.shutdown()
+            worker.join(3)
+
+
+def test_cli_preserves_partial_clear_on_server_503(rig, tmp_path, capsys):
+    cfg = rig.cfg
+    parse = cli.build_parser().parse_args
+    with create_server(rig, port=0) as server:
+        cfg.web_port = server.server_port
+        worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        worker.start()
+        try:
+            assert cli.cmd_hid(parse(["observe", "--output", str(tmp_path / "before.jpg")]), cfg) == 0
+            info = json.loads(capsys.readouterr().out)
+            clear = parse(["clear", "--control-epoch", info["control_epoch"], "--frame-id", info["frame_id"]])
+            with patch.object(rig._hid, "key", side_effect=[
+                HIDResult(True, "private-key", "private-reply", 1), TimeoutError("private-error"),
+            ]) as key:
+                assert cli.cmd_hid(clear, cfg) == 1
+                result = json.loads(capsys.readouterr().out)
+                assert result["outcome_unknown"] and result["partial"] and not result["ok"]
+                assert [step["outcome"] for step in result["steps"]] == ["sent", "outcome_unknown"]
+                assert "private-" not in str(result)
+                assert cli.cmd_hid(clear, cfg) == 1
+                assert key.call_count == 2
         finally:
             server.shutdown()
             worker.join(3)
@@ -116,6 +143,34 @@ except DeviceBusy:
     assert subprocess.run(command, timeout=20).returncode == 0
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shared inventory and real port locks")
+def test_auto_discovery_cannot_compete_with_explicit_ports_or_symlink_aliases(tmp_path):
+    first, alias, second = tmp_path / "port-A", tmp_path / "by-id", tmp_path / "port-B"
+    first.touch()
+    second.touch()
+    alias.symlink_to(first)
+    explicit, same, other, auto = (DeviceLock(str(port), tmp_path) for port in (first, alias, second, ""))
+    try:
+        explicit.acquire()
+        other.acquire()
+        with pytest.raises(DeviceBusy):
+            same.acquire()
+        with pytest.raises(DeviceBusy):
+            auto.acquire()
+        explicit.close()
+        same.acquire()
+        same.close()
+        other.close()
+        auto.acquire()
+        with pytest.raises(DeviceBusy):
+            explicit.acquire()
+        auto.close()
+        explicit.acquire()
+    finally:
+        for lock in (explicit, same, other, auto):
+            lock.close()
+
+
 def test_cli_refuses_unversioned_daemon_and_lost_ack_is_not_replayed(capsys):
     args = cli.build_parser().parse_args(["home", "--control-epoch", "test"])
     old = {"ok": True, "control_epoch": "test"}
@@ -128,3 +183,39 @@ def test_cli_refuses_unversioned_daemon_and_lost_ack_is_not_replayed(capsys):
         assert json.loads(capsys.readouterr().out)["outcome_unknown"]
         assert [call.args[1] for call in http.call_args_list] == ["/api/kvm/status"] * 2 + ["/api/hid"]
         direct.assert_not_called()
+
+
+def test_detached_call_writer_private_file_can_only_control_its_call(rig, tmp_path, capsys):
+    cfg = rig.cfg
+    cfg.web_api_token = "test"
+    parse = cli.build_parser().parse_args
+    path = tmp_path / "grant.json"
+    grant = ["--writer-file", str(path)]
+    with create_server(rig, port=0) as server:
+        cfg.web_port = server.server_port
+        worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        worker.start()
+        try:
+            start = parse(["call", "--brief", "offline", "--channel", "manual", "--detach", *grant])
+            assert cli.cmd_call(start, cfg) == 0
+            token = json.loads(path.read_text("utf8"))["writer"]
+            assert len(token) == 64 and token not in str(capsys.readouterr())
+            assert cli.cmd_call_ctl(parse(["call-stop"]), cfg) != 0
+            assert rig._call.snapshot()["active"]
+            capsys.readouterr()
+            assert cli.cmd_hid(parse(["observe", "--output", str(tmp_path / "fresh.jpg"), *grant]), cfg) == 0
+            ids = json.loads(capsys.readouterr().out)
+            command = ["tap", "5", "6", "--control-epoch", ids["control_epoch"], "--frame-id", ids["frame_id"]]
+            assert cli.cmd_hid(parse(command), cfg) == 1
+            assert cli.cmd_hid(parse(command + grant), cfg) == 0
+            assert rig._hid.history == ["tap 5 6 45"]
+            assert cli.cmd_call_ctl(parse(["call-stop", *grant]), cfg) == 0
+            assert cli.cmd_call(start, cfg) != 0  # Exclusive creation fails before starting another session.
+            assert not rig.writers.active
+            assert json.loads(path.read_text("utf8"))["writer"] == token
+            assert rig.start_call(brief="replacement", auto_dial=False)["ok"]
+            assert cli.cmd_call_ctl(parse(["call-stop", *grant]), cfg) != 0
+            assert rig._call.snapshot()["active"] and token not in str(capsys.readouterr())
+        finally:
+            server.shutdown()
+            worker.join(3)

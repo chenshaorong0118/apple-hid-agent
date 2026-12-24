@@ -11,6 +11,7 @@ from .brain import GeminiOCRBrain, OpenAIBrain, BrainReply, ParsedAction, is_hig
 from .cache import ActionCache, TapStep, cache_veto, normalized_label
 from .decisions import GeminiDecisionJev, JevOfficialDecisionClient, LunaDecisionJev
 from .hid import HIDBackend
+from .task_device import SimulatedInput
 from .live_brain import GeminiFlashGridBrain, GeminiLiveBrain, LiveRetry, OpenAIGridBrain
 from .screen import (
     MAX_FRAME_AGE_S, Frame, FrameTimeout, LiveJPEG, ScreenBackend, ScreenUnavailable, encode_jpeg,
@@ -73,8 +74,9 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
     ) -> None:
         self.screen = screen
         self.hid = hid
-        self._on_unknown = on_unknown or (lambda: None)
+        self._input = hid if callable(getattr(type(hid), "submit", None)) else SimulatedInput(hid, on_unknown)
         self._writes: list[dict[str, Any]] = []
+        self._last_ack_ns = 0
         self.brain = brain
         self.tree_builder = tree_builder
         self.logger = logger
@@ -126,6 +128,11 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
         recovered_text = None
         search_label = re.compile(r"\bsearch\b|搜索|搜尋|查找", re.I)
         retries = consecutive = 0
+        sent_prefix: list[tuple] = []
+        blocked_prefix: list[tuple] = []
+
+        def identity(action):
+            return self._action_sig(action, tree) or (action.kind, action.args.get("text"))
 
         def retry(cause, **details):
             nonlocal retries, consecutive, refresh
@@ -140,6 +147,11 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
             time.sleep(.15 * consecutive)
 
         def interrupt_batch(reason):
+            nonlocal blocked_prefix
+            if sent_prefix:
+                self.logger.interrupted_batch = True
+                self._observed("interrupted")
+                blocked_prefix = sent_prefix.copy()
             if self.cfg.use_ocr or not batch_count or self._is_stopped():
                 raise reason
             require_live_screen(self.screen, self._generation)
@@ -300,6 +312,12 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     final_answer = str(reply.actions[0].args.get("reason", ""))
                     break
 
+                # Re-planning may propose the interrupted sequence verbatim despite
+                # the history warning. Never deliver its acknowledged prefix twice.
+                if blocked_prefix and any(identity(a) in blocked_prefix for a in reply.actions):
+                    raise ScreenUnavailable("Already acknowledged part of this batch. Repeated input withheld.")
+                blocked_prefix.clear()
+                sent_prefix.clear()
                 first_sig = self._action_sig(reply.actions[0], tree)
                 if guard.blocks(self, first_sig, last_sig, last_changed, live, frame, reply, step_idx, history):
                     pending = ()
@@ -322,6 +340,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                 batch_count = 0
                 first_after = None
                 condition_frame = None
+                consumed = None
                 for act in reply.actions:
                     if self._is_stopped():
                         status = "cancelled"
@@ -339,6 +358,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                                 break
                             frame = condition_frame
                             self._check_input(frame)
+                            self._observed("ready")
                         except PageChanged as exc:
                             interrupt_batch(exc)
                             condition_frame = None
@@ -348,6 +368,28 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                                 first_after = getattr(self.screen, "last_first_after", None)
                         history.append(f"Step {step_idx}: {act.kind} observed")
                         continue
+                    if frame is consumed and act.kind != "wait":
+                        # A checked keyboard continuation needs its own observation.
+                        # A new coordinate proposal must be planned from the next frame.
+                        if (act.kind != "key" or act.args.get("combo") != "enter"
+                                or self._writes[-1]["action"] != "type"):
+                            self.logger.interrupted_batch = True
+                            blocked_prefix = sent_prefix.copy()
+                            self._check_input()  # Do not replan or settle on a disconnected stream.
+                            history.append("Previous input sent. Replan the remaining actions on the new screen.")
+                            break
+                        try:
+                            self._check_input(frame)
+                            latest = self.screen.grab(target_width=frame.bgr.shape[1])
+                            self._require_followup(latest)
+                            if (latest.bgr.shape != frame.bgr.shape
+                                    or frames_changed(frame.bgr, latest.bgr, threshold=12)[0]):
+                                raise PageChanged("Screen changed after text")
+                            frame = latest
+                            self._observed("ready")
+                        except PageChanged as exc:
+                            interrupt_batch(exc)
+                            break
                     if not self.cfg.use_ocr:
                         if act.kind not in {"tap", "swipe", "home", "back", "type", "key"}:
                             raise ScreenUnavailable("Unexpected vision action")
@@ -367,6 +409,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                             else:
                                 interrupt_batch(exc)
                             break
+                    write_count = len(self._writes)
                     if observed is not None:
                         if not replay:
                             self._check_input(frame)
@@ -385,7 +428,14 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                         self._tap_sent_ns = None
                         try:
                             ok, desc, _ = self._execute_one(act, tree, frame)
-                        except PageChanged as exc:
+                            if not ok and any(step["ok"] for step in self._writes[write_count:]):
+                                self.logger.interrupted_batch = True
+                        except (FrameTimeout, ScreenUnavailable) as exc:
+                            if any(step["ok"] for step in self._writes[write_count:]):
+                                self.logger.interrupted_batch = True
+                                raise
+                            if not isinstance(exc, PageChanged):
+                                raise
                             if live and not batch_count and act.kind == "tap":
                                 retry("Page changed")
                             else:
@@ -423,6 +473,10 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                             if batch_count:
                                 self.logger.counters["batch_saved_calls"] = self.logger.counters.get("batch_saved_calls", 0)+1
                             batch_count += 1
+                    if len(self._writes) > write_count:
+                        consumed = frame
+                        if ok:
+                            sent_prefix.append(identity(act))
                     self.logger.counters["actions"] += 1
                     history.append(f"Step {step_idx}: {desc} ({'ok' if ok else 'err'})")
                     self._emit("action", step=step_idx, desc="type" if act.kind == "type" else desc, ok=ok)

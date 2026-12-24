@@ -31,6 +31,8 @@ from .screen import (
     frames_changed as frames_changed, require_live_screen as require_live_screen, resize_to_width as resize_to_width, screen_status,
 )
 from .task_lease import LeaseDenied as LeaseDenied, TaskLease
+from .task_device import TaskDevice
+from .writer_lease import Writer, as_worker
 from .telemetry import RunLogger
 from .uitree import UITreeBuilder
 from .voice import (
@@ -106,6 +108,9 @@ class HubController(ControllerCall):
         self._call_history = OrderedDict()
         self._starting_call = None
         self.device = DeviceSession(self, hid)
+        self.links = self.device.links
+        self.writers = self.device.writers
+        self._run_owner: Writer | None = None
         self.manual = self.device.gate
         self.lease = TaskLease(self)
         self._call_lock = threading.Lock()
@@ -147,8 +152,14 @@ class HubController(ControllerCall):
                 "orient": None,
                 "error": str(exc),
             }
+        audio = self.get_audio_status()
+        screen_st = screen_status(self._screen)
+        self.links.screen_status(screen_st)
         with self._job_lock:
+            association = self.links.status_locked()
             lease = self.lease.status_locked()
+            writer = self.writers.status_locked()
+            busy = self.manual._busy() or hid_st.get("busy") is True
             stopped = self.manual.inhibited.is_set()
             needs_observation = self.manual._needs_observation
             epoch = self.manual._epoch
@@ -156,8 +167,6 @@ class HubController(ControllerCall):
                 run = self._run_snapshot_locked()
             else:
                 run = self._run_history.get(run_id, {"job": {}, "events": [], "event_seq": 0, "events_dropped": 0})
-        audio = self.get_audio_status()
-        screen_st = screen_status(self._screen)
         airplay = "no_frame"
         if screen_st.get("frame_state") == "stale" or (screen_st.get("has_frame") and not screen_st.get("airplay_connected")):
             airplay = "stale"
@@ -173,13 +182,16 @@ class HubController(ControllerCall):
             hfp = "active"
         return {
             "connection_states": {"airplay": airplay, "ble": ble, "hfp": hfp},
+            "device_association": association,
             "control_capabilities": dict(CAPABILITIES),
+            **({"writer": writer} if writer else {}),
             **({"lease": lease} if lease else {}),
             "screen": screen_st,
             "control_epoch": epoch, "stopped": stopped, "abort_inflight": False,
             "hid": hid_st,
             "needs_observation": needs_observation,
-            "ready": bool(not stopped and not needs_observation and screen_st.get("airplay_connected") is True
+            "ready": bool(not stopped and not busy and not needs_observation
+                          and screen_st.get("airplay_connected") is True
                           and screen_st.get("has_frame") is True and hid_st.get("ble_connected")),
             "models": {
                 **model_status(self.cfg),
@@ -236,8 +248,17 @@ class HubController(ControllerCall):
                 return {"ok": False, "error": "Control stopped"}
             if self.manual.inhibited.is_set():
                 return {"ok": False, "error": "Emergency stop latched; operator rearm required"}
-            if not self.manual.admit_run_locked():
-                return {"ok": False, "error": "An agent run or manual input is already in progress"}
+            try:
+                if call_epoch is not None:
+                    owner = self.writers.check_locked(voice=True)
+                    if (owner is None or owner.session is not self._call or self._job_state["running"]
+                            or self.manual._busy() or self.manual._needs_observation):
+                        raise ControlDenied("Dial task no longer authorized")
+                else:
+                    owner = self.writers.claim_locked("run")
+            except ControlDenied as exc:
+                return {"ok": False, "error": str(exc)}
+            self._run_owner = owner
             run_cfg = self.cfg.snapshot()
             stop_event = threading.Event()
             self._stop_event = stop_event
@@ -260,6 +281,13 @@ class HubController(ControllerCall):
                 "error": None,
             }
 
+        def finish_locked(**result: Any) -> None:
+            if self._stop_event is stop_event:
+                self._job_state.update(running=False, **result)
+                self._run_owner = None
+                if owner.scope == "run":
+                    self.writers.release_locked(owner)
+
         def _on_event(ev: dict[str, Any]) -> None:
             with self._job_lock:
                 self._append_event_locked(ev)
@@ -269,15 +297,16 @@ class HubController(ControllerCall):
             logger = _dependency("RunLogger")(run_cfg.runs_dir, goal=goal, persist_sensitive=run_cfg.save_debug_frames)
         except Exception as exc:
             with self._job_lock:
-                self._job_state.update(running=False, status="error", error=str(exc))
+                finish_locked(status="error", error=str(exc))
             raise
 
         def _worker() -> None:
             result = {"status": "error"}
             try:
-                hid = self._get_hid(run_cfg)
+                self._get_hid(run_cfg)
+                device = TaskDevice(self, owner)
                 if not self.mock:
-                    hid_info = hid.status_info()
+                    hid_info = device.status_info()
                     if not hid_info.get("ble_connected"):
                         raise RuntimeError("ESP32-S3 未通过蓝牙连接到手机/iPad（请在设备蓝牙设置里连接 iHIDCore-Hub）")
 
@@ -287,9 +316,8 @@ class HubController(ControllerCall):
                 )
 
                 loop = AgentLoop(
-                    on_unknown=self.manual.mark_unknown,
-                    screen=self._screen,
-                    hid=hid,
+                    screen=device,
+                    hid=device,
                     brain=use_brain,
                     tree_builder=self._get_tree_builder() if use_ocr else None,
                     logger=logger,
@@ -310,6 +338,7 @@ class HubController(ControllerCall):
                 )
                 if call_id and not self.mock:
                     self._await_dial_ready(call_id, stop_event, owner=dial_session)
+                    self.manual.verify_dial(owner)
                 summary = loop.run(goal)
                 result = dict(status=summary.get("status", "done"), answer=summary.get("answer", ""), summary=summary)
             except Exception as exc:
@@ -329,23 +358,27 @@ class HubController(ControllerCall):
                     self._append_event_locked({"event": "error", "ts": round(time.time(), 3), "error": str(exc)})
             finally:
                 with self._job_lock:
-                    self._job_state.update(running=False, **result)
+                    finish_locked(**result)
+
+        def authorized_worker() -> None:
+            with as_worker(owner, stop_event):
+                _worker()
 
         try:
             with self._job_lock:
                 self._job_state["run_id"] = logger.run_id
                 cancelled = self._closed or stop_event.is_set() or (call_epoch is not None and self._call is not dial_session)
                 if not cancelled:
-                    self._job_thread = threading.Thread(target=_worker, name=f"hub-run-{logger.run_id}", daemon=True)
+                    self._job_thread = threading.Thread(target=authorized_worker, name=f"hub-run-{logger.run_id}", daemon=True)
                     self._job_thread.start()
                 else:
-                    self._job_state.update(running=False, status="stopped")
+                    finish_locked(status="stopped")
             if cancelled:
                 logger.monitor.stop()
                 return {"ok": False, "error": "Control stopped"}
         except Exception as exc:
             with self._job_lock:
-                self._job_state.update(running=False, status="error", error=str(exc))
+                finish_locked(status="error", error=str(exc))
             logger.monitor.stop()
             raise
         return {"ok": True, "run_id": logger.run_id}
@@ -359,6 +392,9 @@ class HubController(ControllerCall):
             if not self._job_state["running"] or self._stop_event is None:
                 return {"ok": False, "message": "No active run"}
             self._stop_event.set()
+            self.manual._retire()
+            if self._run_owner is not None and self._run_owner.scope == "run":
+                self.writers.release_locked(self._run_owner)
             self._append_event_locked({"event": "stop_requested", "ts": round(time.time(), 3)})
             return {"ok": True, "message": "Stop signal sent"}
 

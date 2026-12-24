@@ -188,6 +188,9 @@ def _controller(tmp_path, *, state="armed", mode="bluetooth"):
 def test_start_call_waits_for_audio_before_running_dial_agent(tmp_path, case):
     ctrl = _controller(tmp_path)
     session, ctrl._call = ctrl._call, None
+    ctrl.audio.inspect_hfp.return_value = {"pipewire_ok": True, "hfp_link_ready": True, "selected_address": "phone"}
+    _, headers = ctrl.manual.frame()
+    ctrl.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
     armed = session.snapshot.return_value
     session.snapshot.side_effect = [dict(armed, state="connecting"), armed, armed]
     ctrl.audio.status.return_value["bt_audio_ready"] = case != "not_ready"

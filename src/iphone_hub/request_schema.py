@@ -60,5 +60,5 @@ def validate_operation(path: str, data: dict[str, Any]) -> None:
         raise ValueError
     if data.get("audio_mode", "bluetooth") not in ("bluetooth", "local", "usb"):
         raise ValueError
-    if "digits" in data and not re.fullmatch(r"[0-9A-Da-d*#]{1,64}", data["digits"]):
+    if "digits" in data and not re.fullmatch(r"[0-9A-Da-d*#,]{1,64}", data["digits"]):
         raise ValueError

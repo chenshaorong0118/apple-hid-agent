@@ -252,9 +252,15 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
 
 def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
+    from .daemon_client import writer_options
 
+    try:
+        auth = writer_options(args, cfg)
+    except (OSError, ValueError, RecursionError):
+        print("Check the private writer file and daemon address.", file=sys.stderr)
+        return 1
     if not args.mock and not args.direct:
-        st = cli._daemon_request(cfg, "/api/status", timeout=3.0)
+        st = cli._daemon_request(cfg, "/api/status", timeout=3.0, **auth)
         if st is None:
             print("Daemon unreachable. Start hub serve or use explicit --direct.", file=sys.stderr)
             return 1

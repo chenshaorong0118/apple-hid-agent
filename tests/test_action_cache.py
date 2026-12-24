@@ -89,9 +89,9 @@ class _Task:
             lines.append(_line("¥9", 50, 25))  # Outside target ROI and inside masked status bar.
         return lines, None
 
-    def tap(self, x, y):
+    def tap(self, x, y, hold_ms=45):
         hit_fault = self.index == self.at
-        result = MockHID.tap(self.hid, x, y)
+        result = MockHID.tap(self.hid, x, y, hold_ms)
         if hit_fault and self.fault == "rejected":
             result.ok = False
             return result
@@ -300,3 +300,44 @@ def test_ordinary_model_may_tap_but_call_and_send_targets_never_train(tmp_path, 
     assert result["counters"]["cache_hits"] == 0
     assert len(task.hid.history) == task.anchor_count
     assert all(call.args[0] != name for call in task.loop.cache.add.call_args_list)
+
+
+@pytest.mark.parametrize("fault", ["", "late-price", "unknown"])
+def test_cache_uses_real_gate_without_substituting_probe_frames(tmp_path, fault):
+    from dataclasses import replace
+
+    from iphone_hub.config import Config
+    from iphone_hub.controller import HubController
+    from iphone_hub.manual_control import ControlDenied
+    from iphone_hub.task_device import TaskDevice
+
+    task = _Task(tmp_path)
+    hub = HubController(Config(runs_dir=tmp_path), screen=task.screen, hid=task.hid, mock=True)
+    raw_grab = task.screen.grab
+
+    def grab(target_width=540):
+        # This synthetic VFR source keeps a single producer stamp until each tap.
+        return replace(raw_grab(target_width), source=task.screen.live_jpeg())
+
+    task.screen.grab = grab
+    with hub._job_lock:
+        owner = hub.writers.claim_locked("run")
+    device = TaskDevice(hub, owner)
+    task.loop = AgentLoop(device, device, task.brain, task.builder, task.loop.logger, task.loop.cfg,
+                          stop_event=task.stop, on_event=task.on_event)
+    try:
+        result = task.run(fault)
+        if fault == "unknown":
+            assert result["outcome_unknown"] and len(task.hid.history) == task.anchor_count + 1
+            assert not hub.writers.active and hub.manual.status()["needs_observation"]
+            with pytest.raises(ControlDenied):
+                hub.manual.frame()
+            task.screen.stamp = time.time_ns()
+            hub.manual.frame()
+            assert not hub.manual.status()["needs_observation"]
+        else:
+            hits = 0 if fault else task.length
+            assert result["status"] == "done" and result["counters"]["cache_hits"] == hits
+            assert len(task.hid.history) == task.anchor_count + hits
+    finally:
+        hub.close()

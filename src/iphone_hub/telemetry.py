@@ -166,6 +166,7 @@ class RunLogger:
         self.summary_path = self.root / "summary.json"
         self.started_at = time.perf_counter()
         self.writes: list[dict[str, Any]] = []
+        self.interrupted_batch = False
         self.stage_ms: dict[str, list[float]] = {}
         self.tokens: dict[str, int] = {"prompt": 0, "completion": 0}
         self.counters: dict[str, int] = {
@@ -228,6 +229,9 @@ class RunLogger:
             }
             for stage, vals in self.stage_ms.items()
         }
+        last = self.writes[-1] if self.writes else {}
+        partial = (self.interrupted_batch or any(step.get("partial") for step in self.writes)
+                   or (not last.get("ok") and any(step["ok"] for step in self.writes[:-1])))
         summary = {
             "run_id": self.run_id,
             "status": status,
@@ -237,7 +241,8 @@ class RunLogger:
             "latencies": latencies,
             "resources": res,
             "writes": self.writes,
-            "outcome": self.writes[-1]["outcome"] if self.writes else None,
+            "partial": partial,
+            "outcome": "partial" if partial and not last.get("outcome_unknown") else last.get("outcome"),
             "outcome_unknown": any(step["outcome_unknown"] for step in self.writes),
             "observation": self.writes[-1]["observation"] if self.writes else "not_attempted",
             "goal_verification": "model_reported" if status == "done" else "unverified",

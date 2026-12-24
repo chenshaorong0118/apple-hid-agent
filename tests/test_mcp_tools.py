@@ -168,6 +168,17 @@ def test_hangup_reports_device_outcome_not_outer_ack(reply, expected):
     assert result == {"ok": expected is True, "hung_up": expected, "outcome_unknown": expected is None}
 
 
+def test_verified_call_release_without_any_tap():
+    daemon = Mock()
+    daemon.request.return_value = {"ok": True, "hangup": {
+        "ok": True, "already_ended": True, "hung_up": True, "outcome": None, "outcome_unknown": False,
+    }}
+    result, _ = invoke(Config(), daemon, "phone_call_hangup", {})
+    assert result["ok"] and result["already_ended"] and result["outcome"] is None
+    assert result["goal_verification"] == "verified" and result["observation"] == "ready"
+    daemon.request.assert_called_once_with("/api/call/hangup", {})
+
+
 @pytest.mark.parametrize("uncertain", [
     TimeoutError("private"), {"ok": False, "outcome_unknown": True}, {},
     {"ok": True, "action": "type"}, {"ok": True, "outcome_unknown": False, "action": "home"},
@@ -240,6 +251,18 @@ def test_multi_image_result_and_expiring_only_the_terminal_ticket(monkeypatch):
     result.update(ok=False, outcome_unknown=True, reason="unknown", final=ticket)
     reply, images = invoke(Config(), endpoint, "phone_read_list", IDS)
     assert reply["outcome_unknown"] and reply["final"] is None and len(images) == 2
+    result["steps"] = [
+        {"action": "swipe", "ok": True, "outcome": "sent", "outcome_unknown": False, "cmd": "private"},
+        {"action": "swipe", "ok": False, "outcome": "outcome_unknown", "outcome_unknown": True,
+         "error": "private"},
+    ]
+    reply, images = invoke(Config(), endpoint, "phone_read_list", IDS)
+    assert reply["partial"] and reply["outcome_unknown"] and len(images) == 2
+    assert [step["outcome"] for step in reply["steps"]] == ["sent", "outcome_unknown"]
+    assert "private" not in str(reply) and reply["final"] is None
+    result["steps"][1]["outcome"] = "sent"
+    reply, images = invoke(Config(), endpoint, "phone_read_list", IDS)
+    assert reply["outcome_unknown"] and reply["final"] is None and images is None
     endpoint.request.side_effect = TimeoutError("private")
     endpoint.request.reset_mock()
     reply, images = invoke(Config(), endpoint, "phone_read_list", IDS)

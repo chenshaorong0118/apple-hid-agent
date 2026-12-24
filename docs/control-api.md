@@ -62,3 +62,32 @@ with tempfile.TemporaryDirectory() as folder:
         reply, _ = hub.communicate(json.dumps(action) + "\n", timeout=10)
         print(json.loads(reply))
 ```
+
+
+## Screen writer
+
+A single manual request can act on an idle device with a valid ticket. For a multi-step screen task, hold one writer for the task. The daemon serializes physical input. A different client cannot queue input, change routing or take over an active task. Other clients can still use emergency stop or view a JPEG with `X-Ticket-Pool: observer`. This response has `X-Frame-Read-Only: true` and no frame ID. It cannot clear an uncertain-write fence.
+
+1. Check `control_capabilities.writer_endpoint` and `control_epoch` in `GET /api/kvm/status`. Send `{"operation":"acquire","control_epoch":"…"}` to `POST /api/kvm/writer`.
+2. Keep the returned `writer_token` private. Include `X-Writer-Token` on subsequent frame, input and writer requests, alongside any configured daemon authentication. Use the **new** epoch and a fresh frame ticket for each action. Never reuse the pre-acquisition image.
+3. To renew, post `{"operation":"renew","control_epoch":"…"}` with the grant. In a cleanup block, post the same body with `"operation":"release"`. Release rotates the epoch again. Lost replies require resynchronization. Never resubmit a gesture.
+
+写权限按任务分配。获取和释放均换代，旧票失效。授权检查或同任务音频工作会刷新 120 秒空闲期限，过期后在下次检查时撤权。服务端检测到授权或写入响应无法送达时撤回对应权限。普通 HTTP 请求之间没有持续连接，关掉浏览器不能保证立即交回控制权。需要马上接管时先急停，等任务、写入和语音结束后，在本机用独立密钥恢复，再观察。已发给固件的手势可能继续执行。只读检查仍使用 `/api/kvm/lease`，允许有限翻页时另需显式授权。
+
+## Call ownership
+
+Verify the mirrored screen, BLE link and selected HFP phone together **before** automatic dialing or a physical hangup. Use the local console and the separate operator key from the file named by `hub serve`. The host-only endpoint `POST /api/kvm/confirm-device` consumes the current `frame_id`, `control_epoch` and `operator_token`. The operator makes the association. Link readiness alone is insufficient. Verify again after an observed disconnect, source or route change, stop or daemon restart. Use manual dialing if you cannot confirm all three links.
+
+`POST /api/call/start` grants its caller a private `writer_token` for that call. The voice session and its dial worker share ownership. Pass the grant on subsequent call controls and same-task input. A public call ID grants no control. The Web console keeps the grant in page memory. The MCP equivalent is `call_lease_id` from `phone_call_start`. Never send the operator key to a model. See [MCP guidance](mcp-kvm.md).
+
+```sh
+# Start a voice bridge for a manually placed call. Choose a new path in a private directory.
+hub call --channel manual --audio bluetooth --brief "Check audio quality" --detach --writer-file ./call.json
+hub status --writer-file ./call.json
+# Stop the voice bridge. The native call can remain active.
+hub call-stop --writer-file ./call.json
+```
+
+`--detach` 未指定文件时，CLI 会新建临时文件并在标准错误流提示路径。显式文件要求路径尚不存在，POSIX 权限为 0600。文件绑定守护进程地址。后续取图、输入、提示、DTMF、停止或挂断命令均可用 `--writer-file` 指定。会话结束后删除这个私有文件，不要同步、提交或分享。授权失效时请检查手机，不能靠旧文件接管新通话。
+
+本机确认只针对当前观察到的连接组合。系统无法证明三条链路的物理身份，也无法检测所有瞬间断开后复用同一标识的情况。`hub hangup --direct --confirm-device` 仅供独占设备且已人工核对同机的操作者使用。停止语音、发出挂断点击和原生通话结束是三个独立结果。检查 `hangup.hung_up`，无法确认时不要连点。

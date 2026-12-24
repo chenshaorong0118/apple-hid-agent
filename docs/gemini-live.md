@@ -18,7 +18,8 @@ This command controls a real device. Use a non-sensitive task and keep the scree
 
 ## Behavior
 
-- The CLI uses the running hub for screen and input. It checks the control epoch and spends a checked frame ticket once. Do not use `--direct` alongside the daemon.
+- The CLI acquires a screen writer from the running hub and releases it when the task ends. Get a fresh frame after acquisition. The ticket belongs to that exact proposal even if a newer image is used for a safety check. A lost writer or uncertain acknowledgment stops input. Observe again before starting another task.
+- After a tap, wait for the keyboard or plan from a fresh observation before typing. Enter after typing requires a separate checked observation. Replaying the acknowledged part of an interrupted batch stops the run. See [device control](control-api.md).
 - `--precise-scroll` limits mostly vertical list swipes to 245 of 1000 normalized units and slows longer gestures. Horizontal swipes are unchanged. Omit it for normal scrolling.
 - A validated single action can start before the turn ends. The next image waits for the previous turn boundary. Invalidated or conflicting calls and uncertain HID results stop the run. No automatic switch to Flash occurs.
 - The proposal deadline is four seconds. When audio arrives before a tool call, the client allows up to another 1.5 seconds within that deadline. A timeout discards that session and requests a new observation from the same model, subject to retry limits. It never treats speech as input.

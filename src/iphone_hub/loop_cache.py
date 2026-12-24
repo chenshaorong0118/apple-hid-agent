@@ -81,7 +81,7 @@ class LoopCache:
         from . import loop
 
         bgr = loop.resize_to_width(self._pixels(sample), self.cfg.screen_width)
-        return loop.Frame(bgr, loop.encode_jpeg(bgr), sample.mtime_ns / 1e9, 0)
+        return loop.Frame(bgr, loop.encode_jpeg(bgr), sample.mtime_ns / 1_000_000_000, 0, source=sample)
 
     def _observe_tap(
         self, hint: TapStep, sample: LiveJPEG, pixels: np.ndarray, *, previous: LiveJPEG | None = None,
@@ -121,7 +121,7 @@ class LoopCache:
         from . import loop
 
         try:
-            status = self.hid.status_info()
+            status = self._input.status_info()
             orient = status.get("orient")
             if (status.get("ok") is not True or status.get("ble_connected") is not True
                     or type(orient) is not int or not 0 <= orient <= 3
@@ -169,7 +169,13 @@ class LoopCache:
         observed = None
         spot, label, err = self._resolve_target(action, tree)
         if spot and not err and not loop.is_high_risk(action, label):
-            source = self._live()
+            check = self._live()
+            # A model tap must retain the producer sample it actually saw. A
+            # check may veto the candidate but cannot supply a later ticket.
+            source = frame.source if frame.source is not None and frame.source.frame_id else check
+            if (source.raw != check.raw or source.generation != check.generation
+                    or source.mtime_ns > check.mtime_ns):
+                return None, False
             pixels = self._pixels(source)
             # Do not learn a new label at an old model coordinate, even
             # for tiny replacements below the usual global MAD threshold.

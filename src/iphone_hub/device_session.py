@@ -9,8 +9,10 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .device_links import DeviceLinks
 from .hid import MockHID, SerialHID
-from .manual_control import ManualControl
+from .manual_control import ActionGate
+from .writer_lease import WriterLease
 
 if TYPE_CHECKING:
     from .controller import HubController
@@ -64,22 +66,35 @@ class DeviceLock:
             os.close(self._fds.pop())
 
 
+class _SerialFence:
+    """Read-only view for SerialHID.bind_inhibit, checked at every serial commit."""
+
+    def __init__(self, gate: ActionGate) -> None:
+        self._gate = gate
+
+    def is_set(self) -> bool:
+        return self._gate.serial_inhibited()
+
+
 class DeviceSession:
     """The single lazy constructor and lifetime owner of a hub's HID driver."""
 
     def __init__(self, hub: HubController, driver: HIDActuator | None) -> None:
         self._hub = hub
         self._lock = threading.Lock()
+        self._closed = False
         self._port = hub.cfg.serial_port
         self._baud = hub.cfg.serial_baud
         self._claim = None if hub.mock or driver is not None else DeviceLock(self._port)
         self.driver = driver
-        self.gate = ManualControl(hub)
-        if driver is not None and isinstance(driver, SerialHID):
-            driver.bind_inhibit(self.gate.inhibited)
+        self.links = DeviceLinks(hub)
+        self.writers = WriterLease(hub)
+        self.gate = ActionGate(hub)
+        if isinstance(driver, SerialHID):
+            driver.bind_inhibit(_SerialFence(self.gate))
 
     def _claim_locked(self) -> None:
-        if self._hub._closed:
+        if self._closed or self._hub._closed:
             raise RuntimeError("Controller closed")
         if self._claim is not None:
             self._claim.acquire()
@@ -96,12 +111,13 @@ class DeviceSession:
                     self.driver = MockHID()
                 else:
                     driver = SerialHID(port=self._port, baud=self._baud)
-                    driver.bind_inhibit(self.gate.inhibited)
+                    driver.bind_inhibit(_SerialFence(self.gate))
                     self.driver = driver
             return self.driver
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             try:
                 if self.driver is not None:
                     self.driver.close()

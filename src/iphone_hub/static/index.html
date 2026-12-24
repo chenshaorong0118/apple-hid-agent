@@ -123,6 +123,13 @@
         <button onclick="testWebSearch()">🌐 测试联网搜索</button>
         <span id="bt-detail" class="muted"></span>
       </div>
+      <details>
+        <summary id="device-links">自动拨号与挂断前，请核对设备</summary>
+        <p>在主机本地检查镜像、BLE 控制和 HFP 通话均连接到同一部手机。连接变化后请重新确认。</p>
+        <label>主机操作密钥 <input id="confirm-device-key" type="password" autocomplete="off" spellcheck="false" maxlength="64"></label>
+        <button id="confirm-device">我已核对同一部手机</button>
+        <span role="status" id="confirm-note"></span>
+      </details>
       <div class="row">
         <input id="call-target" type="text" style="flex:1; min-width:140px" placeholder="号码或联系人（如 10086 / 张三）" />
         <select id="call-channel">

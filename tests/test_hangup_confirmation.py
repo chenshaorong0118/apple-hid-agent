@@ -41,6 +41,10 @@ def rig(tmp_path):
     hub._tree_builder = Mock()
     hub._tree_builder.build.return_value = _tree()
     hub._call = Mock(call_id="test")
+    hub.audio.inspect_hfp.return_value = _ACTIVE
+    _, headers = hub.manual.frame()
+    hub.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
+    hub.audio.inspect_hfp.reset_mock()
     return hub, publish
 
 

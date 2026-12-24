@@ -147,6 +147,8 @@ uv run --no-sync hub serve
 
 **脚本迁移**　先启动 `hub serve`。用 `hub observe --output view.jpg` 取图，根据这张图确定操作，把同次返回的 `--frame-id` 和 `--control-epoch` 传给动作命令。旧版 `/api/hid` 无票写入会被拒绝。守护进程失联后 CLI 不会自动转串口。详见[迁移示例和独占直连](docs/control-api.md)。
 
+**谁能控制手机**　同一时刻只允许一个任务写入，其他客户端仍可观察和急停。自动拨号或物理挂断前，先核对投屏、BLE 键盘与 HFP 音频都属于同一台手机，在宿主机本地控制台用独立操作密钥确认。连接或路由变化后需重新核对。后台通话请保管 CLI 提示的私有文件，后续命令通过 `--writer-file` 指定它。详见[通话控制权](docs/control-api.md#call-ownership)。
+
 ```sh
 uv run --no-sync hub status
 uv run --no-sync hub doctor

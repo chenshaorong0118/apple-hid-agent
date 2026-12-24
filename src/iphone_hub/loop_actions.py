@@ -7,7 +7,7 @@ import time
 
 import cv2
 
-from .action_result import ControlDenied, perform
+from .action_result import ControlDenied, outcome
 from .brain import ParsedAction
 from .screen import Frame, LiveJPEG, ScreenUnavailable
 from .uitree import UITree
@@ -92,7 +92,7 @@ class LoopActions:
         want_landscape = w > h
         if self._known_orient is None:
             try:
-                info = self.hid.status_info()
+                info = self._input.status_info()
                 self._known_orient = info.get("orient")
             except Exception:
                 return False
@@ -189,6 +189,7 @@ class LoopActions:
             if pause > 0:
                 time.sleep(pause * 1.2)
             spot_frame = self.screen.grab(target_width=self.cfg.screen_width)
+        self._require_followup(spot_frame)
         # Never trust a cached search field or Safari suggestion as the Top Hit.
         spot_tree = self.tree_builder.build(spot_frame.bgr, use_cache=False)
         hits = [e for e in spot_tree.elements
@@ -209,7 +210,7 @@ class LoopActions:
         self.logger.record_stage("open_app", ms, app=app_name, via=tapped_info)
         return True, f"open {app_name} ({tapped_info})"
 
-    def _find_text(self, target: str, cur_tree: UITree) -> tuple[bool, str]:
+    def _find_text(self, target: str, cur_tree: UITree, frame: Frame | None = None) -> tuple[bool, str]:
         """Scroll down up to 5 times until target text appears, mirroring esp32-iphone-agent find."""
         from . import loop
 
@@ -217,7 +218,7 @@ class LoopActions:
         if status != "none":
             locs = ", ".join(f"#{e.id} at ({s[0]}, {s[1]})" for e, s in pairs)
             return True, f'find "{target}" -> already visible: {locs}'
-        prev_frame = self.screen.grab(target_width=self.cfg.screen_width)
+        prev_frame = frame or self.screen.grab(target_width=self.cfg.screen_width)
         for attempt in range(1, 6):
             if self._is_stopped():
                 return False, f'find "{target}" -> cancelled'
@@ -243,9 +244,16 @@ class LoopActions:
             if pause > 0:
                 time.sleep(pause)
             frame = self.screen.grab(target_width=self.cfg.screen_width)
+        self._require_followup(frame)
         self._check_input(frame)
         self._observed("ready")
         return frame
+
+    def _require_followup(self, frame: Frame) -> None:
+        """A different ticket on the same producer sample cannot authorize a dependent step."""
+        if frame.source is not None and frame.source.mtime_ns <= self._last_ack_ns:
+            from .loop import PageChanged
+            raise PageChanged("No new producer frame after acknowledgment. Remaining input withheld.")
 
     def _observed(self, status: str) -> None:
         if self._writes and self._writes[-1]["ok"] and self._writes[-1]["observation"] == "not_attempted":
@@ -256,14 +264,20 @@ class LoopActions:
             if self._is_stopped():
                 raise ControlDenied("Stopped by user")
 
+        denied = None
         try:
-            result = perform(self.hid, action, args, guard=guard, on_unknown=self._on_unknown)
+            result = self._input.submit(action, args, source, guard)
         except ControlDenied as exc:
-            raise ScreenUnavailable(str(exc)) from None
+            denied = str(exc)
+            result = outcome(action, "rejected", "Input withheld before dispatch")
+        if result["ok"]:
+            self._last_ack_ns = time.time_ns()
         self._writes.append(result)
         self.logger.record_stage("hid_act", result.get("rtt_ms", 0), action=action, ok=result["ok"],
                                  outcome=result["outcome"])
         self._emit("write", **result)
+        if denied is not None:
+            raise ScreenUnavailable(denied)
         if result["outcome_unknown"]:
             raise ScreenUnavailable("HID outcome unknown; no replay")
         if result.get("partial"):
@@ -279,7 +293,7 @@ class LoopActions:
             return ok, desc, ""
 
         if act.kind == "find":
-            ok, desc = self._find_text(str(act.args["text"]), tree)
+            ok, desc = self._find_text(str(act.args["text"]), tree, frame)
             return ok, desc, ""
 
         if act.kind in {"tap_id", "tap_text", "tap", "tap_twice"}:
@@ -297,8 +311,11 @@ class LoopActions:
                 time.sleep(0.12)
                 self._check_input(frame)
                 second = self.screen.grab(target_width=frame.bgr.shape[1])
-                if frame.bgr.shape != second.bgr.shape or loop.frames_changed(frame.bgr, second.bgr, threshold=12)[0]:
+                self._require_followup(second)
+                if frame.bgr.shape != second.bgr.shape or not loop.verify_static_frame(
+                        frame.bgr, second.bgr, target_norm=spot)[0]:
                     raise loop.PageChanged("Screen changed after first tap")
+                self._observed("ready")
                 ok = self._write("tap", spot, second)
             return ok, f"tap {spot[0]} {spot[1]} ({label or 'coord'})", label
 

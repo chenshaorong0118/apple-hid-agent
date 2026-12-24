@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from iphone_hub.writer_lease import as_writer
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.ports import AudioBridge
@@ -98,9 +99,15 @@ def controller(tmp_path, factory=None):
 
 def begin(hub, **options):
     # Do not use mock=True: the real controller must launch a real session worker.
-    assert hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False,
-                          auto_dial=False, **options)["ok"]
+    grant = hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False, auto_dial=False, **options)
+    assert grant["ok"]
+    hub._call._test_token = grant["writer_token"]
     return hub._call
+
+
+def stop_owned(hub, session):
+    with as_writer(session._test_token):
+        hub.stop_call()
 
 
 def joined(session, expected="ended"):
@@ -137,8 +144,8 @@ def test_controller_injects_bridge_and_separate_streams_for_each_call(tmp_path):
                 assert ws.input == [RX] and stream.output == [TX]
                 assert not hub.start_call(brief="busy")["ok"]
             finally:
-                hub.stop_call()
-                hub.stop_call()
+                stop_owned(hub, session)
+                stop_owned(hub, session)
                 joined(session)
             assert ws.exited and stream.starts == stream.closes == 1
     assert len(created) == 2 and created[0][2] is not created[1][2]
@@ -171,7 +178,7 @@ def test_no_fallback_or_leak_on_setup_error_or_stop(tmp_path, failure):
         session = begin(hub)
         if failure == "blocked":
             assert stream.started.wait(3)
-            hub.stop_call()
+            stop_owned(hub, session)
         joined(session, "ended" if failure == "blocked" else "error")
         default.assert_not_called()
     factory.assert_called_once_with("bluetooth", hub.audio)
