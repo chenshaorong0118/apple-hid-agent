@@ -110,10 +110,10 @@ function checkGrant(d, sent) {
   if (callWriter === sent && (!d.writer?.held_by_client || d.writer.scope !== 'call')) callWriter = null;
 }
 const localOperator = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && Boolean(pageOperatorToken);
-byId('confirm-device').disabled = !localOperator;
+byId('confirm-device').disabled = true;
 byId('confirm-device').addEventListener('click', async () => {
   const s = kvm, frame = s.frame, note = byId('confirm-note');
-  if (!localOperator || downInfo || !canInput(frame)) {
+  if (!localOperator || byId('confirm-device').disabled || downInfo || !canInput(frame)) {
     note.textContent = '请在本机控制台取得可操作的新画面后再确认。';
     return;
   }
@@ -267,6 +267,7 @@ async function pollKvmStatus() {
 }
 
 function updateControlStatus(d, ap, started) {
+  byId('confirm-device').disabled = !localOperator || d.control_capabilities?.operator_device_confirmation !== true;
   const s = kvm;
   if (d.stopped === true) {
     showStopped(d.control_epoch);
@@ -745,7 +746,7 @@ async function pollStatus() {
           control_epoch:d.control_epoch, stopped:d.stopped, ready:d.ready, writer:d.writer,
           needs_observation:d.needs_observation, busy:!!d.job?.running || (!!d.writer && !d.writer.held_by_client),
           ble_connected:hid.ok === true && hid.ble_connected === true,
-          connection_states:d.connection_states,
+          connection_states:d.connection_states, control_capabilities:d.control_capabilities,
         }, {
           ready:ap.has_frame === true && (ap.frame_state === undefined || ap.frame_state === 'live'),
           connected:ap.airplay_connected, generation:ap.frame_generation, age_ms:ap.frame_age_ms,

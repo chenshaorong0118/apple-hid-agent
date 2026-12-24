@@ -669,6 +669,8 @@ def test_operator_confirms_only_the_live_displayed_set_of_connections(hub):
     auth = {"Authorization": "Bearer web-only"}
     path = "/api/kvm/confirm-device"
     with serving(hub, operator=True) as (request, secret), patch.object(hub.audio, "inspect_hfp", return_value=phone):
+        for endpoint in ("/api/status", "/api/kvm/status"):
+            assert request(endpoint, **auth)[2]["control_capabilities"]["operator_device_confirmation"] is True
         original = ticket(request("/api/kvm/frame", **auth)[1])
         payload = {**original, "operator_token": secret}
         assert not request("/api/status", **auth)[2]["device_association"]["operator_confirmed"]

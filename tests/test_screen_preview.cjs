@@ -144,7 +144,7 @@ async function manual(auto = true) {
 
 const consoleStatus = (screen = {}, extra = {}) => json({
   screen:{...live, frame_generation:'15', ...screen}, ready:true, control_epoch:epoch,
-  hid:{ok:true, ble_connected:true}, ...extra,
+  hid:{ok:true, ble_connected:true}, control_capabilities:{operator_device_confirmation:true}, ...extra,
 });
 async function consolePage() {
   const p = await manual(false);
@@ -605,6 +605,18 @@ test('Escape triggers emergency stop and connection_states refines BLE/HFP badge
   assert.match(p.get('b-bt').textContent, /通话中/);
 });
 
+
+test('operator confirmation requires an advertised local audio bridge', async () => {
+  const p = await consolePage();
+  assert.equal(p.get('confirm-device').disabled, false);
+  for (const caps of [{operator_device_confirmation:false}, undefined]) {
+    await p.poll(consoleStatus({}, {control_capabilities:caps}));
+    assert.equal(p.get('confirm-device').disabled, true);
+    p.get('confirm-device').emit('click');
+    await tick();
+    assert.equal(p.api.confirmation, undefined);
+  }
+});
 
 test('operator confirmation consumes only the displayed ticket without exposing the page token', async () => {
   const p = await consolePage();

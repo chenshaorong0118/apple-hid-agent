@@ -28,7 +28,7 @@ CAPABILITIES = {
     "hid_version": 2, "frame_endpoint": "/api/kvm/frame", "frame_id_required": True,
     "wake_home_epoch_only": True, "one_use": True, "ticket_ttl_s": 15,
     "writer_endpoint": "/api/kvm/writer", "writer_header": "X-Writer-Token",
-    "operator_device_confirmation": True, "abort_inflight": False,
+    "abort_inflight": False,
 }
 
 
@@ -265,6 +265,10 @@ class ActionGate:
         finally:
             self._serial.release()
 
+    def capabilities(self) -> dict[str, Any]:
+        # HFP confirmation needs a local bridge, not a model credential.
+        return {**CAPABILITIES, "operator_device_confirmation": self._hub._idle_audio is not None}
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             revision = self._revision
@@ -293,7 +297,7 @@ class ActionGate:
                 **({"lease": lease} if lease else {}),
                 **({"writer": writer} if writer else {}),
                 "ok": True, "control_epoch": self._epoch, "busy": busy, "ble_connected": ble,
-                "control_capabilities": dict(CAPABILITIES),
+                "control_capabilities": self.capabilities(),
                 "stopped": self.inhibited.is_set(), "abort_inflight": False,
                 "needs_observation": self._needs_observation,
                 "ready": live and ble and not busy and not self.inhibited.is_set() and not self._needs_observation,

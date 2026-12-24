@@ -16,7 +16,7 @@ from .config import Config, extension_error, provider_key_error
 from .controller_call import ControllerCall, _voice_write as _voice_write
 from .device_session import DeviceSession
 from .action_result import outcome
-from .manual_control import CAPABILITIES, ControlDenied, migration_required, valid_text
+from .manual_control import ControlDenied, migration_required, valid_text
 from .ports import AudioBridge, HIDActuator, ScreenSource
 from .screen import (
     MAX_FRAME_AGE_S as MAX_FRAME_AGE_S, MockScreen, UxPlayScreen,
@@ -184,7 +184,7 @@ class HubController(ControllerCall):
             },
             "connection_states": {"airplay": airplay, "ble": ble, "hfp": hfp},
             "device_association": association,
-            "control_capabilities": dict(CAPABILITIES),
+            "control_capabilities": self.manual.capabilities(),
             **({"writer": writer} if writer else {}),
             **({"lease": lease} if lease else {}),
             "screen": screen_st,

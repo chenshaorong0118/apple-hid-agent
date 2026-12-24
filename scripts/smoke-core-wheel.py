@@ -72,8 +72,10 @@ def main() -> None:
                         raise
                     time.sleep(0.05)
             assert json.loads(data)["ready"] is True
+            assert json.loads(data)["control_capabilities"]["operator_device_confirmation"] is False
             # The real Web Console polls general status as well as KVM frames.
             _, data = request("/api/status")
+            assert json.loads(data)["control_capabilities"]["operator_device_confirmation"] is False
             extensions = json.loads(data)["extensions"]
             assert not extensions["voice"]["enabled"] and not extensions["vision"]["enabled"]
             hdr, frame = request("/api/kvm/frame")
