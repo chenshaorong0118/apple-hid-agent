@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from typing import Any
 
+from .action_result import ControlDenied, outcome
 from .config import Config
+from .daemon_client import writer_options
+from .manual_control import migration_required
+from .request_schema import decode_object
 
 
 def _build_hid_payload(args: argparse.Namespace) -> dict[str, Any]:
@@ -23,49 +29,87 @@ def _build_hid_payload(args: argparse.Namespace) -> dict[str, Any]:
     return {"action": args.cmd}
 
 
+def _report(result: dict[str, Any] | None) -> int:
+    if result is None:
+        result = outcome("input", "rejected", "Daemon unreachable. Start hub serve. No direct retry.")
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return 0 if result.get("ok") is True and not result.get("outcome_unknown") else 1
+
+
+def _ticket(headers) -> dict[str, str]:
+    return {"control_epoch": headers["X-Control-Epoch"], "frame_id": headers["X-Frame-Id"]}
+
+
+def _observe(args: argparse.Namespace, cfg: Config, ctrl, auth: dict[str, str]) -> int:
+    from . import cli
+
+    if ctrl is not None:
+        jpeg, headers = ctrl.manual.frame()
+    else:
+        frame = cli._daemon_request(cfg, "/api/kvm/frame", **auth)
+        if not frame or "jpeg" not in frame:
+            return _report(frame)
+        jpeg, headers = frame["jpeg"], frame["headers"]
+    ids = _ticket(headers)
+    if not all(ids.values()):
+        return _report(outcome("observe", "rejected", "Missing frame credentials"))
+    # Never clobber an existing image or follow a symlink supplied as output.
+    with os.fdopen(os.open(args.output, os.O_CREAT | os.O_WRONLY | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
+        f.write(jpeg)
+    _report({"ok": True, **ids, "output": args.output, "width": int(headers["X-Frame-Width"]),
+             "height": int(headers["X-Frame-Height"]), "generation": headers["X-Frame-Generation"]})
+    if not args.direct:
+        return 0
+    # No transferable direct credentials. One request, in this process, after observation.
+    raw = sys.stdin.buffer.readline(4097)
+    if not raw:
+        return 0
+    if len(raw) > 4096:
+        raise ValueError
+    return _report(ctrl.execute_hid(decode_object(raw)))
+
+
 def cmd_hid(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
 
-    payload = cli._build_hid_payload(args)
-    if not args.mock and not args.direct:
-        res = cli._daemon_request(cfg, "/api/hid", payload=payload, timeout=5.0)
-        if res is not None:
-            print(f"ok={res.get('ok')} rtt={res.get('rtt_ms', '-')}ms reply={res.get('reply') or res.get('error', '')} (via daemon)")
-            return 0 if res.get("ok") else 1
-
-    if args.cmd == "orient" and str(args.value).lower() == "auto":
-        ctrl = cli.HubController(cfg, mock=args.mock)
-        try:
-            res = ctrl.auto_orient_now()
-            print(json.dumps(res, ensure_ascii=False))
-            return 0 if res.get("ok") else 1
-        finally:
-            ctrl.close()
-
-    hid = cli.MockHID() if args.mock else cli.SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
+    ctrl = None
     try:
-        if args.cmd == "tap":
-            res_obj = hid.tap(args.x, args.y)
-        elif args.cmd == "swipe":
-            res_obj = hid.swipe(args.x1, args.y1, args.x2, args.y2)
-        elif args.cmd == "type":
-            res_obj = hid.type_text(args.text)
-        elif args.cmd == "key":
-            res_obj = hid.key(args.combo)
-        elif args.cmd == "home":
-            res_obj = hid.home()
-        elif args.cmd == "back":
-            res_obj = hid.back()
-        elif args.cmd == "clear":
-            res_obj = hid.clear()
-        elif args.cmd == "orient":
-            res_obj = hid.set_orient(int(args.value))
-        else:
-            return 1
-        print(f"ok={res_obj.ok} rtt={res_obj.rtt_ms}ms reply={res_obj.reply}")
-        return 0 if res_obj.ok else 1
+        auth = writer_options(args, cfg)
+        if args.direct and args.cmd != "observe" and not args.mock:
+            return _report(outcome("input", "rejected", "Use hub observe --direct --output FILE, "
+                                   "then send one JSON action with the displayed ticket on stdin."))
+        if args.mock or args.direct:
+            ctrl = cli.HubController(cfg, mock=args.mock)
+            ctrl.device.claim()
+        if args.cmd == "observe":
+            return _observe(args, cfg, ctrl, auth)
+        payload = cli._build_hid_payload(args)
+        if args.mock:
+            _, headers = ctrl.manual.frame()
+            return _report(ctrl.execute_hid({**payload, **_ticket(headers)}))
+        epoch, frame_id = getattr(args, "control_epoch", None), getattr(args, "frame_id", None)
+        if not epoch or (args.cmd != "home" and not frame_id):
+            return _report(migration_required())
+        payload["control_epoch"] = epoch
+        if frame_id is not None:
+            payload["frame_id"] = frame_id
+        status = cli._daemon_request(cfg, "/api/kvm/status", **auth)
+        if not status or status.get("ok") is not True:
+            return _report(status)
+        if (status.get("control_capabilities") or {}).get("hid_version") != 2:
+            return _report(outcome("input", "rejected", "Upgrade hub serve before sending ticketed input."))
+        result = cli._daemon_request(cfg, "/api/hid", payload=payload, timeout=8.0, **auth)
+        if result is not None and result.get("ok") is not False and (
+                result.get("action") != payload["action"] or result.get("outcome") != "sent"
+                or result.get("outcome_unknown") is not False):
+            return _report(outcome("input", "outcome_unknown", "Missing acknowledgment. Do not replay."))
+        return _report(result)
+    except (OSError, RuntimeError, ValueError, KeyError, RecursionError) as exc:
+        message = str(exc) if isinstance(exc, ControlDenied) else "Check arguments, device ownership and output path."
+        return _report(outcome("input", "rejected", message))
     finally:
-        hid.close()
+        if ctrl is not None:
+            ctrl.close()
 
 
 def cmd_bt(args: argparse.Namespace, cfg: Config) -> int:
@@ -76,14 +120,5 @@ def cmd_bt(args: argparse.Namespace, cfg: Config) -> int:
         data = cli.collect_audio_status()
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0 if data.get("bt_audio_ready") else 1
-    if action == "pair":
-        res = cli.enable_bt_pairing(args.timeout)
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        if res.get("ok"):
-            print(f"\n蓝牙已开启可发现 {args.timeout} 秒：请在 iPhone 设置 → 蓝牙 里点击连接 '{res['controller'].get('name')}'。")
-        return 0 if res.get("ok") else 1
-    if action == "route":
-        res = cli.ensure_hfp_routing()
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0 if res.get("ok") else 1
-    return 1
+    payload = {"timeout_s": args.timeout} if action == "pair" else {}
+    return _report(cli._daemon_request(cfg, "/api/audio/bt-" + action, payload, timeout=15.0))

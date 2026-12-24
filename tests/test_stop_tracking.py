@@ -64,6 +64,8 @@ def test_stop_does_not_wait_for_voice_or_publish_stale_owner(stage, tmp_path, mo
         return {"ok": True, "run_id": "dial"}
 
     monkeypatch.setattr(server, "VoiceCallSession", Session)
+    # Isolate cancellation during an already-authorized dial from the pairing preflight.
+    monkeypatch.setattr(hub.links, "require_locked", Mock())
     monkeypatch.setattr(hub, "start_run", dial)
     monkeypatch.setattr(hub, "stop_run", Mock(return_value={"ok": True}))
     epoch = hub.manual.epoch
@@ -121,8 +123,8 @@ def test_http_ownership_and_finished_snapshots_without_sockets(tmp_path):
         server.create_server(hub)
     handler = init.call_args.args[-1]
 
-    def request(path, payload=None):
-        req = Mock(path=path)
+    def request(path, payload=None, writer=None):
+        req = Mock(path=path, headers={"X-Writer-Token": writer})
         req._read_json.return_value = payload
         (handler.do_GET if payload is None else handler.do_POST)(req)
         return req._send_json.call_args.args[0]
@@ -132,7 +134,9 @@ def test_http_ownership_and_finished_snapshots_without_sockets(tmp_path):
         hub.start_run("first")
         for n in range(250):
             hub._append_event_locked({"n": n})
-        hub._job_state.update(running=False, status="done", summary={"answer": "first"})
+        with hub._job_lock:
+            hub._job_state.update(running=False, status="done", summary={"answer": "first"})
+            hub.writers.release_locked(hub._run_owner)
         hub.start_run("second")
     old = request("/api/status?run_id=a%20b")
     assert old["job"]["summary"] == {"answer": "first"}
@@ -141,16 +145,19 @@ def test_http_ownership_and_finished_snapshots_without_sockets(tmp_path):
     assert not request("/api/stop", {"run_id": "a b"})["ok"] and not hub._stop_event.is_set()
     assert request("/api/stop", {})["ok"] and hub._stop_event.is_set()
     assert request("/api/status")["events"][0]["seq"] == 251
-    first = hub.start_call(brief="first")["call_id"]
+    hub._job_state["running"] = False
+    grant = hub.start_call(brief="first")
+    first = grant["call_id"]
     hub._call.transcript.extend({"text": str(i)} for i in range(100))
-    assert request("/api/call/stop", {"call_id": first})["ok"]
-    second = hub.start_call(brief="second")["call_id"]
-    assert not request("/api/call/stop", {"call_id": first})["ok"]
+    assert request("/api/call/stop", {"call_id": first}, grant["writer_token"])["ok"]
+    grant = hub.start_call(brief="second")
+    second = grant["call_id"]
+    assert not request("/api/call/stop", {"call_id": first}, grant["writer_token"])["ok"]
     call = request("/api/audio/status?call_id=" + first)["call"]
     assert call["call_id"] == first and not call["active"]
     assert [item["seq"] for item in call["transcript"]] == list(range(21, 101))
     assert hub._call.call_id == second and not hub._call._stop_req.is_set()
-    assert request("/api/call/stop", {})["ok"]
+    assert request("/api/call/stop", {}, grant["writer_token"])["ok"]
 
 
 @pytest.mark.parametrize("voice", [False, True])

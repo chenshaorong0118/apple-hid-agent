@@ -68,7 +68,8 @@ def test_ack_image_ticket_and_legacy_reply(daemon):
             assert base64.b64decode(reply.content[1].data) == daemon._screen.live_jpeg().raw
             # The next command reuses the returned ticket, without a phone_screen call.
             legacy = await _call(client, "phone_type", **_ids(data["screen"]), text="你好🍎", return_screen=False)
-            assert legacy == {"ok": True}
+            assert legacy["ok"] and legacy["outcome"] == "sent" and not legacy["outcome_unknown"]
+            assert "screen" not in legacy and "你好" not in str(legacy)
             assert daemon._hid.history == ["tap 50 100 45", "w:你好🍎"]
 
     asyncio.run(check())
@@ -95,6 +96,8 @@ def test_read_only_requires_both_explicit_grant_and_holder_credential(daemon):
             data = result.structured_content
             assert data["ok"] and data["reason"] == "unchanged"
             assert data["pages"] == data["swipes"] == len(daemon._hid.history) == 1
+            assert data["outcome"] == "sent" and data["observation"] == "ready" and not data["partial"]
+            assert [step["action"] for step in data["steps"]] == ["swipe"]
             assert len(result.content) == 2 and data["final"]["index"] == 0
             assert data["final"]["frame_id"] != current["frame_id"]
             assert grant["lease_id"] not in result.model_dump_json()

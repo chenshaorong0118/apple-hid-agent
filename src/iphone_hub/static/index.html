@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta id="hub-operator-token" name="hub-operator-token" content="">
 <title>iPhone Hub — Zero-App Hardware AI &amp; BT Voice Console</title>
 <style>
 /*__STYLE__*/</style>
@@ -38,6 +39,11 @@
       </div>
     </div>
     <div role="status" id="kvm-note"></div>
+    <div id="kvm-operator" hidden>
+      <p>请先核对手机画面。已开始的手势可能仍在执行。恢复只允许新操作。</p>
+      <button id="kvm-rearm" class="primary">恢复控制</button>
+      <p class="muted">仅本机回环控制台可恢复；外部 AI 与 MCP 无法自动解除急停。</p>
+    </div>
     <div class="row" id="legacy-keys">
       <button onclick="hidAct({action:'home'})">Home</button>
       <button onclick="hidAct({action:'back'})">Back</button>
@@ -117,6 +123,12 @@
         <button onclick="testWebSearch()">🌐 测试联网搜索</button>
         <span id="bt-detail" class="muted"></span>
       </div>
+      <details>
+        <summary id="device-links">自动拨号与挂断前，请核对设备</summary>
+        <p>在主机本地检查镜像、BLE 控制和 HFP 通话均连接到同一部手机。连接变化后请重新确认。</p>
+        <button id="confirm-device">我已核对同一部手机</button>
+        <span role="status" id="confirm-note"></span>
+      </details>
       <div class="row">
         <input id="call-target" type="text" style="flex:1; min-width:140px" placeholder="号码或联系人（如 10086 / 张三）" />
         <select id="call-channel">

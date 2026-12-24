@@ -57,6 +57,9 @@ class TaskLease:
         self._label = ""
         self._allow_list = False
 
+    def disable_list_locked(self) -> None:
+        self._allow_list = False
+
     def _fence_locked(self) -> None:
         manual = self._hub.manual
         manual._epoch = secrets.token_hex(16)
@@ -82,11 +85,22 @@ class TaskLease:
             return
         raise LeaseDenied("Read-only task; action not authorized")
 
+    def has_writers_locked(self) -> bool:
+        return self._writers > 0
+
     @contextmanager
-    def mutation(self) -> Iterator[None]:
+    def mutation(self, *, stopping: bool = False, voice: bool = False) -> Iterator[None]:
         """Block lease acquisition while a non-HID write is in flight, without nesting locks."""
         with self._lock:
             self.check_locked()
+            if not stopping:
+                owner = self._hub.writers.check_locked(voice=voice)
+                if owner is not None and not voice:
+                    raise LeaseDenied("An active writer cannot change hub settings, routing or memory")
+                if owner is None and (self._writers or self._hub.manual._busy()):
+                    raise LeaseDenied("Controller busy. Write not queued.")
+            if not stopping and self._hub.manual.inhibited.is_set():
+                raise LeaseDenied("Emergency stop latched; operator rearm required")
             self._writers += 1
         try:
             yield
@@ -124,7 +138,8 @@ class TaskLease:
                 self._fence_locked()
                 return {"ok": True, "control_epoch": manual._epoch, "lease": None}
 
-            if self._id is not None or self._writers or manual._busy():
+            if (manual.inhibited.is_set() or self._id is not None or self._writers or manual._busy()
+                    or self._hub.writers.active is not None):
                 raise ControlDenied("Controller busy; lease not acquired")
             # New calls are fenced by mutation() before touching _call. Never
             # rotate an active call's auto-hangup epoch, nor acquire _call_lock

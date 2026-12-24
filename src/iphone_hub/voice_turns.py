@@ -187,7 +187,10 @@ class VoiceTurns:
             args = {}
 
         result: dict[str, Any]
-        if name == "web_search":
+        if name == "web_search" and not self.cfg.web_search_enabled:
+            # The advertised tool list isn't an authorization boundary.
+            result = {"ok": False, "error": "Web search disabled"}
+        elif name == "web_search":
             query = str(args.get("query", "")).strip()
             self._emit("web_search_start", query=query)
             try:

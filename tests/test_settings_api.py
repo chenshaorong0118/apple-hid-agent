@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import pytest
 from dotenv import dotenv_values
 
+from iphone_hub.writer_lease import as_writer
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.server import create_server
@@ -250,13 +251,17 @@ def test_voice_call_uses_main_credentials_at_start(tmp_path):
                  openai_grid_api_key="grid", openai_grid_base_url="https://grid.invalid")
     hub = HubController(cfg, mock=True)
     store = SettingsStore(cfg, tmp_path / ".env")
-    assert hub.start_call(brief="test")["ok"]
+    grant = hub.start_call(brief="test")
+    assert grant["ok"]
     first = hub._call.cfg
     store.save({"openai_api_key": "after", "openai_base_url": "https://new.invalid",
                 "openai_grid_base_url": "https://other.invalid", "openai_grid_api_key": "other"})
     assert (first.api_key, first.base_url) == ("before", "https://old.invalid")
-    assert hub.stop_call()["ok"]
-    assert hub.start_call(brief="test")["ok"]
+    with as_writer(grant["writer_token"]):
+        assert hub.stop_call()["ok"]
+    grant = hub.start_call(brief="test")
+    assert grant["ok"]
     second = hub._call.cfg
     assert (second.api_key, second.base_url) == ("after", "https://new.invalid")
-    hub.stop_call()
+    with as_writer(grant["writer_token"]):
+        hub.stop_call()

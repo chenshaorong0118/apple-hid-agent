@@ -111,8 +111,8 @@ def test_finalize_only_once(tmp_path):
 ])
 def test_audio_targets(monkeypatch, mode, nsrc, nsink):
     bridge = Mock()
-    bridge.inspect_hfp.return_value = {"usb_sources": [{"name": "mic"}] * nsrc,
-                                       "usb_sinks": [{"name": "speaker"}] * nsink}
+    bridge.inspect_hfp.return_value = {"usb_sources": [{"name": "mic", "device.id": 9}] * nsrc,
+                                       "usb_sinks": [{"name": "speaker", "device.id": 9}] * nsink}
     spawn = AsyncMock()
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr("iphone_hub.audio_pipewire.bt_audio._run", Mock(return_value=(0, "")))
@@ -154,7 +154,10 @@ def test_web_host_boundary(tmp_path, token):
                 conn.putheader("Authorization", "Bearer " + token)
             conn.putheader("Content-Type", "application/json")
             conn.putheader("Connection", "close")
-            conn.endheaders()
+            body = {"hid": b'{"action":"status"}', "run": b'{"goal":"offline"}'}.get(path)
+            if body is not None:
+                conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders(body)
             with conn.getresponse() as response:
                 return response.status
         finally:
@@ -171,9 +174,10 @@ def test_web_host_boundary(tmp_path, token):
                 ]:
                     assert request(path, hosts, origins) == 403
             assert not hub.method_calls
-        host = custom if token else local
         for path in paths:
-            assert request(path, [host], ["https://" + host]) == 200
+            assert request(path, [local], ["https://" + local]) == 200
+            if token and path in ("hid", "run"):
+                assert request(path, [custom], ["https://" + custom]) == 403
     finally:
         server.shutdown()
         server.server_close()

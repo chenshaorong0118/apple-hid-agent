@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
+from iphone_hub.writer_lease import as_writer
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.hid import MockHID
@@ -92,12 +93,14 @@ def test_lease_requires_explicit_authorization_and_opaque_capability(hub, allowe
 
 
 def test_read_only_rejects_voice_before_stopping_ai_or_hanging_up(hub):
-    assert hub.start_call(brief="test", auto_dial=False)["ok"]
+    started = hub.start_call(brief="test", auto_dial=False)
+    assert started["ok"]
     epoch = hub.manual.epoch
     with pytest.raises(ControlDenied):
         acquire(hub)
     assert hub.manual.epoch == epoch  # Must not lose an active voice session's callback fence.
-    assert hub.stop_call()["ok"]
+    with as_writer(started["writer_token"]):
+        assert hub.stop_call()["ok"]
     acquire(hub)
     with patch.object(hub._call, "request_stop") as stop, patch.object(hub, "_hangup") as tap:
         for response in (hub.stop_call(), hub.stop_call(hangup_device=True),

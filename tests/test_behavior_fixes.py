@@ -41,7 +41,8 @@ def test_landscape_orient_enum_matches_firmware(tmp_path):
             "frame_id": headers["X-Frame-Id"], "control_epoch": headers["X-Control-Epoch"],
         })
         assert res["ok"] is True
-        auto = ctrl_left.auto_orient_now()
+        _, headers = ctrl_left.manual.frame()
+        auto = ctrl_left.auto_orient_now(control_epoch=headers["X-Control-Epoch"], frame_id=headers["X-Frame-Id"])
         assert auto["ok"] is True and auto["orient"] == 2
     finally:
         ctrl_left.close()
@@ -57,7 +58,8 @@ def test_landscape_orient_enum_matches_firmware(tmp_path):
                 "frame_id": headers["X-Frame-Id"], "control_epoch": headers["X-Control-Epoch"],
             })
         # Invalid landscape_orient=3 falls back safely to 1 (landscape-right).
-        auto = ctrl_upside.auto_orient_now()
+        _, headers = ctrl_upside.manual.frame()
+        auto = ctrl_upside.auto_orient_now(control_epoch=headers["X-Control-Epoch"], frame_id=headers["X-Frame-Id"])
         assert auto["ok"] is True and auto["orient"] == 1
     finally:
         ctrl_upside.close()

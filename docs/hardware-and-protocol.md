@@ -61,6 +61,12 @@ The installer restarts PipeWire and WirePlumber and enables both user services. 
 
 在手机蓝牙设置中另行配对 **Linux 主机**，保留开发板配对。常驻服务运行时无需重复启动 `hub serve`。仅在获授权的设备上使用，并遵循[安全说明](../SECURITY.md)。
 
+### Optional USB audio · 可选 USB 音频
+
+USB audio mode requires exactly one named source and one named sink with the same valid PipeWire `device.id`. If the identity is missing or ambiguous, the hub refuses to start the audio stream. Check the two nodes in `pw-dump` on the host. The node IDs themselves are expected to differ.
+
+USB 音频模式要求恰好一个有名称的输入节点和一个有名称的输出节点，两者的 PipeWire `device.id` 必须有效且相同。缺失或不一致时，服务会拒绝启动音频流。可在宿主机用 `pw-dump` 核对节点属性。请对照设备 ID，两个节点自身的 ID 通常不同。
+
 ## Serial v2 · 串口协议
 
 Use a single serial owner. The [host](../src/iphone_hub/hid.py) sends the following sequence over USB CDC at 115200 baud.

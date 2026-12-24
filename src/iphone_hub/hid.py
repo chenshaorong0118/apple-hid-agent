@@ -5,8 +5,9 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import serial
 
@@ -74,20 +75,41 @@ def _invalid_command(line: str) -> bool:
 class SerialHID:
     """Thread-safe, auto-reconnecting USB CDC client for iHIDCore-Hub ESP32-S3 firmware."""
 
-    def __init__(self, port: str = "", baud: int = 115200, timeout: float = 4.0) -> None:
+    def __init__(
+        self, port: str = "", baud: int = 115200, timeout: float = 4.0, *,
+        port_for_open: Callable[[str], str] | None = None,
+    ) -> None:
+        self._port_for_open = port_for_open
         self._preferred_port = port
         self._baud = baud
         self._timeout = timeout
         self._lock = threading.RLock()
+        self._closed = threading.Event()
+        self._inhibit = threading.Event()
         self._tagged = False
         self.port = ""
         self.ser: serial.Serial | None = None
         self._connect()
 
+    def bind_inhibit(self, inhibit: threading.Event) -> None:
+        """Bind before publishing this handle to any hub worker."""
+        self._inhibit = inhibit
+
+    @contextmanager
+    def _command_lock(self):
+        with self._lock:
+            try:
+                yield
+            finally:
+                if self._closed.is_set():
+                    self._disconnect()
+
     def _connect(self) -> None:
         resolved = discover_serial_port(self._preferred_port)
         if not resolved:
             raise RuntimeError("No ESP32-S3 serial port found (/dev/serial/by-id/* or /dev/ttyACM*)")
+        if self._port_for_open is not None:
+            resolved = self._port_for_open(resolved)
         self.port = resolved
         if self.ser is not None:
             try:
@@ -153,8 +175,10 @@ class SerialHID:
         else:
             wait_prefix = tuple(p for p in wait_prefix if p in ("[OK]", "[ERR]"))
         attempts = 2 if read_only else 1
-        with self._lock:
+        with self._command_lock():
             for attempt in range(attempts):
+                if self._closed.is_set() or (not read_only and self._inhibit.is_set()):
+                    return HIDResult(False, line, "[ERR] control stopped", 0.0)
                 try:
                     if self.ser is None or not self.ser.is_open:
                         self._connect()
@@ -162,12 +186,16 @@ class SerialHID:
                         # Never send a mutation to a legacy board. Probe even with BLE offline.
                         probe = self._send_once("s", ("[STATUS]",))
                         if not probe.ok:
-                            self.close()
+                            self._disconnect()
                             return HIDResult(False, line, probe.reply, probe.rtt_ms)
                 except (OSError, RuntimeError) as exc:
                     result = HIDResult(False, line, f"[ERR] serial setup failed before command: {exc}", 0.0)
                 else:
                     try:
+                        # Recheck after reconnect/probe. This is the commit point for
+                        # each individual command, including clear and multiline type.
+                        if self._closed.is_set() or (not read_only and self._inhibit.is_set()):
+                            return HIDResult(False, line, "[ERR] control stopped", 0.0)
                         result = self._send_once(line, wait_prefix)
                     except OSError as exc:
                         if read_only:
@@ -182,9 +210,9 @@ class SerialHID:
                         # Reopen after a missing ACK. Only the tag, not a port flush,
                         # keeps a delayed response from satisfying the next request.
                         if result.outcome_unknown or (read_only and not result.ok):
-                            self.close()
+                            self._disconnect()
                         return result
-                self.close()
+                self._disconnect()
                 if attempt + 1 < attempts:
                     time.sleep(0.25)
             return result
@@ -272,14 +300,23 @@ class SerialHID:
     def back(self) -> HIDResult:
         return self.send_cmd("back")
 
+    def _disconnect(self) -> None:
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+            self.ser = None
+        self._tagged = False
+
     def close(self) -> None:
-        with self._lock:
-            if self.ser is not None:
-                try:
-                    self.ser.close()
-                except Exception:
-                    pass
-                self.ser = None
+        # A busy command owns cleanup on exit, even if the bounded drain expires.
+        self._closed.set()
+        if self._lock.acquire(timeout=1.0):
+            try:
+                self._disconnect()
+            finally:
+                self._lock.release()
 
 
 class MockHID:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from concurrent.futures import Future
 from unittest.mock import Mock
 
@@ -103,7 +104,8 @@ class _StaticResumeScreen(MockScreen):
     def grab(self, target_width: int = 540, **kwargs) -> Frame:
         if self.stale or not self.connected:
             raise ScreenUnavailable("No live AirPlay frame")
-        return Frame(self._current.copy(), encode_jpeg(self._current), 1.0, 2.0)
+        sample = self.live_jpeg()
+        return Frame(self._current.copy(), sample.raw, sample.mtime_ns / 1e9, 2.0, sample)
 
     def wait_settled(self, **kwargs) -> Frame:
         if self._after_tap is not None:
@@ -112,7 +114,7 @@ class _StaticResumeScreen(MockScreen):
 
     def live_jpeg(self) -> LiveJPEG:
         h, w = self._current.shape[:2]
-        return LiveJPEG(encode_jpeg(self._current), 1_000_000_000, self.gen, w, h)
+        return LiveJPEG(encode_jpeg(self._current), time.time_ns(), self.gen, w, h)
 
 
 def test_verify_static_frame_allows_status_bar_clock_change_only():
@@ -212,6 +214,51 @@ def test_ocr_static_reverify_executes_safe_tap_without_replanning(tmp_path):
     assert len(reverified) == 1 and reverified[0]["ok"] is True
     # Privacy default: no label text leaked in events.jsonl
     assert "Notes" not in logger.events_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", ["clock", "target", "disconnect", "generation"])
+def test_daemon_static_resume_reissues_only_the_reverified_action(tmp_path, monkeypatch, change):
+    from iphone_hub.config import Config
+    from iphone_hub.controller import HubController
+
+    initial = _base_screen()
+    resumed = initial.copy()
+    cv2.rectangle(resumed, (15, 4), (140, 40), (245, 245, 245), -1)
+    if change == "target":
+        cv2.rectangle(resumed, (155, 384), (248, 420), (10, 10, 10), -1)
+    screen = _StaticResumeScreen(initial, resumed, after_tap=np.full_like(initial, 175))
+    hid = MockHID()
+    hub = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, mock=True)
+    brain = Mock(early=False)
+    builder = _FakeTreeBuilder()
+    monkeypatch.setattr(hub, "_get_tree_builder", lambda: builder)
+    monkeypatch.setattr("iphone_hub.controller.make_backends", lambda *args, **kwargs: (brain, None, True))
+
+    def decide(**kwargs):
+        if brain.decide.call_count == 1:
+            if change == "generation":
+                screen.gen = "101"
+            elif change == "disconnect":
+                screen.connected = False
+            else:
+                screen.stale = True
+            return BrainReply("offline", "", "", None, [ParsedAction("tap_id", "tap #1", {"id": 1})], 1)
+        return BrainReply("offline", "", "", None, [ParsedAction("done", "done", {"answer": "ok"})], 1)
+
+    brain.decide.side_effect = decide
+    try:
+        assert hub.start_run("offline", max_steps=3, use_jev=False)["ok"]
+        hub._job_thread.join(5)
+        assert not hub._job_thread.is_alive() and not hub.writers.active
+        assert hid.history == (["tap 500 500 45"] if change == "clock" else [])
+        result = hub._job_state["summary"]
+        if change in ("clock", "target"):
+            assert result["status"] == "done" and screen.wait_calls == 1
+            assert result["latencies"]["reverify_ms"]["count"] == 1
+        else:
+            assert result["status"] in ("cancelled", "interrupted")
+    finally:
+        hub.close()
 
 
 def test_ocr_static_reverify_rejects_local_page_change_and_replans(tmp_path):

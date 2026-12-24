@@ -110,6 +110,10 @@ def test_stdio_cli_to_mock_daemon_without_model_key(hub, tmp_path):
             assert (await client.call_tool("phone_home", home)).is_error
             assert hid.history == ["w:你好🍎", "home"]
             ctrl._screen._full.fill(140)
+            # A fresh observation alone cannot restore a stopped MCP client's writes.
+            observed = (await client.call_tool("phone_screen")).structured_content
+            assert (await client.call_tool("phone_home", {"control_epoch": observed["control_epoch"]})).is_error
+            ctrl.manual.rearm(observed["control_epoch"])  # Trusted operator, outside MCP.
             await _check_step_a(client)
 
     asyncio.run(check())
@@ -357,3 +361,29 @@ def test_stop_bypasses_saturated_tool_pool(http, monkeypatch):
             finally:
                 release.set()
                 slow.result(2)
+
+
+def test_stateless_mcp_call_grant_is_request_scoped(hub):
+    cfg, ctrl, hid = hub
+    endpoint = MCPDaemon(cfg)
+
+    def send(name, **args):
+        return invoke(cfg, endpoint, "phone_" + name, args)[0]
+
+    started = send("call_start", brief="offline")
+    grant = started["call_lease_id"]
+    assert len(grant) == 64
+    assert not send("call_nudge", text="other")["ok"]
+    assert not send("call_hangup", call_lease_id="0" * 64)["outcome_unknown"]
+    assert not send("screen")["ok"]
+    assert not send("screen", call_lease_id="invalid")["ok"]
+    assert not send("stop", call_lease_id=grant)["ok"]  # stop takes no secret
+    assert grant not in str(send("call_status")) and grant not in str(send("status"))
+    screen = send("screen", call_lease_id=grant)
+    ticket = {key: screen[key] for key in ("frame_id", "control_epoch")}
+    assert not send("tap", x=9, y=15, **ticket)["ok"]
+    assert send("tap", x=9, y=15, call_lease_id=grant, **ticket)["ok"]
+    assert not send("screen")["ok"]  # the shared adapter did not retain a grant
+    assert send("stop")["stopped"] and hid.history == ["tap 9 15 45"]
+    assert not send("call_hangup", call_lease_id=grant)["ok"]
+    assert not ctrl.writers.active

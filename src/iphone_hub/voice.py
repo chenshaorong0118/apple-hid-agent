@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Iterable
 from typing import Any, Callable
 from uuid import uuid4 as uuid4
 
@@ -38,9 +39,26 @@ __all__ = [
 ]
 
 _RETRY_DELAY_S = 5.0
+_SETUP_TIMEOUT_S = 15.0
 
 # The worker owns the returned stream; the bridge may be shared across calls.
 AudioStreamFactory = Callable[[str, AudioBridge], AudioStream]
+
+
+class _History(deque):
+    """Bound retained entries without resetting the CLI cursor on eviction."""
+
+    def __init__(self, limit: int):
+        super().__init__(maxlen=limit)
+        self.total = 0
+
+    def append(self, item: dict[str, Any]) -> None:
+        super().append(item)
+        self.total += 1
+
+    def extend(self, items: Iterable[dict[str, Any]]) -> None:
+        for item in items:
+            self.append(item)
 
 
 class VoiceCallSession(VoiceAudio, VoiceTurns):
@@ -66,6 +84,9 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
         self.cfg = cfg
         self.on_event = on_event
         self.on_end_call = on_end_call
+        self.writer_ready: Callable[[], bool] | None = None
+        self.writer_revoked: threading.Event | None = None
+        self.on_closed: Callable[[], None] | None = None
         self.check_ui_answered = check_ui_answered
         self.call_id = f"call-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}"
         self.run_dir = self.cfg.runs_dir / self.call_id
@@ -88,8 +109,8 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
         self.ended_at: float | None = None
         self.end_reason: str = ""
         self.summary_text: str = ""
-        self.transcript: list[dict[str, Any]] = []
-        self.searches: list[dict[str, Any]] = []
+        self.transcript = _History(80)
+        self.searches = _History(20)
 
         self._ws: Any = None
         self._tx_queue: asyncio.Queue[bytes] | None = None
@@ -156,9 +177,9 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
                 "end_reason": self.end_reason,
                 "summary": self.summary_text,
                 "transcript": [{**item, "seq": i + 1} for i, item in enumerate(
-                    self.transcript[-80:], start=max(0, len(self.transcript) - 80)
+                    self.transcript, start=self.transcript.total - len(self.transcript)
                 )],
-                "searches": list(self.searches)[-20:],
+                "searches": list(self.searches),
             }
 
     def start(self) -> None:
@@ -264,7 +285,7 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
                     "call_id": self.call_id, "state": self.state, "end_reason": reason,
                     "started_at": self.started_at, "ended_at": self.ended_at,
                     "audio_mode": self.cfg.audio_mode if self.cfg.audio_mode in {"usb", "local", "bluetooth"} else "unknown",
-                    "transcript_count": len(self.transcript), "search_count": len(self.searches),
+                    "transcript_count": self.transcript.total, "search_count": self.searches.total,
                 }
                 summary_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
             except Exception:
@@ -273,6 +294,8 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
                 loop.run_until_complete(loop.shutdown_asyncgens())
             finally:
                 loop.close()
+                if self.on_closed is not None:
+                    self.on_closed()
 
     def _build_session_update(self) -> dict[str, Any]:
         tools: list[dict[str, Any]] = [
@@ -396,22 +419,29 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
             raise asyncio.CancelledError
 
         url = self._ws_url()
+        setup_deadline = asyncio.get_running_loop().time() + _SETUP_TIMEOUT_S
         async with websockets.connect(
             url,
             additional_headers={"Authorization": f"Bearer {self.cfg.api_key}"},
             max_size=8 * 1024 * 1024,
-            open_timeout=15.0,
+            open_timeout=_SETUP_TIMEOUT_S,
             close_timeout=3.0,
         ) as ws:
             self._ws = ws
-            await ws.recv()  # session.created
-            await self._send_ws(self._build_session_update())
-            while True:
-                msg = json.loads(await ws.recv())
-                if msg.get("type") == "error":
-                    raise RuntimeError(f"OpenAI Realtime setup error: {msg.get('error')}")
-                if msg.get("type") == "session.updated":
-                    break
+            try:
+                async with asyncio.timeout_at(setup_deadline):
+                    created = json.loads(await ws.recv())
+                    if created.get("type") != "session.created":
+                        raise RuntimeError("Expected session.created during Realtime setup")
+                    await self._send_ws(self._build_session_update())
+                    while True:
+                        msg = json.loads(await ws.recv())
+                        if msg.get("type") == "error":
+                            raise RuntimeError("Realtime session update failed")
+                        if msg.get("type") == "session.updated":
+                            break
+            except TimeoutError as exc:
+                raise RuntimeError("Realtime session setup timed out") from exc
 
             with self._lock:
                 if self._stop_req.is_set():

@@ -1,5 +1,7 @@
 # MCP 与 Web KVM（Issue #15、#16）
 
+旧脚本请先看[带票操作、结果判读和直连](control-api.md)。`/api/hid` 与 KVM 共用一次性票据。MCP 工具清单不随兼容接口扩展。
+
 一个 `hub serve` 进程拥有屏幕和 HID 设备；Web 与 MCP 共用它。MCP 是物理设备接口，不做意图规划，不内置个人助理、日程、通用命令或 fast-step。可选的本机分页笔记仅存设备与应用布局。不要求安装 MCP 依赖即可在 Web Console 使用 KVM。
 
 ## Web KVM：无模型 API Key 也能手控
@@ -8,8 +10,16 @@
 
 - 鼠标点按、拖拽走原生 HID 0x0D；在当前可写焦点输入一行文字，用原生 HID 0x10 直输中文、Emoji，不用剪贴板、不自动按 Enter。拒绝换行、控制字符和超过单次上限的输入，不自动切块或重试。每次文字最多 128 个 UTF-16 单元。
 - 手势绑定实际显示的 JPEG。网页仍按画面本身的 3 秒新鲜度注销预览和手势；服务端的 15 秒票据不会延长页面上冻住的画面。黑帧、断流、探测失败、投屏代次变化、画面尺寸或坐标动作的 HID 方向不匹配，都会拦截。普通 MJPEG 预览和 1A 的 VFR 处理不变。
-- Home 是无坐标的唤醒尝试，可以在没有画面时使用，不解锁手机。急停先取消待发手势和票据，再请求停止当前运行和 AI 通话；不会默认挂断，也不能撤回已发到串口的命令。网页急停后需主动恢复手动 KVM，不能靠后台轮询解锁。不要把取消网络请求当成急停。
+- Home 是无坐标的唤醒尝试，可以在没有画面时使用，不解锁手机。急停先取消待发手势和票据，再请求停止当前运行和 AI 通话；不会默认挂断，也不能撤回已发到串口的命令。急停后控制权持续锁定。取消网络请求无法替代急停。
 - “零 Key”指不需要模型提供商的 API Key，不等于关闭 Web 鉴权或暴露到公网。已有自动任务的确认保护保持不变；无语义的坐标工具不会识别支付、购买等高风险画面，外部客户端需在这些动作前让人确认。
+
+## 急停后如何恢复
+
+1. 在 Web 控制台按 Esc 或点击急停，也可以从 MCP 调用 `phone_stop`。当 `stopped=true` 时，当前服务拒绝新输入、Home、翻页、新任务、AI 语音和物理挂断。仍可查看镜像和状态。`abort_inflight=false` 表示板子可能继续执行已经收到的手势和文字。先检查手机是否已经完成该动作。
+2. 在宿主机本地回环地址打开 Web 控制台（例如 `http://127.0.0.1:8765/`），核对真机画面后直接点击「恢复控制」。服务端只在响应本机回环的首页 HTML 时注入一次性进程级 `operator_token`，前端读入内存后立即从 DOM 移除；远端 LAN 访客、JSON API、MCP 与 Skydive 均无法获取该令牌或调用恢复接口。
+3. 若旧任务或语音还在结束，等待完成后再确认。每次急停与成功恢复都会作废先前的画面票据。恢复后重新观察，之前的动作不会自动续跑。普通停止任务与本页暂停不锁定整台设备。
+
+恢复仅通过本机 `POST /api/kvm/rearm` 接受当前 `control_epoch` 与页面 `operator_token`（并校验本机回环来源、`Host`、`Origin` 与 `Sec-Fetch-Site`）。MCP 未开放该路由。锁存覆盖当前 daemon 生命周期，刷新、取帧、客户端重连均不会解锁。重启 daemon 会建立新会话。请将宿主账户与原始串口访问限制给受信任的操作者。
 
 ## MCP：stdio 或 Streamable HTTP
 
@@ -27,8 +37,14 @@ MCP 客户端（如启用 `use_structured_content=True` 的 OpenAI Agents SDK）
 | --- | --- |
 | `phone_screen`、`phone_status` | 返回有效屏幕和最小设备状态；`phone_status` 不返回通话转录、密钥或输入原文。 |
 | `phone_tap`、`phone_swipe`、`phone_multitouch`、`phone_type`、`phone_home` | 单次物理操作。坐标是整数 0–1000。多点仅支持当前固件现有的双指捏合，不提供任意五指轨迹。屏幕相关动作需新鲜画面凭据。 |
-| `phone_call_start`、`phone_call_nudge`、`phone_call_status`、`phone_call_hangup` | 接管现有语音会话、不启动规划器代拨。模型语音路径仍需原有 Key。挂断报告以原生挂断结果为准；找不到可靠挂断控件就不盲点。 |
+| `phone_call_start`、`phone_call_nudge`、`phone_call_status`、`phone_call_hangup` | 为手动通话启动语音会话，不启动规划器代拨。语音仍需原有 Key。挂断需要本地人工确认同机，找不到可靠挂断控件就停止。 |
 | `phone_stop` | 停止受管操作与 AI 通话，不等价于结束手机系统通话。 |
+
+### 通话期间的控制权
+
+`phone_call_start` 成功返回私有的 `call_lease_id`。需要同一通话的写权限时，每次调用 `phone_screen`、`phone_status`、手势、输入、`phone_home`、`phone_read_list`、`phone_call_nudge` 或 `phone_call_hangup` 都传入它。挂断会先停止语音，设备结果看 `hung_up`，为 `null` 时不要重试。会话结束、换代或急停后旧凭据作废。仅在当前任务内存中保存，不要写入设备笔记、脚本、日志或网址。
+
+这与 `phone_lease` 的只读检查授权分开。MCP 无权确认同机、解除急停或申请独立的屏幕写权限。使用本地控制台核对投屏、BLE 和 HFP，详见[通话控制权和凭据](control-api.md#call-ownership)。其他客户端可以看只读预览或急停。
 
 `phone_screen` 和 `/api/kvm/frame` 签发的 `frame_id` 最长有效 15 秒，仍为单次票据，消费或急停等事件可提前作废。动作发出前，服务端独立检查当前最新画面是否仍在 3 秒内、可用且与出票时同一投屏代次、相同尺寸。相同页面的 VFR 新帧不会延长原票据的时限。
 

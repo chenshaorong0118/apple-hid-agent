@@ -5,7 +5,6 @@ import asyncio
 import json
 import socket
 import threading
-import urllib.error
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import TestCase
@@ -16,6 +15,7 @@ import pytest
 from iphone_hub import cli
 from iphone_hub.brain import BrainReply, ParsedAction, is_high_risk, parse_do_line, parse_reply
 from iphone_hub.cache import ActionCache, TapStep
+from iphone_hub.writer_lease import as_writer
 from iphone_hub.config import Config
 from iphone_hub.hid import HIDResult, MockHID, _to10k
 from iphone_hub.loop import AgentLoop, LoopConfig
@@ -37,7 +37,7 @@ def test_shutdown_blocks_late_hid_and_admission(tmp_path):
         resume.wait(10)
         return original(cfg)
 
-    with patch.object(hub, "_get_hid", delayed), patch("iphone_hub.controller.MockHID") as factory:
+    with patch.object(hub, "_get_hid", delayed), patch("iphone_hub.device_session.MockHID") as factory:
         assert hub.start_run("test")["ok"] and paused.wait(3)
         worker = hub._job_thread
         closer = threading.Thread(target=hub.close)
@@ -175,6 +175,13 @@ class _FakeBrain:
                 prompt_tokens=100,
                 completion_tokens=20,
             )
+        if self.calls == 2:
+            assert any("Replan the remaining actions" in s for s in history)
+            return BrainReply(
+                model="mock-fast", raw_text="DO: type 瑞幸咖啡", think="", plan=None,
+                actions=[parse_do_line("type 瑞幸咖啡")], total_ms=9.0,
+                prompt_tokens=90, completion_tokens=10,
+            )
         return BrainReply(
             model="mock-fast",
             raw_text="THINK: done\nDO: done completed",
@@ -203,9 +210,10 @@ def test_agent_loop_end_to_end_and_telemetry(tmp_path: Path, debug):
     summary = loop.run("search coffee")
     assert summary["status"] == "done"
     assert summary["answer"] == "completed"
-    assert summary["counters"]["rounds"] == 2
+    assert summary["counters"]["rounds"] == 3
     assert summary["counters"]["actions"] == 2
-    assert summary["tokens"]["prompt"] == 180
+    assert [item["action"] for item in summary["writes"]] == ["tap", "type"]
+    assert summary["tokens"]["prompt"] == 270
     assert (tmp_path / "test-run" / "events.jsonl").exists()
     assert (tmp_path / "test-run" / "summary.json").exists()
     loaded = json.loads((tmp_path / "test-run" / "summary.json").read_text(encoding="utf-8"))
@@ -512,9 +520,13 @@ def test_web_server_api_endpoints(tmp_path: Path):
         jpg = urllib.request.urlopen(f"{base}/api/frame.jpg").read()
         assert jpg[:2] == b"\xff\xd8" and jpg[-2:] == b"\xff\xd9"
 
+        def ticket():
+            with urllib.request.urlopen(f"{base}/api/kvm/frame") as frame:
+                return {"frame_id": frame.headers["X-Frame-Id"], "control_epoch": frame.headers["X-Control-Epoch"]}
+
         req = urllib.request.Request(
             f"{base}/api/hid",
-            data=json.dumps({"action": "auto_orient"}).encode("utf-8"),
+            data=json.dumps({**ticket(), "action": "auto_orient"}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -524,7 +536,7 @@ def test_web_server_api_endpoints(tmp_path: Path):
 
         req2 = urllib.request.Request(
             f"{base}/api/hid",
-            data=json.dumps({"action": "type", "text": "你好🎉", "enter": True}).encode("utf-8"),
+            data=json.dumps({**ticket(), "action": "type", "text": "你好🎉", "enter": True}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -561,7 +573,9 @@ def test_web_server_api_endpoints(tmp_path: Path):
         assert cres["ok"] is True
         assert cres["web_search"] is True
 
-        streq = urllib.request.Request(f"{base}/api/call/stop", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+        streq = urllib.request.Request(f"{base}/api/call/stop", data=b"{}",
+                                       headers={"Content-Type": "application/json", "X-Writer-Token": cres["writer_token"]},
+                                       method="POST")
         stres = json.loads(urllib.request.urlopen(streq).read().decode("utf-8"))
         assert stres["ok"] is True
     finally:
@@ -875,7 +889,7 @@ def test_end_call_awaits_device_hangup(tmp_path):
     cfg = VoiceCallConfig("test", "", runs_dir=tmp_path, audio_mode="local")
     session = VoiceCallSession(cfg, on_end_call=hangup)
     ws = MagicMock()
-    ws.recv = AsyncMock(return_value='{"type":"session.updated"}')
+    ws.recv = AsyncMock(side_effect=['{"type":"session.created"}', '{"type":"session.updated"}'])
     ws.send = AsyncMock()
     ws.close = AsyncMock()
 
@@ -911,18 +925,22 @@ def test_call_start_stop_owns_dial_run(tmp_path):
         assert result["dial"]["run_id"] == "dial"
         assert ctrl._job_state["call_id"] == result["call_id"]
         assert not ctrl.start_call(brief="duplicate")["ok"]
-        ctrl.stop_call()
+        with as_writer(result["writer_token"]):
+            ctrl.stop_call()
         assert ctrl._stop_event.is_set()
         ctrl._job_state["running"] = False
-        assert ctrl.start_call(brief="test", target="123")["ok"]
+        second = ctrl.start_call(brief="test", target="123")
+        assert second["ok"]
         ctrl._job_state["running"] = False
-        assert ctrl.start_run("unrelated")["ok"]  # even if IDs collide within one second
-        ctrl.stop_call()
+        assert not ctrl.start_run("unrelated")["ok"]
+        with as_writer(second["writer_token"]):
+            ctrl.stop_call()
+        assert ctrl.start_run("unrelated")["ok"]
         assert not ctrl._stop_event.is_set()
         with patch.object(VoiceCallSession, "stop") as stop:
             assert not ctrl.start_call(brief="busy", target="123")["ok"]
-            stop.assert_called_once()
-            assert ctrl._call is None
+            stop.assert_not_called()  # Rejected before creating a new session.
+            assert ctrl._call.call_id == second["call_id"]
 
 
 def test_call_claim_before_worker_and_rollback(tmp_path):
@@ -931,18 +949,20 @@ def test_call_claim_before_worker_and_rollback(tmp_path):
         assert not ctrl.start_call(brief="test")["ok"]
         assert ctrl._call is None
     with patch("threading.Thread.start") as start:
-        assert ctrl.start_call(brief="test")["ok"]
+        started = ctrl.start_call(brief="test")
+        assert started["ok"]
         assert not ctrl.start_call(brief="duplicate")["ok"]
         start.assert_called_once()
-        ctrl.stop_call()
+        with as_writer(started["writer_token"]):
+            ctrl.stop_call()
 
 
-def test_cli_parser_keeps_legacy_surface_and_adds_only_mcp():
+def test_cli_parser_keeps_legacy_surface_and_adds_observation():
     parser = cli.build_parser()
     commands = next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     assert list(commands) == [
         "doctor", "status", "bt", "search", "call", "call-stop", "hangup", "nudge", "dtmf",
-        "bench", "tree", "home", "back", "clear", "tap", "swipe", "type", "key", "orient",
+        "bench", "tree", "observe", "home", "back", "clear", "tap", "swipe", "type", "key", "orient",
         "run", "serve", "mcp",
     ]
     parse = parser.parse_args
@@ -981,16 +1001,20 @@ def test_cli_module_reexports_and_patch_propagation():
     cfg = Config()
     parse = cli.build_parser().parse_args
     with patch.object(cli, "_daemon_request", return_value=None) as request, \
-         patch.object(cli, "SerialHID") as hid, patch.object(cli, "UxPlayScreen") as screen:
-        hid.return_value.tap.return_value.ok = True
-        assert cmd_device.cmd_hid(parse(["tap", "1", "2"]), cfg) == 0
-        request.assert_called_once_with(cfg, "/api/hid", payload={"action": "tap", "x": 1, "y": 2}, timeout=5.0)
-        hid.return_value.tap.assert_called_once_with(1, 2)
-        hid.reset_mock()
-        hid.return_value.status_info.return_value = {"ble_connected": False}
+         patch("iphone_hub.device_session.SerialHID") as hid, patch.object(cli, "HubController") as ctrl:
+        assert cmd_device.cmd_hid(parse(["tap", "1", "2"]), cfg) == 1
+        request.assert_not_called()
+        assert cmd_device.cmd_hid(parse(["tap", "1", "2", "--frame-id", "a", "--control-epoch", "b"]), cfg) == 1
+        request.assert_called_once_with(cfg, "/api/kvm/status")
+        assert cmd_agent.cmd_run(parse(["run", "test"]), cfg) == 1
+        assert cli.cmd_status(parse(["status"]), cfg) == 1
+        assert cli.cmd_call_ctl(parse(["hangup"]), cfg) == 1
+        hid.assert_not_called()
+        ctrl.assert_not_called()
+        ctrl.return_value.manual.hid_status.return_value = {"ble_connected": False}
         assert cmd_agent.cmd_run(parse(["run", "test", "--direct"]), cfg) == 2
-        hid.assert_called_once_with(port=cfg.serial_port, baud=cfg.serial_baud)
-        screen.return_value.close.assert_called_once_with()
+        ctrl.return_value.device.claim.assert_called_once()
+        ctrl.return_value.close.assert_called_once()
 
     with patch.object(cli, "HubController") as controller, \
          patch.object(cli, "create_server", side_effect=ValueError("test")) as create:
@@ -1003,21 +1027,24 @@ def test_cli_module_reexports_and_patch_propagation():
 def test_daemon_timeout_never_replays_action():
     cfg = Config(web_api_token="secret")
     parser = cli.build_parser()
-    with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")) as request, \
-         patch.object(cli, "SerialHID") as hid, patch.object(cli, "HubController") as controller:
-        assert cli.cmd_hid(parser.parse_args(["tap", "1", "2"]), cfg) == 1
-        assert request.call_args.args[0].get_header("Authorization") == "Bearer secret"
+    with patch("iphone_hub.daemon_client.http.client.HTTPConnection") as connection, \
+         patch("iphone_hub.device_session.SerialHID") as hid, patch.object(cli, "HubController") as controller:
+        request = connection.return_value.request
+        request.side_effect = TimeoutError("timed out")
+        assert cli.cmd_hid(parser.parse_args(["home", "--control-epoch", "epoch"]), cfg) == 1
+        assert request.call_args.kwargs["headers"]["Authorization"] == "Bearer secret"
         assert cli.cmd_run(parser.parse_args(["run", "test"]), cfg) == 1
         assert cli.cmd_call_ctl(parser.parse_args(["hangup"]), cfg) == 1
         request.side_effect = None
-        request.return_value.__enter__.return_value.read.side_effect = TimeoutError("read timed out")
-        assert cli.cmd_hid(parser.parse_args(["tap", "1", "2"]), cfg) == 1
+        connection.return_value.getresponse.side_effect = TimeoutError("read timed out")
+        request.reset_mock()
+        result = cli._daemon_request(cfg, "/api/hid", {"action": "home"})
+        assert result["outcome_unknown"] and "uncertain" in result["error"]
+        request.assert_called_once()
         hid.assert_not_called()
         controller.assert_not_called()
-        request.side_effect = urllib.error.URLError(ConnectionRefusedError())
+        request.side_effect = ConnectionRefusedError()
         assert cli._daemon_request(cfg, "/api/hid", {}) is None
-        request.side_effect = urllib.error.URLError(TimeoutError())
-        assert "uncertain" in cli._daemon_request(cfg, "/api/run", {})["error"]
 
 
 def test_unexpected_pw_cat_failure(tmp_path):
@@ -1069,7 +1096,8 @@ def _unbound_server(ctrl, host="127.0.0.1"):
 def _http(server, path, headers="", method="GET"):
     client, peer = socket.socketpair()
     with client, peer:
-        client.sendall(f"{method} {path} HTTP/1.1\r\nHost: localhost:8765\r\nConnection: close\r\n{headers}\r\n".encode())
+        body = "Content-Length: 2\r\n\r\n{}" if method == "POST" else "\r\n"
+        client.sendall(f"{method} {path} HTTP/1.1\r\nHost: localhost:8765\r\nConnection: close\r\n{headers}{body}".encode())
         client.shutdown(socket.SHUT_WR)
         client.settimeout(2)
         server.process_request(peer, ("127.0.0.1", 1234))
@@ -1156,7 +1184,10 @@ def test_ports_protocol_conformance_and_injection(tmp_path):
     try:
         status = ctrl.get_status()
         assert status["ready"] and status["audio"]["source"] == "offline"
-        assert ctrl.hangup_call_on_device(force=False)["already_ended"]
+        ended = ctrl.hangup_call_on_device(force=False)
+        assert ended["already_ended"] and ended["hung_up"] is True
+        assert ended["goal_verification"] == "verified" and ended["outcome"] is None
+        assert ended["observation"] == "ready" and not ended["attempts"]
         assert not hid.history
         with _unbound_server(ctrl) as server:
             headers = "Content-Type: application/json\r\n"
@@ -1208,7 +1239,7 @@ def test_black_out_blocks_manual_actions(tmp_path, state):
     assert not hid.history
     screen.status.reset_mock()
     assert ctrl.execute_hid({"action": "status"})["ble_connected"]
-    assert ctrl.execute_hid({"action": "home"})["ok"]
+    assert ctrl.execute_hid({"action": "home", "control_epoch": ctrl.manual.epoch})["ok"]
     assert hid.history == ["home"]
     screen.status.assert_not_called()
 
@@ -1216,8 +1247,10 @@ def test_black_out_blocks_manual_actions(tmp_path, state):
 def test_managed_type_rechecks_before_enter(tmp_path):
     screen, hid = MockScreen(), MockHID()
     ctrl = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, mock=True)
+    _, headers = ctrl.manual.frame()
     screen.status = Mock(side_effect=[screen.status(), TimeoutError("probe failed")])
-    result = ctrl.execute_hid({"action": "type", "text": "abc", "enter": True})
+    result = ctrl.execute_hid({"action": "type", "text": "abc", "enter": True,
+                               "control_epoch": headers["X-Control-Epoch"], "frame_id": headers["X-Frame-Id"]})
     assert not result["ok"] and hid.history == ["w:abc"]
 
 
@@ -1341,7 +1374,10 @@ def test_device_hangup_only_taps_detected_targets(tmp_path, stage):
         UIElement(1, "text", "挂断", (0, 0, 1, 1), 420, 800)
     ])
     red = None if stage == "ocr" else (600, 700)
-    active = {"pipewire_ok": True, "hfp_call_active": True}
+    active = {"pipewire_ok": True, "hfp_call_active": True, "selected_address": "phone", "hfp_link_ready": True}
+    audio.inspect_hfp.return_value = active
+    _, headers = ctrl.manual.frame()
+    ctrl.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
     if stage == "still_active":
         audio.inspect_hfp.return_value = active
     else:
@@ -1352,7 +1388,8 @@ def test_device_hangup_only_taps_detected_targets(tmp_path, stage):
         result = ctrl.hangup_call_on_device()
     if stage == "still_active":
         assert not result["ok"] and result["hung_up"] is False
-        assert hid.history == ["tap 600 700 45", "tap 420 745 45"]
+        assert hid.history == ["tap 600 700 45"]
+        assert result["outcome"] == "sent" and result["goal_verification"] == "unverified"
     else:
         assert result["ok"] and result["hung_up"] is True
         assert hid.history == (["tap 600 700 45"] if red else ["tap 420 745 45"])

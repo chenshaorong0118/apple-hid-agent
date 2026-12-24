@@ -41,6 +41,10 @@ def rig(tmp_path):
     hub._tree_builder = Mock()
     hub._tree_builder.build.return_value = _tree()
     hub._call = Mock(call_id="test")
+    hub.audio.inspect_hfp.return_value = _ACTIVE
+    _, headers = hub.manual.frame()
+    hub.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
+    hub.audio.inspect_hfp.reset_mock()
     return hub, publish
 
 
@@ -149,6 +153,9 @@ def test_uncertain_hid_ack_is_never_verified_or_replayed(rig):
     assert not result["ok"] and result["hung_up"] is None
     hub._hid.tap.assert_called_once()
     assert hub.audio.inspect_hfp.call_count == 2
+    assert result["outcome"] == "outcome_unknown" and result["goal_verification"] == "unverified"
+    assert hub.manual._needs_observation
+    assert not hub.execute_hid({"action": "home", "control_epoch": hub.manual.epoch})["ok"]
 
 
 @pytest.mark.parametrize("target", ["red", "label"])

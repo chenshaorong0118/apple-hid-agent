@@ -252,25 +252,37 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
 
 def cmd_status(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
+    from .daemon_client import writer_options
 
+    try:
+        auth = writer_options(args, cfg)
+    except (OSError, ValueError, RecursionError):
+        print("Check the private writer file and daemon address.", file=sys.stderr)
+        return 1
     if not args.mock and not args.direct:
-        st = cli._daemon_request(cfg, "/api/status", timeout=3.0)
-        if st is not None and "screen" not in st:
+        st = cli._daemon_request(cfg, "/api/status", timeout=3.0, **auth)
+        if st is None:
+            print("Daemon unreachable. Start hub serve or use explicit --direct.", file=sys.stderr)
+            return 1
+        if "screen" not in st:
             print(f"Error (daemon): {st.get('error', 'Invalid status')}", file=sys.stderr)
             return 1
-        if st is not None:
-            if args.json:
-                print(json.dumps(st, ensure_ascii=False, indent=2))
-                return 0 if st["ready"] else 1
-            return cli._print_status(st, via_daemon=True)
+        if args.json:
+            print(json.dumps(st, ensure_ascii=False, indent=2))
+            return 0 if st["ready"] else 1
+        return cli._print_status(st, via_daemon=True)
 
     ctrl = cli.HubController(cfg, mock=args.mock)
     try:
+        ctrl.device.claim()
         st = ctrl.get_status()
         if args.json:
             print(json.dumps(st, ensure_ascii=False, indent=2))
             return 0 if st["ready"] else 1
         return cli._print_status(st, via_daemon=False)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     finally:
         ctrl.close()
 

@@ -10,7 +10,7 @@ class VoiceAudio:
     def _route_ready(self) -> bool:
         from . import voice
 
-        if self._stop_req.is_set():
+        if self._stop_req.is_set() or (self.writer_revoked is not None and self.writer_revoked.is_set()):
             return False
         if self.cfg.audio_mode != "bluetooth":
             return True
@@ -152,6 +152,9 @@ class VoiceAudio:
                 for offset in range(0, len(pcm), voice.FRAME_BYTES):
                     if epoch != self._tx_epoch or not self._route_ready():
                         break
+                    if self.writer_ready is not None and not self.writer_ready():
+                        self.request_stop(reason="writer_revoked")
+                        return
                     chunk = pcm[offset:offset + voice.FRAME_BYTES]
                     deadline = voice.time.monotonic() + len(chunk) / (2 * voice.SAMPLE_RATE)
                     await self._audio_stream.write_pcm(chunk)

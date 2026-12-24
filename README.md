@@ -131,7 +131,7 @@ uv run --no-sync hub serve
 
 Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/) on the host. Check that the preview updates, then tap an icon. Manual KVM and the MCP device interface need no model API key. Use local-only **Quick Setup** for model credentials.
 
-**Emergency stop** · Press `Esc` with the console focused and no IME composition active. This stops automation and invalidates pending gestures. It does not hang up a call by default. Re-enable manual control to resume. [Access and safety](docs/mcp-kvm.md).
+**Emergency stop** · Press `Esc` in the focused console outside IME composition. The hub blocks new input and stops automation and AI voice. An ongoing gesture may finish and the phone call stays connected. To resume, check the phone and enter the separate operator key in the loopback console. `hub serve` prints the local key file path at startup. Keep the key out of agent tools. [Access and recovery](docs/mcp-kvm.md).
 
 <details><summary>Connect Gemini Live, Claude Code, Codex, OpenClaw, Ollama or HFP calls</summary>
 
@@ -139,11 +139,15 @@ Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/
 - **Claude Code / Codex / OpenClaw via MCP** — Point your MCP client to `uv run --no-sync hub mcp --transport stdio`. [MCP & KVM guide](docs/mcp-kvm.md).
 - **OpenAI / Local Ollama & vLLM (`openai_grid`)** — Point `OPENAI_GRID_BASE_URL` to a loopback Ollama/vLLM server (no key needed) or any OpenAI-compatible multimodal endpoint with `tool_choice`.
 - **OpenAI + local OCR (unchanged default)** — Keep `VISION_BACKEND=openai_ocr`, set `OPENAI_API_KEY`, and run `uv sync --extra all`.
-- **Classic BT HFP calls** — Pair the Linux host separately for HFP. [Audio & hardware guide](docs/hardware-and-protocol.md).
+- **Classic BT HFP calls** — Pair the Linux host separately for HFP. Optional USB audio requires a source and sink with a matching device ID. [Audio & hardware guide](docs/hardware-and-protocol.md).
 
 </details>
 
 <details><summary>CLI and MCP client configuration</summary>
+
+**Script migration**  Start `hub serve` first. Save the JPEG with `hub observe --output view.jpg`, choose the action from those pixels and pass its `--frame-id` and `--control-epoch` once. Unticketed writes to `/api/hid` now fail. The CLI never falls back to serial after a daemon failure. See the [migration examples and direct mode](docs/control-api.md).
+
+**Who can act**  One task holds device control at a time. Other clients can still watch or use emergency stop. Before automatic dialing or physical hangup, check that AirPlay, the BLE keyboard and HFP all belong to the same phone. Confirm the device in the local console using the separate operator key. Repeat after a connection or route change. For detached calls keep the private file printed by the CLI and pass it with `--writer-file` on later commands. See [call ownership](docs/control-api.md#call-ownership).
 
 ```sh
 uv run --no-sync hub status

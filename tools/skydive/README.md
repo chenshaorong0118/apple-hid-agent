@@ -6,6 +6,10 @@ Experimental adapter bridging the unofficial [openai-skydive](https://github.com
 
 > **Unofficial client & privacy notice:** Service availability, account access, and protocol behavior can change without notice. When a session starts, mirrored iPhone frames (and live microphone audio in `--voice` / `--remote-voice` modes) are transmitted to Skydive over WebRTC (using Cloudflare STUN). Always test on a clean screen with private notifications hidden, keep the Hub bound to `127.0.0.1`, and never paste session tokens into coding assistants.
 
+Execution requires an updated daemon. The adapter acquires a screen writer for execution and releases it on exit. Use the original video frame ticket for each projected gesture, including a Home shortcut. Only an explicit wake can use the epoch alone. A lost writer, stale frame or uncertain reply stops the action. Never replay it. See [control and recovery](../../docs/control-api.md).
+
+执行模式会独占屏幕写权限，退出时归还。投影手势按原视频帧取票，包含映射成 Home 的手势。只有显式唤醒能单独使用当前代次。控制权失效、画面过期或回执不明时停止操作，重新观察后再决定。
+
 ## Files
 
 | File | Role |

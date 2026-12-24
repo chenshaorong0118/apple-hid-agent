@@ -165,6 +165,8 @@ class RunLogger:
         self.events_path = self.root / "events.jsonl"
         self.summary_path = self.root / "summary.json"
         self.started_at = time.perf_counter()
+        self.writes: list[dict[str, Any]] = []
+        self.interrupted_batch = False
         self.stage_ms: dict[str, list[float]] = {}
         self.tokens: dict[str, int] = {"prompt": 0, "completion": 0}
         self.counters: dict[str, int] = {
@@ -184,7 +186,7 @@ class RunLogger:
 
     def log(self, kind: str, **data: Any) -> None:
         if not self.persist_sensitive:
-            safe = {"status", "stage", "ms", "step", "total_ms", "ok", "cached", "error_type"}
+            safe = {"status", "stage", "ms", "step", "total_ms", "ok", "cached", "error_type", "outcome"}
             action = str(data.get("action", "")).split(maxsplit=1)
             data = {k: v for k, v in data.items() if k in safe}
             if action and action[0] in {"tap", "swipe", "type", "key", "home", "wait", "open", "find", "done"}:
@@ -227,6 +229,9 @@ class RunLogger:
             }
             for stage, vals in self.stage_ms.items()
         }
+        last = self.writes[-1] if self.writes else {}
+        partial = (self.interrupted_batch or any(step.get("partial") for step in self.writes)
+                   or (not last.get("ok") and any(step["ok"] for step in self.writes[:-1])))
         summary = {
             "run_id": self.run_id,
             "status": status,
@@ -235,6 +240,12 @@ class RunLogger:
             "tokens": self.tokens,
             "latencies": latencies,
             "resources": res,
+            "writes": self.writes,
+            "partial": partial,
+            "outcome": "partial" if partial and not last.get("outcome_unknown") else last.get("outcome"),
+            "outcome_unknown": any(step["outcome_unknown"] for step in self.writes),
+            "observation": self.writes[-1]["observation"] if self.writes else "not_attempted",
+            "goal_verification": "model_reported" if status == "done" else "unverified",
         }
         self._finalized = {**summary, "goal": self.goal, "answer": answer}
         if self.persist_sensitive:

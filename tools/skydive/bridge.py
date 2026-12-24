@@ -4,7 +4,9 @@ import argparse
 import asyncio
 import io
 import math
+import re
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -19,7 +21,7 @@ from skydive import AxisMode, SkydiveSession, VideoInput, computer_actions, sign
 @dataclass(frozen=True)
 class Ticket:
     epoch: str
-    frame: str
+    frame: str | None
     width: int
     height: int
     expires: float
@@ -36,9 +38,42 @@ class Hub:
         self.epoch = None
         self.accepted = 0
         self.rejected = 0
+        self._headers = {}
+        self._uncertain = False
+
+    @asynccontextmanager
+    async def writer(self):
+        if not self.epoch or self._headers or self._uncertain:
+            raise RuntimeError("Observe hub status before starting a new session")
+        async with self.http.post(
+            self.url + "writer", json=dict(operation="acquire", control_epoch=self.epoch), allow_redirects=False,
+        ) as r:
+            grant = await r.json()
+            if (r.status != 200 or grant.get("ok") is not True
+                    or not re.fullmatch(r"[0-9a-f]{64}", grant.get("writer_token", ""))
+                    or not re.fullmatch(r"[0-9a-f]{32}", grant.get("control_epoch", ""))
+                    or self.epoch == grant["control_epoch"]):
+                raise RuntimeError("Hub did not grant screen control. Check status or upgrade the daemon.")
+        self._headers = {"X-Writer-Token": grant["writer_token"]}
+        self.epoch = grant["control_epoch"]
+        try:
+            yield
+        finally:
+            try:
+                async with self.http.post(
+                    self.url + "writer", headers=self._headers,
+                    json=dict(operation="release", control_epoch=self.epoch), allow_redirects=False,
+                ) as r:
+                    if r.status != 200:
+                        print("Writer already revoked or release unconfirmed. Check the hub.")
+            except (aiohttp.ClientError, TimeoutError):
+                print("Release unconfirmed. Check the hub before starting another session.")
+            finally:
+                self._headers = {}
+                self.epoch = None
 
     async def status(self):
-        async with self.http.get(self.url + "status", allow_redirects=False) as r:
+        async with self.http.get(self.url + "status", headers=self._headers, allow_redirects=False) as r:
             if r.status != 200:
                 raise RuntimeError("Hub unavailable")
             s = await r.json()
@@ -49,16 +84,23 @@ class Hub:
 
     async def frame(self):
         start = time.monotonic()
-        async with self.http.get(self.url + "frame", allow_redirects=False) as r:
+        headers = self._headers or {"X-Ticket-Pool": "observer"}
+        async with self.http.get(self.url + "frame", headers=headers, allow_redirects=False) as r:
             if r.status == 409:
                 raise FrameNotReady("Frame unavailable")
             if r.status != 200 or r.content_type != "image/jpeg":
                 raise RuntimeError("No fresh mirror frame; stopping")
             h = r.headers
             age = int(h["X-Frame-Age-Ms"])
+            frame_id = h.get("X-Frame-Id")
+            if self._headers:
+                if not frame_id or not re.fullmatch(r"[0-9a-f]{32}", frame_id):
+                    raise RuntimeError("Missing input ticket")
+            elif frame_id is not None or h.get("X-Frame-Read-Only") != "true":
+                raise RuntimeError("Expected a read-only preview. Upgrade the daemon.")
             t = Ticket(
                 h["X-Control-Epoch"],
-                h["X-Frame-Id"],
+                frame_id,
                 int(h["X-Frame-Width"]),
                 int(h["X-Frame-Height"]),
                 start + 3 - age / 1000,
@@ -74,20 +116,33 @@ class Hub:
                 return frame.reformat(width=t.width // 2 * 2, height=t.height // 2 * 2, format="yuv420p"), t
 
     async def post(self, path, data):
-        async with self.http.post(self.url + path, json=data, allow_redirects=False) as r:
-            if r.status >= 500:
-                raise RuntimeError("Outcome unknown. Do not retry.")
-            result = await r.json()
-            if not result.get("ok"):
-                print("Hub rejected", r.status)
-            if path == "input":
+        if path == "input" and (self._uncertain or not self._headers):
+            raise RuntimeError("No active writer. Observe again in a new session.")
+        try:
+            async with self.http.post(
+                self.url + path, json=data, headers=self._headers if path == "input" else {}, allow_redirects=False,
+            ) as r:
+                result = await r.json()
                 if r.status == 200 and result.get("ok") is True:
-                    self.accepted += 1
-                else:
-                    self.rejected += 1
-            if result.get("outcome_unknown"):
-                raise RuntimeError("Outcome unknown. Do not retry.")
-            return r.status == 200 and result.get("ok") is True
+                    if path == "input":
+                        if (result.get("action") != data["action"] or result.get("outcome") != "sent"
+                                or result.get("outcome_unknown") is not False):
+                            raise ValueError
+                        self.accepted += 1
+                    return True
+                if (400 <= r.status < 500 and result.get("ok") is False
+                        and result.get("outcome_unknown", False) is False and not result.get("partial")):
+                    if path == "input":
+                        self.rejected += 1
+                    print("Hub rejected", r.status)
+                    return False
+                raise ValueError
+        except asyncio.CancelledError:
+            self._uncertain = True
+            raise
+        except Exception:
+            self._uncertain = True
+            raise RuntimeError("Outcome unknown. Check the phone. Do not retry.") from None
 
 
 class Source(VideoInput):
@@ -106,6 +161,7 @@ class Source(VideoInput):
         size = None
         waiting = None
         next_probe = 0
+        observer = False
         while True:
             async with self.io_lock:
                 rev = self.generation
@@ -116,11 +172,15 @@ class Source(VideoInput):
                             if stalled is not None:
                                 next_probe = time.monotonic() + 0.45
                                 status = await self.hub.status()
-                                if status.get("busy") or status.get("lease") or not status["ble_connected"]:
+                                if not observer and (
+                                    status.get("busy") or status.get("lease") or not status["ble_connected"]
+                                ):
                                     raise RuntimeError("Controller no longer available")
-                                if not status["ready"]:
+                                ready = status["screen"]["ready"] if observer else status["ready"]
+                                if not ready:
                                     raise FrameNotReady("Waiting for a new mirror frame")
                             frame, ticket = await self.hub.frame()
+                            observer = ticket.frame is None
                             if time.monotonic() >= ticket.expires:
                                 ticket = None
                                 raise FrameNotReady("Expired frame")
@@ -278,7 +338,7 @@ class Bridge:
         else:
             self.cursor = None
             return False
-        if not execute:
+        if not execute or not t.frame:
             return False
         self.cursor = None
         async with self.source.io_lock:
@@ -298,7 +358,11 @@ class Bridge:
                 self.source.invalidate()
 
 
-def check_ready(info):
+def check_ready(info, *, execute=True):
+    if not execute:
+        if not info["screen"]["ready"]:
+            raise SystemExit("No fresh mirror frame. Unlock the phone and mirror to iPhoneHub.")
+        return
     if info.get("busy") or info.get("lease"):
         raise SystemExit("Hub busy; stop other control tasks first.")
     if not info.get("ble_connected"):
@@ -312,7 +376,7 @@ async def run(args):
         connector=aiohttp.TCPConnector(force_close=True),
         timeout=aiohttp.ClientTimeout(total=6),
         trust_env=False,
-    ) as client:
+    ) as client, AsyncExitStack() as stack:
         hub = Hub(client, args.port)
         if args.stop:
             if not await hub.post("stop", {}):
@@ -330,13 +394,14 @@ async def run(args):
         )
         if args.check or not (args.task or args.interactive):
             return
-        check_ready(info)
+        check_ready(info, execute=False)
         task = (input("Task for the phone (blank to quit) > ") if args.interactive else args.task).strip()
         if not task:
             return
         execute = args.execute
         if args.interactive:
             execute = input("Enter 1 to allow real device input, Enter for observe-only > ").strip() == "1"
+        check_ready(info, execute=execute)
         mode = "LIVE INPUT" if execute else "OBSERVE ONLY"
         print(f"{mode} · max {args.seconds}s · Ctrl+C to stop. Confirm mirror and BLE are the same device.")
         if input("Unofficial client sends mirrored frames and task to Skydive. Type YES to start > ").strip() != "YES":
@@ -345,7 +410,9 @@ async def run(args):
 
         if not credential():
             raise SystemExit("Run ./skydive.command --login first.")
-        check_ready(await hub.status())
+        if execute:
+            await stack.enter_async_context(hub.writer())
+        check_ready(await hub.status(), execute=execute)
         source = Source(hub)
         bridge = Bridge(source)
         session = SkydiveSession(

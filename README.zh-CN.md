@@ -131,7 +131,7 @@ uv run --no-sync hub serve
 
 另开终端启动上述服务，在主机打开 [Web KVM](http://127.0.0.1:8765/)。先确认预览跟着手机变化，再点一个图标。手动控制与 MCP 设备接口无需模型密钥。需要模型时，用仅限本机的「快速配置」填写密钥。
 
-**急停**　控制台获得焦点且输入法未在组字时按 `Esc`，停止自动化并撤销待执行手势。默认不会挂断通话。继续操作前需手动恢复控制。[访问限制与安全说明](docs/mcp-kvm.md)
+**急停**　控制台获得焦点且输入法未在组字时按 `Esc`，锁定新输入，停止自动化和 AI 语音。已开始的手势可能执行完，手机通话默认保持。核对手机后，在主机本地控制台输入独立恢复密钥。密钥文件路径见 `hub serve` 启动日志，请勿将密钥交给模型。[访问与恢复说明](docs/mcp-kvm.md)
 
 <details><summary>接入 Gemini Live、Claude Code、Codex、OpenClaw、Ollama 或蓝牙通话</summary>
 
@@ -139,11 +139,15 @@ uv run --no-sync hub serve
 - **Claude Code / Codex / OpenClaw（MCP）** — 让客户端在仓库根目录启动 `uv run --no-sync hub mcp --transport stdio`。详见 [MCP 与 KVM 指南](docs/mcp-kvm.md)。
 - **OpenAI / 本地 Ollama & vLLM（`openai_grid`）** — 本机回环地址支持免 Key 直连 Ollama/vLLM，或填任意支持图片与 `tool_choice` 的兼容接口。
 - **OpenAI + 本地 OCR（默认不变）** — 保持 `VISION_BACKEND=openai_ocr`，填 `OPENAI_API_KEY` 并运行 `uv sync --extra all`。
-- **经典蓝牙 HFP 通话** — 手机另行配对 Linux 主机，详见 [硬件与音频指南](docs/hardware-and-protocol.md)。
+- **经典蓝牙 HFP 通话** — 手机另行配对 Linux 主机。选用 USB 音频时，输入与输出必须具有相同的设备 ID。详见[硬件与音频指南](docs/hardware-and-protocol.md)。
 
 </details>
 
 <details><summary>常用命令与 MCP 客户端配置</summary>
+
+**脚本迁移**　先启动 `hub serve`。用 `hub observe --output view.jpg` 取图，根据这张图确定操作，把同次返回的 `--frame-id` 和 `--control-epoch` 传给动作命令。旧版 `/api/hid` 无票写入会被拒绝。守护进程失联后 CLI 不会自动转串口。详见[迁移示例和独占直连](docs/control-api.md)。
+
+**谁能控制手机**　同一时刻只允许一个任务写入，其他客户端仍可观察和急停。自动拨号或物理挂断前，先核对投屏、BLE 键盘与 HFP 音频都属于同一台手机，在宿主机本地控制台用独立操作密钥确认。连接或路由变化后需重新核对。后台通话请保管 CLI 提示的私有文件，后续命令通过 `--writer-file` 指定它。详见[通话控制权](docs/control-api.md#call-ownership)。
 
 ```sh
 uv run --no-sync hub status

@@ -25,9 +25,11 @@ from .controller import (
     inspect_pipewire_hfp,
 )
 from .device_memory import DeviceMemory
-from .manual_control import ControlDenied
+from .action_result import ControlDenied, outcome
+from .request_schema import decode_object, validate_operation
 from .settings_store import SettingsStore
 from .web_ui import WEB_UI_HTML
+from .writer_lease import as_writer
 
 __all__ = [
     "HubController", "create_server", "RunLogger", "VoiceCallSession",
@@ -36,16 +38,28 @@ __all__ = [
 ]
 
 
+_OPERATOR_META = '<meta id="hub-operator-token" name="hub-operator-token" content="">'
+
+
 def create_server(controller: HubController, host: str = "127.0.0.1", port: int = 8765,
                   *, settings_path: Path | None = None) -> ThreadingHTTPServer:
     token = controller.cfg.web_api_token.strip()
     loopback = host.lower() in {"127.0.0.1", "::1", "localhost"}
     if not loopback and not token and not controller.cfg.web_allow_insecure_no_auth:
         raise ValueError("WEB_API_TOKEN is required for non-loopback binds")
+    controller.device.claim()
     session_key = secrets.token_urlsafe(32)
+    operator_secret = secrets.token_urlsafe(24)
     stopping = threading.Event()
     memory = DeviceMemory(controller.cfg)
     settings = SettingsStore(controller.cfg, settings_path)
+
+    def writer_request(method):
+        def handle(handler):
+            token = handler.headers.get("X-Writer-Token")
+            with as_writer(token if isinstance(token, str) else None):
+                return method(handler)
+        return handle
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -54,13 +68,32 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             return
 
         def _send_json(self, data: Any, status: int = 200) -> None:
-            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                if isinstance(data, dict) and data.get("writer_token"):
+                    controller.writers.delivery_failed(data["writer_token"])
+                elif self.command == "POST" and status == HTTPStatus.OK:
+                    # The daemon cannot tell whether a disconnected writer saw this
+                    # acknowledgment. Do not let its old queue issue further input.
+                    controller.writers.delivery_failed(self.headers.get("X-Writer-Token"))
+                raise
+            if (self.command == "POST" and status >= 400 and self.close_connection
+                    and not self._read_body and self.headers.get("Content-Length")):
+                # Reject immediately, then give Windows a bounded chance to drain an
+                # already-sent body. Closing with unread bytes can reset the 4xx.
+                try:
+                    self.connection.shutdown(socket.SHUT_WR)
+                    self.connection.settimeout(0.15)
+                    self.rfile.read1(64 * 1024)
+                except OSError:
+                    pass
 
         def _authorized(self) -> bool:
             if not token:
@@ -88,6 +121,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             return local_hosts
 
         def _check_request(self) -> bool:
+            self._read_body = False
             host_header = self.headers.get("Host", "")
             origin = self.headers.get("Origin")
             local_only = loopback and not token
@@ -106,9 +140,16 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             elif not self._authorized():
                 status, error = HTTPStatus.UNAUTHORIZED, "Authentication required"
             elif self.command == "POST":
-                if bad_origin:
-                    status, error = HTTPStatus.FORBIDDEN, "Invalid Origin"
-                elif self.headers.get_content_type() != "application/json":
+                self.close_connection = True
+                if (bad_origin or self.path != urlparse(self.path).path or not host_header
+                        or (loopback and host_header.lower() not in self._local_hosts())
+                        or (not loopback and not token)
+                        or len(self.headers.get_all("Host", [])) != 1
+                        or any(len(self.headers.get_all(field, [])) > 1 for field in (
+                            "Origin", "Authorization", "Cookie", "Sec-Fetch-Site", "X-Writer-Token"))
+                        or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):
+                    status, error = HTTPStatus.FORBIDDEN, "Invalid origin or credentials"
+                elif len(self.headers.get_all("Content-Type", [])) != 1 or self.headers.get_content_type() != "application/json":
                     status, error = HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Expected application/json"
                 else:
                     return True
@@ -119,29 +160,18 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             return False
 
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
-                return {}
-            raw = self.rfile.read(min(length, 1_048_576))
-            return json.loads(raw.decode("utf-8"))
+            return self._kvm_json(limit=4096 if self.path == "/api/hid" else 16 * 1024)
 
         def _kvm_json(self, limit: int = 4096) -> dict[str, Any]:
-            def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-                if len(pairs) != len(dict(pairs)):
-                    raise ValueError
-                return dict(pairs)
-
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
                     or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= limit):
                 raise ValueError
+            self._read_body = True
             raw = self.rfile.read(int(lengths[0]))
             if len(raw) != int(lengths[0]):
                 raise ValueError
-            data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-            if not isinstance(data, dict):
-                raise ValueError
-            return data
+            return decode_object(raw)
 
         def _list_cancelled(self) -> bool:
             # KVM closes after one request: EOF or unexpected extra input is a veto,
@@ -207,7 +237,9 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 return
             try:
                 if self.command == "GET" and path == "/api/kvm/frame":
-                    pool = "web" if self.headers.get("X-Ticket-Pool") == "web" else "control"
+                    pool = self.headers.get("X-Ticket-Pool")
+                    if pool not in ("web", "observer"):
+                        pool = "control"
                     jpg, headers = controller.manual.frame(pool=pool)
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "image/jpeg")
@@ -226,6 +258,31 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 }:
                     self._memory(path.rsplit("/", 1)[-1], local_hosts)
                     return
+                elif self.command == "POST" and path == "/api/kvm/writer":
+                    result = controller.writers.update(self._kvm_json(limit=512))
+                elif self.command == "POST" and path in {"/api/kvm/rearm", "/api/kvm/confirm-device"}:
+                    # Require an independent host credential, even with a valid Web
+                    # session or API token. No rearm through LAN or the MCP allowlist.
+                    auth = self._kvm_json(limit=512)
+                    secret = auth.get("operator_token")
+                    if (self.client_address[0] not in {"127.0.0.1", "::1"}
+                            or host_header.lower() not in local_hosts
+                            or not self.server.rearm_token or not isinstance(secret, str)
+                            or not secret.isascii()
+                            or not hmac.compare_digest(secret.encode(), self.server.rearm_token)):
+                        self._send_json({"ok": False, "error": "Operator access required"}, HTTPStatus.FORBIDDEN)
+                        return
+                    if stopping.is_set():
+                        raise ValueError
+                    if path == "/api/kvm/confirm-device":
+                        if (set(auth) != {"operator_token", "control_epoch", "frame_id"}
+                                or not isinstance(auth.get("frame_id"), str)):
+                            raise ValueError
+                        result = controller.manual.confirm_device(auth["control_epoch"], auth["frame_id"])
+                    else:
+                        if set(auth) != {"operator_token", "control_epoch"}:
+                            raise ValueError
+                        result = controller.manual.rearm(auth["control_epoch"])
                 elif self.command == "POST" and path == "/api/kvm/lease":
                     result = controller.lease.update(self._kvm_json())
                 elif self.command == "POST" and path == "/api/kvm/read-list":
@@ -234,6 +291,8 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                     # Keep the acknowledged swipe count and any earlier safe images.
                     if not self._list_cancelled():
                         self._send_json(result)
+                    else:
+                        controller.writers.delivery_failed(self.headers.get("X-Writer-Token"))
                     return
                 elif self.command == "POST" and path in {"/api/kvm/input", "/api/kvm/stop"}:
                     payload = self._kvm_json()
@@ -247,7 +306,9 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                     self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
                     return
             except ControlDenied as exc:
-                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.CONFLICT)
+                denied = outcome("input", "rejected", str(exc))
+                denied.pop("action")  # Admission failed before any named dispatch.
+                self._send_json(denied, HTTPStatus.CONFLICT)
                 return
             except (ValueError, RecursionError):
                 self._send_json({"ok": False, "error": "Invalid KVM request"}, HTTPStatus.BAD_REQUEST)
@@ -260,6 +321,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 status = HTTPStatus.SERVICE_UNAVAILABLE if result.get("outcome_unknown") else HTTPStatus.CONFLICT
             self._send_json(result, status)
 
+        @writer_request
         def do_GET(self) -> None:
             if not self._check_request():
                 return
@@ -268,11 +330,18 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 self._console_request(path)
                 return
             if path in ("/", "/index.html"):
-                body = WEB_UI_HTML.encode("utf-8")
+                html = WEB_UI_HTML
+                host_header = self.headers.get("Host", "").lower()
+                if (self.client_address[0] in {"127.0.0.1", "::1"}
+                        and host_header in self._local_hosts()
+                        and self.server.rearm_token):
+                    injected = f'<meta id="hub-operator-token" name="hub-operator-token" content="{self.server.rearm_token.decode("ascii")}">'
+                    html = html.replace(_OPERATOR_META, injected, 1)
+                body = html.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 if token:
                     self.send_header("Set-Cookie", f"hub_session={session_key}; Path=/; HttpOnly; SameSite=Strict")
-                    self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
@@ -343,6 +412,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
 
             self._send_json({"ok": False, "error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
+        @writer_request
         def do_POST(self) -> None:
             if not self._check_request():
                 return
@@ -352,16 +422,19 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 return
             try:
                 payload = self._read_json()
-            except Exception as exc:
-                self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+                validate_operation(path, payload)
+            except (ValueError, RecursionError, TypeError):
+                self._send_json(outcome("request", "rejected", "Invalid request"), status=HTTPStatus.BAD_REQUEST)
                 return
 
             if path == "/api/hid":
                 try:
                     res = controller.execute_hid(payload)
-                    self._send_json(res, status=HTTPStatus.OK if res.get("ok", True) else HTTPStatus.BAD_REQUEST)
-                except Exception as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                except Exception:
+                    res = outcome("input", "outcome_unknown", "HID unavailable. Do not replay.")
+                status = HTTPStatus.OK if res.get("ok") else (
+                    HTTPStatus.SERVICE_UNAVAILABLE if res.get("outcome_unknown") else HTTPStatus.BAD_REQUEST)
+                self._send_json(res, status=status)
                 return
 
             if path == "/api/run":
@@ -441,6 +514,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             self._send_json({"ok": False, "error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+        rearm_token = operator_secret.encode("ascii")
         allow_reuse_address = True
         daemon_threads = True
         address_family = socket.AF_INET6 if ":" in host else socket.AF_INET

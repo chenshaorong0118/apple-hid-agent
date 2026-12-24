@@ -99,9 +99,39 @@ function retirePreview(reason) {
 const byId = id => document.getElementById(id);
 const consoleText = byId('type-input');
 const kvmToggle = byId('kvm-toggle'), kvmHome = byId('kvm-home');
+const operatorBox = byId('kvm-operator'), rearm = byId('kvm-rearm');
+const operatorMeta = byId('hub-operator-token');
+const pageOperatorToken = (typeof operatorMeta?.content === 'string' && operatorMeta.content) || operatorMeta?.getAttribute?.('content') || '';
+operatorMeta?.remove?.();
 const kvmSend = byId('kvm-send'), kvmText = byId('kvm-text'), kvmNote = byId('kvm-note');
 const validToken = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 let kvm = {console:true, revision:0}, framePending = false, composing = false, statusExpiry;
+// The grant lives only in this page. Never send it on redirects, to the log, or to storage.
+let callWriter = null;
+const writerHeaders = () => callWriter ? {'X-Writer-Token':callWriter} : {};
+function checkGrant(d, sent) {
+  if (callWriter === sent && (!d.writer?.held_by_client || d.writer.scope !== 'call')) callWriter = null;
+}
+const localOperator = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && Boolean(pageOperatorToken);
+byId('confirm-device').disabled = !localOperator;
+byId('confirm-device').addEventListener('click', async () => {
+  const s = kvm, frame = s.frame, note = byId('confirm-note');
+  if (!localOperator || downInfo || !canInput(frame)) {
+    note.textContent = '请在本机控制台取得可操作的新画面后再确认。';
+    return;
+  }
+  s.writing = true;
+  retirePreview('正在核对设备');
+  try {
+    const d = await postKvm('confirm-device', {control_epoch:s.epoch, frame_id:frame.id, operator_token:pageOperatorToken});
+    note.textContent = d.ok && d.device_association?.operator_confirmed ? '已确认当前连接。' : '请检查三项连接是否指向同一部手机。';
+  } catch {
+    note.textContent = '未收到确认，请检查设备状态。';
+  } finally {
+    s.writing = false;
+    if (kvm === s) await pollStatus();
+  }
+});
 
 let readOnly = false;
 function showLease(lease) {
@@ -121,6 +151,8 @@ function switchKvm(next, reason) {
   clearTimeout(statusExpiry);
   retirePreview(reason);
   kvm = next;
+  operatorBox.hidden = true;
+  byId('confirm-note').textContent = '';
   composing = false;
   kvmText.value = consoleText.value = '';
   kvmNote.textContent = kvm.paused ? reason : '点按或拖拽画面进行操作。';
@@ -139,7 +171,7 @@ function switchKvm(next, reason) {
 }
 
 kvmToggle.addEventListener('click', () => {
-  if (kvmToggle.disabled) return;
+  if (kvmToggle.disabled || kvm.latched) return;
   switchKvm({console:!kvm.console && !kvm.paused, revision:0}, '等待有效画面…');
   pollStatus();
 });
@@ -148,13 +180,43 @@ function pauseKvm(reason) {
   switchKvm({paused: true, revision: 0}, reason);
 }
 
+function showStopped(epoch) {
+  callWriter = null;
+  if (!validToken(epoch)) return;
+  if (!kvm.latched || kvm.epoch !== epoch) {
+    switchKvm({paused:true, latched:true, epoch, revision:0}, '已急停，输入已锁定。停止 AI 不会挂断电话。');
+    kvmToggle.disabled = true;
+    operatorBox.hidden = false;
+    rearm.disabled = !localOperator;
+    if (!localOperator) kvmNote.textContent = '已急停。请到主机本地控制台核对并恢复。';
+  }
+}
+
+rearm.addEventListener('click', async () => {
+  const s = kvm;
+  if (!localOperator || !s.latched || rearm.disabled) return;
+  rearm.disabled = true;
+  const payload = {control_epoch:s.epoch, operator_token:pageOperatorToken};
+  try {
+    const d = await postKvm('rearm', payload);
+    if (kvm !== s) return;
+    if (!d.ok || d.stopped !== false || !validToken(d.control_epoch) || d.control_epoch === s.epoch) throw Error();
+    switchKvm({console:false, revision:0, epoch:d.control_epoch}, '');
+    await pollStatus();
+  } catch {
+    if (kvm === s) kvmNote.textContent = '未确认恢复。请检查停止状态和未结束的任务。';
+  } finally {
+    if (kvm === s) rearm.disabled = false;
+  }
+});
+
 function canObserve() {
-  return !kvm.paused && !kvm.writing && !document.hidden &&
+  return (!kvm.paused || kvm.latched) && !kvm.writing && !document.hidden &&
     validToken(kvm.epoch) && performance.now() < kvm.bleUntil;
 }
 
 function canHome() {
-  return !readOnly && canObserve();
+  return !kvm.paused && !readOnly && !kvm.observing && !kvm.needsObservation && canObserve();
 }
 
 function canInput(frame) {
@@ -171,7 +233,7 @@ function inside(ev, r) {
 
 function clearKvmStatus(reason) {
   downInfo = null;
-  if (kvm.paused) return;
+  if (kvm.paused && !kvm.latched) return;
   clearTimeout(statusExpiry);
   byId('b-ble').textContent = 'BLE HID: —';
   byId('b-ble').className = 'badge';
@@ -189,14 +251,15 @@ document.addEventListener?.('visibilitychange', () => {
 
 async function pollKvmStatus() {
   const s = kvm;
-  if (s.paused || s.polling || s.writing || document.hidden) return;
-  const started = performance.now(), revision = s.revision;
+  if ((s.paused && !s.latched) || s.polling || s.writing || document.hidden) return;
+  const started = performance.now(), revision = s.revision, sent = callWriter;
   s.polling = true;
   try {
-    const r = await fetch('/api/kvm/status', {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2500)});
+    const r = await fetch('/api/kvm/status', {headers:writerHeaders(), cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2500)});
     const d = await r.json(), ap = d.screen;
     if (kvm !== s || s.revision !== revision) return;
     if (!r.ok || d.ok !== true || !validToken(d.control_epoch) || performance.now() >= started + 3000) throw Error();
+    checkGrant(d, sent);
     showLease(d.lease);
     updateControlStatus(d, ap, started);
   } catch {
@@ -208,17 +271,39 @@ async function pollKvmStatus() {
 
 function updateControlStatus(d, ap, started) {
   const s = kvm;
-  if (s.epoch && s.epoch !== d.control_epoch) return pauseKvm('控制会话已变更，请确认后恢复');
+  if (d.stopped === true) {
+    showStopped(d.control_epoch);
+    const stopped = kvm;
+    stopped.bleUntil = started + 3000;
+    stopped.ready = ap?.ready === true && ap.connected === true && !d.busy;
+    stopped.generation = ap?.generation;
+    if (stopped.ready) pollKvmFrame();
+    else retirePreview('已急停，等待可用画面');
+    return;
+  }
+  if (s.latched) return pauseKvm('急停状态已变更，请确认后恢复手动 KVM');
+  if (s.epoch && s.epoch !== d.control_epoch) {
+    if (!s.console || (!s.reserved && !d.writer)) return pauseKvm('控制会话已变更，请确认后恢复');
+    retirePreview('控制权已变更，等待新画面');
+  }
+  const observing = !!d.writer && (!d.writer.held_by_client || d.busy);
+  if (observing !== !!s.observing) {
+    retirePreview('控制权已变更，等待新画面');
+    kvmNote.textContent = observing ? '只读预览。当前任务持有控制权，仍可急停。' : '点按或拖拽画面进行操作。';
+  }
+  s.observing = observing;
+  s.reserved = !!d.writer;
+  s.needsObservation = d.needs_observation === true;
   clearTimeout(statusExpiry);
   statusExpiry = setTimeout(() => clearKvmStatus('状态已过期'), started + 3000 - performance.now());
   s.epoch = d.control_epoch;
-  s.bleUntil = d.ble_connected === true && d.busy === false ? started + 3000 : 0;
+  s.bleUntil = observing || (d.ble_connected === true && d.busy === false) ? started + 3000 : 0;
   kvmHome.disabled = !canHome();
   const ble = byId('b-ble');
   const cs = d.connection_states || {};
   ble.textContent = 'BLE HID: ' + (cs.ble === 'no_board' ? '未接开发板' : d.ble_connected !== true ? '未连手机' : d.busy ? '忙碌' : '已连');
   ble.className = 'badge ' + (canObserve() ? 'ok' : cs.ble === 'no_board' ? 'err' : 'warn');
-  s.ready = canObserve() && d.ready === true && ap?.ready === true && ap.connected === true &&
+  s.ready = canObserve() && (observing || d.ready === true || s.needsObservation) && ap?.ready === true && ap.connected === true &&
     typeof ap.generation === 'string' && !!ap.generation && Number.isInteger(ap.age_ms) &&
     ap.age_ms >= 0 && performance.now() < started + 3000 - ap.age_ms;
   if (!s.ready) {
@@ -239,7 +324,9 @@ async function pollKvmFrame() {
   let url, timeout;
   framePending = true;
   try {
-    const r = await fetch('/api/kvm/frame', {headers:{'X-Ticket-Pool':'web'}, cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2500)});
+    const pool = s.observing ? 'observer' : 'web';
+    const r = await fetch('/api/kvm/frame', {headers:{...writerHeaders(), 'X-Ticket-Pool':pool},
+      cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2500)});
     if (!current()) return;
     const header = name => r.headers.get('X-Frame-' + name);
     const integer = name => /^[0-9]+$/.test(header(name)) ? Number(header(name)) : NaN;
@@ -247,7 +334,8 @@ async function pollKvmFrame() {
     // Keep the displayed frame's 3 s freshness limit. The hub's separate
     // 15 s frame_id window does not extend a frozen preview or gesture.
     const deadline = started + 3000 - integer('Age-Ms');
-    if (!r.ok || !validToken(id) || r.headers.get('Content-Type') !== 'image/jpeg' ||
+    const validAccess = s.observing ? header('Read-Only') === 'true' && !id : validToken(id);
+    if (!r.ok || !validAccess || r.headers.get('Content-Type') !== 'image/jpeg' ||
         header('Generation') !== s.generation || !(width > 0 && height > 0 && deadline > performance.now())) throw Error();
     if (r.headers.get('X-Control-Epoch') !== s.epoch) return pauseKvm('控制会话已变更，请确认后恢复');
     const blob = await r.blob();
@@ -271,9 +359,9 @@ async function pollKvmFrame() {
     img.replaceWith(node);
     img = node;
     offline.style.display = 'none';
-    bAp.textContent = 'AirPlay: ' + width + '×' + height;
+    bAp.textContent = (s.observing ? '只读镜像 ' : 'AirPlay: ') + width + '×' + height;
     bAp.className = 'badge ok';
-    kvmSend.disabled = readOnly;
+    kvmSend.disabled = !canHome();
     gestureUntil = deadline;
     previewExpiry = setTimeout(() => {
       if (img === node) retirePreview('画面已过期');
@@ -295,7 +383,8 @@ setInterval(pollKvmFrame, 200);
 
 async function postKvm(path, payload) {
   const r = await fetch('/api/kvm/' + path, {
-    method:'POST', redirect:'error', headers:{'Content-Type':'application/json'},
+    method:'POST', redirect:'error', headers:{'Content-Type':'application/json',
+      ...(['input','confirm-device'].includes(path) ? writerHeaders() : {})},
     body:JSON.stringify(payload), signal:AbortSignal.timeout(5000),
   });
   const d = await r.json();
@@ -309,6 +398,7 @@ async function postKvm(path, payload) {
 
 async function requestEmergencyStop() {
   // Disarm synchronously, independent of any earlier write or the stop reply.
+  callWriter = null;
   pauseKvm('本页已暂停，正在请求急停…');
   const paused = kvm;
   kvmToggle.disabled = true;
@@ -316,6 +406,11 @@ async function requestEmergencyStop() {
   try {
     const d = await postKvm('stop', {});
     confirmed = d.ok && validToken(d.control_epoch);
+    if (kvm === paused && confirmed && d.stopped === true) {
+      showLease(null);
+      showStopped(d.control_epoch);
+      return;
+    }
   } catch {}
   if (kvm === paused) {
     if (confirmed) showLease(null);
@@ -345,7 +440,8 @@ async function kvmInput(action, frame) {
   try {
     const d = await postKvm('input', payload);
     if (s !== kvm) return;
-    kvmNote.textContent = d.ok ? '操作已发送，请核对手机画面' : '操作被拒，请核对 BLE、屏幕方向与最新画面';
+    kvmNote.textContent = d.ok ? '操作已发送，请核对手机画面' : d.partial ?
+      '只执行了部分操作，请核对手机，不要重发整组。' : '操作被拒，请核对 BLE、屏幕方向与最新画面';
     return d.ok;
   } catch {
     if (s === kvm) pauseKvm('结果未知，已暂停。请先检查手机，未自动重试。');
@@ -481,38 +577,61 @@ async function startCall() {
   const web_search = document.getElementById('call-search').checked;
   const wait_for_answer = document.getElementById('call-wait').checked;
   if (!brief) { alert('请先填写通话任务说明'); return; }
-  const r = await fetch('/api/call/start', {
-    method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ target, brief, channel, audio_mode, voice, web_search, wait_for_answer, auto_dial: channel !== 'manual' }),
-  });
-  const d = await r.json();
-  if (!d.ok) {
-    appendLog(callLog, `[CALL] 启动失败: ${d.error}`);
-  } else {
+  const d = await callRequest('start', {target, brief, channel, audio_mode, voice, web_search, wait_for_answer, auto_dial: channel !== 'manual'});
+  if (d.ok && typeof d.writer_token === 'string' && /^[0-9a-f]{64}$/.test(d.writer_token) && validToken(d.control_epoch) && !kvm.latched) {
+    callWriter = d.writer_token;
+    retirePreview('通话已取得控制权，等待新画面');
+    kvm.epoch = d.control_epoch;
+    kvm.reserved = true;
     callLog.textContent = `[CALL] 已启动 ${d.call_id} (${d.voice_model}, search=${d.web_search}, audio=${d.audio_mode})\n`;
-    if (d.dial && !d.dial.ok) appendLog(callLog, `[DIAL] 屏幕拨号提示: ${d.dial.error}`);
+    if (d.dial && !d.dial.ok) appendLog(callLog, `[DIAL] 屏幕拨号提示 ${d.dial.error}`);
+  } else if (d.ok) {
+    appendLog(callLog, '未收到有效的通话控制凭据，请核对状态，不要重复拨号。');
   }
   pollStatus();
 }
 
+async function callRequest(path, body = {}) {
+  const sent = callWriter;
+  try {
+    const response = await fetch('/api/call/' + path, {
+      method:'POST', redirect:'error', headers:{'Content-Type':'application/json', ...writerHeaders()},
+      body:JSON.stringify(body), signal:AbortSignal.timeout(30000),
+    });
+    const d = await response.json();
+    if (typeof d.ok !== 'boolean' || (d.ok && !response.ok) || response.status >= 500) throw Error();
+    if (!d.ok) appendLog(callLog, d.error || d.message || '通话操作被拒绝');
+    if (d.ok && (path === 'stop' || path === 'hangup')) {
+      if (callWriter === sent) callWriter = null;
+      if (path === 'hangup' || body.hangup_device) {
+        const result = d.hangup;
+        appendLog(callLog, result?.goal_verification === 'verified' ? '已确认电话结束' :
+          result?.outcome === 'sent' ? '挂断点击已发送，通话结束尚未确认' :
+          result?.outcome === 'rejected' ? '未发送挂断，请检查设备归属、通话与画面' : '挂断结果未知，请检查手机');
+      }
+    }
+    return d;
+  } catch {
+    appendLog(callLog, '无法确认本次操作，请检查手机。未自动重试。');
+    return {ok:false};
+  }
+}
+
 async function stopCall(hangup) {
-  const response = await fetch('/api/call/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({hangup_device: !!hangup}) });
-  if (response.ok && (await response.json()).ok) {
+  if ((await callRequest('stop', {hangup_device:!!hangup})).ok) {
     callStop = {};
-    appendLog(callLog, '已请求停止，停止 AI 不会挂断电话');
+    if (!hangup) appendLog(callLog, '已请求停止，停止 AI 不会挂断电话');
   }
   pollStatus();
 }
 
 async function hangupDevice() {
-  const r = await fetch('/api/call/hangup', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
-  const d = await r.json();
-  appendLog(callLog, `[HANGUP] ok=${d.ok} stage=${d.stage || '-'} attempts=${(d.attempts||[]).length} ${d.error || ''}`);
+  await callRequest('hangup');
   pollStatus();
 }
 
 async function openCallGate() {
-  await fetch('/api/call/open-gate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  await callRequest('open-gate');
   pollStatus();
 }
 
@@ -521,7 +640,7 @@ async function sendNudge() {
   const text = inp.value.trim();
   if (!text) return;
   inp.value = '';
-  await fetch('/api/call/nudge', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({text}) });
+  await callRequest('nudge', {text});
   pollStatus();
 }
 
@@ -530,7 +649,7 @@ async function sendDtmf() {
   const digits = inp.value.trim();
   if (!digits) return;
   inp.value = '';
-  await fetch('/api/call/dtmf', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({digits}) });
+  await callRequest('dtmf', {digits});
   pollStatus();
 }
 
@@ -592,15 +711,16 @@ let polling = false, runStop = null, callStop = null;
 async function pollStatus() {
   if (!kvm.console && !kvm.stopRequested) return pollKvmStatus();
   const session = kvm, revision = session.revision;
-  const pending = {run: runStop, call: callStop};
+  const pending = {run: runStop, call: callStop}, sent = callWriter;
   if (polling) return;
   polling = true;
   const started = performance.now();
   try {
-    const r = await fetch('/api/status', {signal: AbortSignal.timeout(3000)});
+    const r = await fetch('/api/status', {headers:writerHeaders(), redirect:'error', signal: AbortSignal.timeout(3000)});
     if (!r.ok) throw Error('status unavailable');
     const d = await r.json();
-    if (session !== kvm) return;
+    if (session !== kvm || sent !== callWriter) return;
+    checkGrant(d, sent);
     if (session.paused) {
       if (d.job?.running === false && d.audio?.call?.active === false) {
         session.stopRequested = false;
@@ -623,7 +743,8 @@ async function pollStatus() {
         clearKvmStatus('状态已过期');
       } else {
         updateControlStatus({
-          control_epoch:d.control_epoch, ready:d.ready, busy:!!d.job?.running,
+          control_epoch:d.control_epoch, stopped:d.stopped, ready:d.ready, writer:d.writer,
+          needs_observation:d.needs_observation, busy:!!d.job?.running || (!!d.writer && !d.writer.held_by_client),
           ble_connected:hid.ok === true && hid.ble_connected === true,
           connection_states:d.connection_states,
         }, {
@@ -635,6 +756,11 @@ async function pollStatus() {
 
     const bBt = document.getElementById('b-bt');
     const flag = x => x === true ? '就绪' : x === false ? '未就绪' : '未知';
+    const links = d.device_association;
+    byId('device-links').textContent = (links?.operator_confirmed ? '已核对同一部手机' : '自动拨号与挂断需要核对设备') +
+      ` · 镜像代次 ${links?.airplay_generation ?? '—'} · BLE 连接 ${links?.ble_connection ?? '—'} · HFP ${flag(links?.hfp_selected)}`;
+    const confirmNote = byId('confirm-note');
+    if (!links?.operator_confirmed && confirmNote.textContent === '已确认当前连接。') confirmNote.textContent = '';
     const hfpLabels = {unavailable:'不可用', idle:'待机', ringing_or_armed:'待接听', active:'通话中'};
     const hfpState = hfpLabels[d.connection_states?.hfp];
     const duplex = audio.hfp_link_ready === true && pw.hfp_call_active === true;
@@ -666,9 +792,10 @@ async function pollStatus() {
     const cb = document.getElementById('call-badge');
     cb.textContent = call.active ? `${call.state} (gate:${call.gate_state} rms:${call.caller_rms||0})` : (call.state || 'idle');
     cb.className = 'badge ' + (call.state === 'live' ? 'ok' : (call.active ? 'warn' : (call.state === 'error' ? 'err' : '')));
-    document.getElementById('btn-call-start').disabled = readOnly || !!call.active;
-    document.getElementById('btn-call-stop').disabled = !call.active;
-    document.getElementById('btn-call-gate').disabled = !(call.active && call.gate_state === 'armed');
+    const owned = d.writer?.scope === 'call' && d.writer.held_by_client === true;
+    document.getElementById('btn-call-start').disabled = readOnly || !!call.active || !!d.writer;
+    document.getElementById('btn-call-stop').disabled = !(owned && call.active);
+    document.getElementById('btn-call-gate').disabled = !(owned && call.active && call.gate_state === 'armed');
 
     const tr = call.transcript || [];
     if (tr.length && (call.active || tr.length !== lastCallLineCount)) {

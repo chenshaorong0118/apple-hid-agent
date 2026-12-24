@@ -50,7 +50,8 @@ def test_rotate_manual_execute_and_orientation_guard():
         res = hub.manual.execute(
             rotation(frame_id=headers["X-Frame-Id"], control_epoch=headers["X-Control-Epoch"])
         )
-        assert res == {"ok": True, "action": "rotate", "outcome_unknown": False}
+        assert res["ok"] and res["action"] == "rotate" and not res["outcome_unknown"]
+        assert res["outcome"] == "sent" and res["goal_verification"] == "unverified"
         assert hid.history == ["rotate 500 450 210 21 600"]
 
         # Landscape orient with portrait screen must be rejected before dispatch.

@@ -112,7 +112,9 @@ def test_settled_native_jpeg_and_single_use_ticket(rig, action, kwargs):
     clock.sleep(12)
     publish(140)
     tap = dict(action="tap", x=10, y=100, control_epoch=obs["control_epoch"], frame_id=obs["frame_id"])
-    assert hub.manual.execute(tap) == {"ok": True, "action": "tap", "outcome_unknown": False}
+    ack = hub.manual.execute(tap)
+    assert ack["ok"] and ack["action"] == "tap" and not ack["outcome_unknown"]
+    assert ack["outcome"] == "sent" and ack["observation"] == "not_attempted"
     with pytest.raises(ControlDenied):
         hub.manual.execute(tap)
 
@@ -152,6 +154,7 @@ def test_screen_failure_cannot_undo_or_repeat_an_ack(rig, fault):
     reply = hub.manual.execute(command)
     assert reply["ok"] and not reply["outcome_unknown"]
     assert reply["screen"].keys() == {"status"} and reply["screen"]["status"] != "ready"
+    assert reply["outcome"] == "sent" and reply["observation"] == reply["screen"]["status"]
     if fault in ("no_new_vfr", "animated"):
         assert reply["screen"]["status"] == "timeout"
     assert not hub.manual._tickets and len(hub._hid.history) == 1
