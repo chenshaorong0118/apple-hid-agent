@@ -98,7 +98,7 @@ cd ~/apple-hid-agent
 
 ### 2 · 刷写与配对
 
-用 USB 数据线将 ESP32-S3 的主 USB 口连接至电脑（≥4 MB 闪存）。在桌面 Chrome 或 Edge 打开[网页刷机](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)，网页升级固件自动保留已保存的蓝牙配对。
+用 USB 数据线将 ESP32-S3 的主 USB 口连接至电脑（≥4 MB 闪存）。在桌面 Chrome 或 Edge 打开[网页刷机](https://chenshaorong0118.github.io/apple-hid-agent/?lang=zh)，升级固件时勿勾选 **Erase device**，以跳过整片擦除并避开 NVS 分区。
 
 刷机会替换原固件，请先关闭占用串口的工具。
 

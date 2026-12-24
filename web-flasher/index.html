@@ -100,7 +100,7 @@ footer{margin-top:0;color:var(--muted)}
 <span id="status" role="status"><span lang="en">Loading installer…</span><span lang="zh">正在加载刷写工具…</span></span>
 <a href="#manual" id="offline"><span lang="en">Manual install</span><span lang="zh">手动刷写</span></a>
 </div>
-<div class="note"><span lang="en">Select the serial port, then confirm installation. Updates firmware partitions while keeping the NVS Bluetooth pairing partition (<code>0x9000–0xE000</code>) intact.</span><span lang="zh">选择串口后再确认安装。仅更新固件分区，保留 NVS 蓝牙配对数据（<code>0x9000–0xE000</code>）。</span></div>
+<div class="note"><span lang="en">Select the serial port, then confirm installation. Leave <strong>Erase device</strong> unchecked when upgrading so the 4-part flash skips the NVS partition (<code>0x9000–0xE000</code>).</span><span lang="zh">选择串口后再确认安装。升级固件时请勿勾选 <strong>Erase device</strong>，以跳过整片擦除并避开 NVS 分区（<code>0x9000–0xE000</code>）。</span></div>
 </div>
 <svg class="board" aria-hidden="true" viewBox="0 0 520 410" xmlns="http://www.w3.org/2000/svg">
 <defs>
