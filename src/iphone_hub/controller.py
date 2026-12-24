@@ -21,14 +21,14 @@ from .backends import make_backends, model_status
 from .config import Config
 from .controller_call import ControllerCall, _voice_write as _voice_write
 from .decisions import LunaDecisionJev
-from .hid import MockHID, SerialHID
+from .device_session import DeviceSession
 from .loop import AgentLoop, LoopConfig
-from .action_result import compound, outcome
-from .manual_control import ControlDenied, ManualControl, valid_text
+from .action_result import outcome
+from .manual_control import CAPABILITIES, ControlDenied, migration_required, valid_text
 from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
 from .screen import (
-    MAX_FRAME_AGE_S as MAX_FRAME_AGE_S, MockScreen, ScreenUnavailable, UxPlayScreen,
-    frames_changed as frames_changed, require_live_screen, resize_to_width as resize_to_width, screen_status,
+    MAX_FRAME_AGE_S as MAX_FRAME_AGE_S, MockScreen, UxPlayScreen,
+    frames_changed as frames_changed, require_live_screen as require_live_screen, resize_to_width as resize_to_width, screen_status,
 )
 from .task_lease import LeaseDenied as LeaseDenied, TaskLease
 from .telemetry import RunLogger
@@ -76,8 +76,7 @@ class HubController(ControllerCall):
         self._idle_audio = self.audio
         self._audio_stream_factory = audio_stream_factory
         self._mock_audio = mock and audio is None
-        self._hid: HIDActuator | None = hid
-        self._hid_lock = threading.Lock()
+
         self._closed = False
         self._screen: ScreenSource = (
             screen
@@ -106,25 +105,20 @@ class HubController(ControllerCall):
         self._run_history = OrderedDict()
         self._call_history = OrderedDict()
         self._starting_call = None
-        self.manual = ManualControl(self)
+        self.device = DeviceSession(self, hid)
+        self.manual = self.device.gate
         self.lease = TaskLease(self)
-        if isinstance(hid, SerialHID):
-            hid.bind_inhibit(self.manual.inhibited)
         self._call_lock = threading.Lock()
         self._call: VoiceCallSession | None = None
         self._dial_run_id: str | None = None
         self._call_events: deque[dict[str, Any]] = deque(maxlen=200)
 
+    @property
+    def _hid(self) -> HIDActuator | None:
+        return self.device.driver
+
     def _get_hid(self, cfg: Config | None = None) -> HIDActuator:
-        with self._hid_lock:
-            if self._closed:
-                raise RuntimeError("Controller closed")
-            if self._hid is None:
-                cfg = cfg or self.cfg
-                self._hid = MockHID() if self.mock else SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
-                if not self.mock:
-                    self._hid.bind_inhibit(self.manual.inhibited)
-            return self._hid
+        return self.device.actuator()
 
     def _get_tree_builder(self) -> UITreeBuilder:
         with self._tree_lock:
@@ -179,6 +173,7 @@ class HubController(ControllerCall):
             hfp = "active"
         return {
             "connection_states": {"airplay": airplay, "ble": ble, "hfp": hfp},
+            "control_capabilities": dict(CAPABILITIES),
             **({"lease": lease} if lease else {}),
             "screen": screen_st,
             "control_epoch": epoch, "stopped": stopped, "abort_inflight": False,
@@ -199,84 +194,23 @@ class HubController(ControllerCall):
     def latest_jpeg(self) -> bytes | None:
         return self._screen.latest_jpeg()
 
-    def auto_orient_now(self) -> dict[str, Any]:
-        return self.execute_hid({"action": "auto_orient"})
-
-    def _auto_orient(self, epoch: str) -> dict[str, Any]:
-        hid = self._get_hid()
-        try:
-            st = require_live_screen(self._screen)
-        except ScreenUnavailable as exc:
-            return {"ok": False, "error": str(exc)}
-        w, h = st.get("width"), st.get("height")
-        if not w or not h:
-            return {"ok": False, "error": "No active AirPlay frame to detect orientation"}
-        want_landscape = int(w) > int(h)
-        target = (self.cfg.landscape_orient if self.cfg.landscape_orient in (1, 2) else 1) if want_landscape else 0
-        if epoch != self.manual.epoch:
-            return {"ok": False, "error": "Control stopped"}
-        reply = self.manual.dispatch(hid, "auto_orient", (target,), legacy=True)
-        return {**reply, "orient": target, "width": w, "height": h}
+    def auto_orient_now(self, *, control_epoch: str, frame_id: str) -> dict[str, Any]:
+        return self.execute_hid({"action": "auto_orient", "control_epoch": control_epoch, "frame_id": frame_id})
 
     def execute_hid(self, payload: dict[str, Any]) -> dict[str, Any]:
-        action = str(payload.get("action", "")).strip().lower()
-        if action == "status":
+        """Compatibility route. Never borrow a new picture for a caller's old coordinates."""
+        if payload == {"action": "status"}:
             return self.manual.hid_status()
+        if not payload.get("control_epoch") or (payload.get("action") != "home" and not payload.get("frame_id")):
+            return migration_required()
+        if payload.get("action") == "type" and not valid_text(payload.get("text")):
+            return outcome("type", "rejected", "Expected single-line text (1-128 UTF-16 units, no controls)")
         try:
-            with self.manual.reserve() as (epoch, _):
-                if action == "auto_orient":
-                    return self._auto_orient(epoch)
-                return self._execute_hid(action, payload, epoch)
+            return self.manual.execute(payload, legacy=True)
         except ControlDenied as exc:
-            return {"ok": False, "error": str(exc)}
-
-    def _execute_hid(self, action: str, payload: dict[str, Any], epoch: str) -> dict[str, Any]:
-        hid = self._get_hid()
-        # Manual Home can request wake without targeting anything on screen.
-        if action != "home":
-            try:
-                st = require_live_screen(self._screen)
-            except ScreenUnavailable as exc:
-                return {"ok": False, "error": str(exc)}
-        if epoch != self.manual.epoch:
-            return {"ok": False, "error": "Control stopped"}
-        # Preserve the legacy wire format, but commit through the same
-        # outcome and stop checks as KVM. Never dispatch a client-supplied method.
-        if action == "tap":
-            args = int(payload["x"]), int(payload["y"]), int(payload.get("hold_ms", 45))
-        elif action == "hold":
-            args = int(payload["x"]), int(payload["y"]), int(payload.get("ms", 800))
-        elif action == "swipe":
-            args = (int(payload["x1"]), int(payload["y1"]), int(payload["x2"]), int(payload["y2"]),
-                    int(payload.get("ms", 260)))
-        elif action == "pinch":
-            args = (int(payload["cx"]), int(payload["cy"]), int(payload["r1"]), int(payload["r2"]),
-                    int(payload.get("ms", 360)))
-        elif action == "type":
-            text = payload.get("text")
-            if not valid_text(text):
-                return {"ok": False, "error": "Expected single-line text (1-128 UTF-16 units, no controls)"}
-            args = (text,)
-        elif action == "key":
-            args = (str(payload["combo"]),)
-        elif action in ("clear", "home", "back"):
-            args = ()
-        elif action == "orient":
-            args = (int(payload["value"]),)
-        else:
-            return {"ok": False, "error": f"Unknown HID action: {action}"}
-
-        reply = self.manual.dispatch(hid, action, args, legacy=True)
-        if action != "type" or not reply["ok"] or not payload.get("enter"):
-            return reply
-        try:
-            require_live_screen(self._screen, st.get("frame_generation", "0"))
-            if epoch != self.manual.epoch:
-                raise ControlDenied("Control stopped")
-            enter = self.manual.dispatch(hid, "enter", (), legacy=True)
-        except (ScreenUnavailable, ControlDenied):
-            enter = outcome("enter", "rejected", "Text sent; Enter withheld")
-        return {**compound("type", reply, enter), "cmd": "type + enter"}
+            return outcome("input", "rejected", str(exc))
+        except (TypeError, ValueError):
+            return outcome("input", "rejected", "Invalid HID action or parameters")
 
     def start_run(
         self,
@@ -500,7 +434,4 @@ class HubController(ControllerCall):
         try:
             self._screen.close()
         finally:
-            with self._hid_lock:
-                if self._hid is not None:
-                    self._hid.close()
-                    self._hid = None
+            self.device.close()

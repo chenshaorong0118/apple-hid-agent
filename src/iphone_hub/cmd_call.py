@@ -88,14 +88,20 @@ def cmd_call_ctl(args: argparse.Namespace, cfg: Config) -> int:
     if args.cmd == "hangup":
         if not getattr(args, "direct", False):
             res = cli._daemon_request(cfg, "/api/call/hangup", payload={}, timeout=8.0)
-            if res is not None:
-                print(json.dumps(res, ensure_ascii=False))
-                return 0 if res.get("ok") else 1
+            if res is None:
+                print("Daemon unreachable. No local action attempted.", file=sys.stderr)
+                return 1
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res.get("ok") and (res.get("hangup") or {}).get("ok") else 1
         ctrl = cli.HubController(cfg)
         try:
+            ctrl.device.claim()
             res = ctrl.hangup_call_on_device(force=True)
             print(json.dumps(res, ensure_ascii=False))
             return 0 if res.get("ok") else 1
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         finally:
             ctrl.close()
     if args.cmd == "call-stop":

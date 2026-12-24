@@ -1,5 +1,7 @@
 # MCP 与 Web KVM（Issue #15、#16）
 
+旧脚本请先看[带票操作、结果判读和直连](control-api.md)。`/api/hid` 与 KVM 共用一次性票据。MCP 工具清单不随兼容接口扩展。
+
 一个 `hub serve` 进程拥有屏幕和 HID 设备；Web 与 MCP 共用它。MCP 是物理设备接口，不做意图规划，不内置个人助理、日程、通用命令或 fast-step。可选的本机分页笔记仅存设备与应用布局。不要求安装 MCP 依赖即可在 Web Console 使用 KVM。
 
 ## Web KVM：无模型 API Key 也能手控

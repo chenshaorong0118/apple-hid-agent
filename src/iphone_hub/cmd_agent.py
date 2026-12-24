@@ -21,7 +21,7 @@ def _new_entries(entries, last_seq):
             yield seq, entry
 
 
-def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
+def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
 
     start = cli._daemon_request(
@@ -36,7 +36,8 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int | None:
         timeout=4.0,
     )
     if start is None:
-        return None
+        print("Daemon unreachable. No local action attempted.", file=sys.stderr)
+        return 1
     if not start.get("ok"):
         print(f"Error (daemon): {start.get('error')}", file=sys.stderr)
         return 1
@@ -87,6 +88,7 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
     if precise and not via_mcp:
         print("--precise-scroll requires VISION_BACKEND=live and a running hub", file=sys.stderr)
         return 2
+    ctrl = None
     if via_mcp:
         from .live_device import LiveDevice
         from .screen import ScreenUnavailable
@@ -97,11 +99,16 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             return 2
     else:
         if not args.mock and not args.direct:
-            rc = cli._run_via_daemon(args, cfg)
-            if rc is not None:
-                return rc
-        hid = cli.MockHID() if args.mock else cli.SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
-        screen = cli.MockScreen(Path(args.mock_image) if args.mock_image else None) if args.mock else cli.UxPlayScreen(cfg.airplay_name)
+            return cli._run_via_daemon(args, cfg)
+        screen = cli.MockScreen(Path(args.mock_image) if args.mock_image else None) if args.mock else None
+        ctrl = cli.HubController(cfg, mock=args.mock, screen=screen)
+        try:
+            ctrl.device.claim()
+            hid, screen = ctrl._get_hid(), ctrl._screen
+        except (OSError, RuntimeError) as exc:
+            ctrl.close()
+            print(str(exc), file=sys.stderr)
+            return 2
     try:
         if not args.mock:
             hid_info = hid.status_info()
@@ -145,15 +152,17 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             ),
             jev=jev,
             confirm_fn=(lambda *_: False) if via_mcp else None,
+            on_unknown=ctrl.manual.mark_unknown if ctrl else None,
         )
         summary = loop.run(args.goal)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         print(f"\nRun logs & screenshots: {logger.root}")
         return 0 if summary["status"] == "done" else 1
     finally:
-        screen.close()
-        if hid is not screen:
-            hid.close()
+        if ctrl is not None:
+            ctrl.close()
+        else:
+            screen.close()
 
 
 def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
@@ -164,7 +173,7 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     ctrl = cli.HubController(cfg, mock=args.mock)
     try:
         server = cli.create_server(ctrl, host=host, port=port)
-    except ValueError as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         ctrl.close()
         print(f"Error: {exc}", file=sys.stderr)
         return 1

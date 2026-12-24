@@ -33,7 +33,8 @@ Python filenames are relative to `src/iphone_hub/`. Firmware and test paths star
 
 ## Web Console, KVM & MCP
 
-- `server.py` serves HTTP. `controller.py` owns shared devices and agent runs. `controller_call.py` manages call ownership, dial readiness and verified hangup.
+- `server.py` serves HTTP. `request_schema.py` validates requests. `controller.py` owns runs. `controller_call.py` manages call ownership, dial readiness and verified hangup.
+- `device_session.py` reserves the serial device across disconnects and creates the sole physical HID driver. `action_result.py` separates the write outcome, subsequent observation and verification of the goal. See [ticketed CLI and HTTP input](control-api.md).
 - `manual_control.py` latches emergency stop for the lifetime of the current daemon or until an explicit operator rearm. Stop and rearm each revoke tickets and rotate the epoch. The local console requires a separate host credential. A shared inhibit event blocks new serial mutations, including the second key of a compound action. Firmware cannot interrupt a gesture already running. Closing a handle permanently disables reconnect, while transport failure allows a later status probe.
 - `manual_control.py` binds KVM and MCP tickets to observed frames. A mean absolute pixel difference (MAD) ≥ 12 invalidates the visual match. `task_lease.py` blocks mutations during a read-only task, allowing only explicitly authorized bounded list scrolling.
 - `web_ui.py` inlines `static/index.html`, `static/style.css` and `static/app.js`. `settings_store.py` validates and saves settings. The loopback-only `/api/settings` endpoint keeps credentials write-only.

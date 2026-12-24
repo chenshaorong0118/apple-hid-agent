@@ -154,7 +154,10 @@ def test_web_host_boundary(tmp_path, token):
                 conn.putheader("Authorization", "Bearer " + token)
             conn.putheader("Content-Type", "application/json")
             conn.putheader("Connection", "close")
-            conn.endheaders()
+            body = {"hid": b'{"action":"status"}', "run": b'{"goal":"offline"}'}.get(path)
+            if body is not None:
+                conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders(body)
             with conn.getresponse() as response:
                 return response.status
         finally:
@@ -171,9 +174,10 @@ def test_web_host_boundary(tmp_path, token):
                 ]:
                     assert request(path, hosts, origins) == 403
             assert not hub.method_calls
-        host = custom if token else local
         for path in paths:
-            assert request(path, [host], ["https://" + host]) == 200
+            assert request(path, [local], ["https://" + local]) == 200
+            if token and path in ("hid", "run"):
+                assert request(path, [custom], ["https://" + custom]) == 403
     finally:
         server.shutdown()
         server.server_close()

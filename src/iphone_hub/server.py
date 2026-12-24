@@ -28,6 +28,7 @@ from .controller import (
 )
 from .device_memory import DeviceMemory
 from .action_result import ControlDenied, outcome
+from .request_schema import decode_object, validate_operation
 from .settings_store import SettingsStore
 from .web_ui import WEB_UI_HTML
 
@@ -59,6 +60,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
     loopback = host.lower() in {"127.0.0.1", "::1", "localhost"}
     if not loopback and not token and not controller.cfg.web_allow_insecure_no_auth:
         raise ValueError("WEB_API_TOKEN is required for non-loopback binds")
+    controller.device.claim()
     session_key = secrets.token_urlsafe(32)
     stopping = threading.Event()
     memory = DeviceMemory(controller.cfg)
@@ -123,9 +125,16 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             elif not self._authorized():
                 status, error = HTTPStatus.UNAUTHORIZED, "Authentication required"
             elif self.command == "POST":
-                if bad_origin:
-                    status, error = HTTPStatus.FORBIDDEN, "Invalid Origin"
-                elif self.headers.get_content_type() != "application/json":
+                self.close_connection = True
+                if (bad_origin or self.path != urlparse(self.path).path or not host_header
+                        or (loopback and host_header.lower() not in self._local_hosts())
+                        or (not loopback and not token)
+                        or len(self.headers.get_all("Host", [])) != 1
+                        or any(len(self.headers.get_all(field, [])) > 1 for field in (
+                            "Origin", "Authorization", "Cookie", "Sec-Fetch-Site", "X-Writer-Token"))
+                        or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):
+                    status, error = HTTPStatus.FORBIDDEN, "Invalid origin or credentials"
+                elif len(self.headers.get_all("Content-Type", [])) != 1 or self.headers.get_content_type() != "application/json":
                     status, error = HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Expected application/json"
                 else:
                     return True
@@ -136,18 +145,9 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             return False
 
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
-                return {}
-            raw = self.rfile.read(min(length, 1_048_576))
-            return json.loads(raw.decode("utf-8"))
+            return self._kvm_json(limit=4096 if self.path == "/api/hid" else 16 * 1024)
 
         def _kvm_json(self, limit: int = 4096) -> dict[str, Any]:
-            def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-                if len(pairs) != len(dict(pairs)):
-                    raise ValueError
-                return dict(pairs)
-
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
                     or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= limit):
@@ -155,10 +155,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             raw = self.rfile.read(int(lengths[0]))
             if len(raw) != int(lengths[0]):
                 raise ValueError
-            data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-            if not isinstance(data, dict):
-                raise ValueError
-            return data
+            return decode_object(raw)
 
         def _list_cancelled(self) -> bool:
             # KVM closes after one request: EOF or unexpected extra input is a veto,
@@ -384,16 +381,19 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 return
             try:
                 payload = self._read_json()
-            except Exception as exc:
-                self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+                validate_operation(path, payload)
+            except (ValueError, RecursionError, TypeError):
+                self._send_json(outcome("request", "rejected", "Invalid request"), status=HTTPStatus.BAD_REQUEST)
                 return
 
             if path == "/api/hid":
                 try:
                     res = controller.execute_hid(payload)
-                    self._send_json(res, status=HTTPStatus.OK if res.get("ok", True) else HTTPStatus.BAD_REQUEST)
-                except Exception as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                except Exception:
+                    res = outcome("input", "outcome_unknown", "HID unavailable. Do not replay.")
+                status = HTTPStatus.OK if res.get("ok") else (
+                    HTTPStatus.SERVICE_UNAVAILABLE if res.get("outcome_unknown") else HTTPStatus.BAD_REQUEST)
+                self._send_json(res, status=status)
                 return
 
             if path == "/api/run":

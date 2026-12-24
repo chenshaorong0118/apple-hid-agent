@@ -82,9 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--detach", action="store_true", help="Return immediately without streaming live transcript")
 
     p_cs = sub.add_parser("call-stop", help="Stop active AI voice call session (add --hangup to also tap Hang Up)")
-    p_cs.add_argument("--hangup", action="store_true", help="Also execute 3-stage Hang Up + fallback tap on device")
-    p_hu = sub.add_parser("hangup", help="Execute 3-stage verified Hang Up + fallback tap on iPhone/iPad")
-    p_hu.add_argument("--direct", action="store_true", help="Use local SerialHID directly instead of web daemon")
+    p_cs.add_argument("--hangup", action="store_true", help="Also request one verified hangup attempt")
+    p_hu = sub.add_parser("hangup", help="Locate and verify a hangup control on iPhone/iPad")
+    p_hu.add_argument("--direct", action="store_true", help="Use an exclusive local device session")
     p_ndg = sub.add_parser("nudge", help="Send a mid-call Whisper Nudge to the live AI voice session")
     p_ndg.add_argument("text")
     p_dtmf = sub.add_parser("dtmf", help="Send DTMF keypad tones into the active Bluetooth HFP call")
@@ -95,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_tree = sub.add_parser("tree", help="Run UITree (OCR+CV) on an image file")
     p_tree.add_argument("image", help="Path to screenshot")
+
+    observe = sub.add_parser("observe", help="Save the exact JPEG and print its one-use control ticket")
+    observe.add_argument("--output", required=True, help="New JPEG path (never overwritten)")
+    observe.add_argument("--mock", action="store_true")
+    observe.add_argument("--direct", action="store_true", help="Hold the device and read one ticketed JSON action on stdin")
 
     for name in ("home", "back", "clear"):
         sp = sub.add_parser(name, help=f"Send '{name}' to ESP32-S3")
@@ -129,6 +134,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_or.add_argument("value", help="0, 1, 2, 3, or auto")
     p_or.add_argument("--mock", action="store_true")
     p_or.add_argument("--direct", action="store_true")
+
+    for name in ("home", "back", "clear", "tap", "swipe", "type", "key", "orient"):
+        command = sub.choices[name]
+        command.add_argument("--control-epoch", default=argparse.SUPPRESS, help="Epoch returned by hub observe")
+        command.add_argument("--frame-id", default=argparse.SUPPRESS, help="Original ticket from hub observe")
 
     p_run = sub.add_parser("run", help="Run closed-loop iPhone/iPad AI agent task")
     p_run.add_argument("goal", help="Task description")
@@ -177,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_bench(args, cfg)
     if args.cmd == "tree":
         return cmd_tree(args, cfg)
-    if args.cmd in {"tap", "swipe", "type", "key", "home", "back", "clear", "orient"}:
+    if args.cmd in {"observe", "tap", "swipe", "type", "key", "home", "back", "clear", "orient"}:
         return cmd_hid(args, cfg)
     if args.cmd == "run":
         return cmd_run(args, cfg)

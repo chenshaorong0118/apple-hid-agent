@@ -14,18 +14,31 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 import cv2
 import numpy as np
 
-from .action_result import ControlDenied, perform
+from .action_result import ControlDenied, compound, outcome, perform
+from .hid import KEY_MAP
 from .screen import MAX_FRAME_AGE_S, FrameTimeout, LiveJPEG, screen_status, wait_settled_jpeg
 
 if TYPE_CHECKING:
     from .controller import HubController
     from .ports import HIDActuator
 
+CAPABILITIES = {
+    "hid_version": 2, "frame_endpoint": "/api/kvm/frame", "frame_id_required": True,
+    "wake_home_epoch_only": True, "one_use": True, "ticket_ttl_s": 15,
+}
+
+
+def migration_required() -> dict[str, Any]:
+    return {**outcome("input", "rejected", "Observe first. Supply the original frame_id and control_epoch. "
+                     "Wake-only Home requires control_epoch."),
+            "code": "observation_required", "migration": dict(CAPABILITIES)}
+
+
 MAX_TEXT_UNITS = 128
 HOLD_MIN_MS, HOLD_MAX_MS = 10, 1000
 GESTURE_MIN_MS, GESTURE_MAX_MS = 50, 2000
 _MAX_AGE_NS = int(MAX_FRAME_AGE_S * 1e9)
-_TICKET_TTL_NS = 15_000_000_000
+_TICKET_TTL_NS = CAPABILITIES["ticket_ttl_s"] * 1_000_000_000
 _VISUAL_MAD_THRESHOLD = 12.0
 _MAX_TICKETS = 64
 _MAX_RAW_BYTES = 1400 * 1024  # Includes all pages; leave JSON + base64 overhead below 2 MiB.
@@ -42,7 +55,7 @@ def valid_text(text: object) -> bool:
             and len(("w:" + text).encode("utf-8")) <= 1024)
 
 
-def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
+def _command(payload: dict[str, Any], *, legacy: bool = False) -> tuple[str, tuple]:
     action = payload.get("action")
     expected = {"action", "control_epoch"}
     if action != "home" or "frame_id" in payload:
@@ -60,7 +73,7 @@ def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
     if action == "tap":
         args = number("x"), number("y"), number("hold_ms", HOLD_MIN_MS, HOLD_MAX_MS, 45)
     elif action == "hold":
-        args = number("x"), number("y"), number("ms", HOLD_MIN_MS, GESTURE_MAX_MS)
+        args = number("x"), number("y"), number("ms", HOLD_MIN_MS, GESTURE_MAX_MS, 800 if legacy else None)
     elif action == "swipe":
         args = (number("x1"), number("y1"), number("x2"), number("y2"),
                 number("ms", GESTURE_MIN_MS, GESTURE_MAX_MS, 260))
@@ -81,6 +94,11 @@ def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
     elif action == "type" and valid_text(payload.get("text")):
         expected.add("text")
         args = (payload["text"],)
+        if legacy and type(payload.get("enter", False)) is bool:
+            expected.add("enter")
+    elif legacy and action == "key" and payload.get("combo") in KEY_MAP:
+        expected.add("combo")
+        args = (payload["combo"],)
     elif action == "orient":
         args = (number("value", 0, 3),)
     elif action in ("home", "enter", "back", "clear", "spotlight", "backspace", "auto_orient"):
@@ -267,6 +285,7 @@ class ManualControl:
             return {
                 **({"lease": lease} if lease else {}),
                 "ok": True, "control_epoch": self._epoch, "busy": busy, "ble_connected": ble,
+                "control_capabilities": dict(CAPABILITIES),
                 "stopped": self.inhibited.is_set(), "abort_inflight": False,
                 "needs_observation": self._needs_observation,
                 "ready": live and ble and not busy and not self.inhibited.is_set() and not self._needs_observation,
@@ -412,8 +431,28 @@ class ManualControl:
                 "age_ms": (time.time_ns() - frame.mtime_ns + 999999) // 1000000,
             }
 
-    def execute(self, payload: dict[str, Any]) -> dict[str, Any]:
-        action, args = _command(payload)
+    def _enter_after_text(
+        self, first: dict[str, Any], original: _Ticket, guard: Callable[[], None],
+    ) -> dict[str, Any]:
+        """Legacy opt-in only. Enter needs a second, post-ACK observation of the same UI."""
+        try:
+            guard()
+            current = self._settled(time.time_ns(), original.generation, original,
+                                    time.perf_counter() + _SETTLE_TIMEOUT_S, guard)
+            if not original.matches(current):
+                raise ControlDenied("Text sent; page changed")
+            ticket = _Ticket.observe(current)
+            hid, _ = self._prepare("enter", ticket)
+            guard()
+            first["observation"] = "ready"
+            enter = self.dispatch(hid, "enter", (), legacy=True)
+        except Exception as exc:
+            first["observation"] = "timeout" if isinstance(exc, FrameTimeout) else "interrupted"
+            enter = outcome("enter", "rejected", "Text sent; Enter withheld")
+        return {**compound("type", first, enter), "cmd": "type + enter"}
+
+    def execute(self, payload: dict[str, Any], *, legacy: bool = False) -> dict[str, Any]:
+        action, args = _command(payload, legacy=legacy)
         with self.reserve(payload["control_epoch"], payload.get("frame_id")) as (epoch, ticket):
             hid, sample = self._prepare(action, ticket)
             if action == "auto_orient":
@@ -434,7 +473,13 @@ class ManualControl:
             if ticket and sample and (not self._current(ticket) or not ticket._within_limits(sample)):
                 raise ControlDenied("Frame expired or changed; observe again")
             after_ns = time.time_ns()
-            reply = self.dispatch(hid, action, args)
+            reply = self.dispatch(hid, action, args, legacy=legacy)
+            if legacy and ticket is not None:
+                if action == "auto_orient":
+                    reply.update(orient=args[0], width=ticket.width, height=ticket.height)
+                if action == "type" and payload.get("enter") and reply["ok"]:
+                    reply = self._enter_after_text(reply, ticket, guard)
+                    after_ns = time.time_ns()
             if not observe:
                 return reply
             if not reply["ok"]:

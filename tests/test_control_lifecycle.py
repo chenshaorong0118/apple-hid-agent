@@ -121,7 +121,7 @@ def test_stop_latches_across_observation_and_recovery_rotates_epoch(hub):
     while_stopped = command(hub)
     with pytest.raises(ControlDenied):
         hub.manual.execute(while_stopped)
-    assert not hub.execute_hid({"action": "home"})["ok"]
+    assert not hub.execute_hid({"action": "home", "control_epoch": hub.manual.epoch})["ok"]
     assert not hub.start_run("offline")["ok"]
     assert not hub.start_call(brief="offline", auto_dial=False)["ok"]
     with pytest.raises(ControlDenied):
@@ -158,7 +158,7 @@ def test_clear_stops_between_keys(hub, legacy):
         return result
 
     with patch.object(hub._hid, "key", key):
-        result = hub.execute_hid({"action": "clear"}) if legacy else hub.manual.execute(command(hub, "clear"))
+        result = hub.execute_hid(command(hub, "clear")) if legacy else hub.manual.execute(command(hub, "clear"))
     assert not result["ok"] and result["partial"] and not result["outcome_unknown"]
     assert [step["outcome"] for step in result["steps"]] == ["sent", "rejected"]
     assert result["outcome"] == "partial"
@@ -167,7 +167,7 @@ def test_clear_stops_between_keys(hub, legacy):
 
 def test_legacy_enter_exception_is_partial_unknown_and_redacted(hub):
     with patch.object(hub._hid, "key", side_effect=TimeoutError("private")) as enter:
-        result = hub.execute_hid({"action": "type", "text": "private", "enter": True})
+        result = hub.execute_hid({**command(hub, "type"), "text": "private", "enter": True})
     assert not result["ok"] and result["partial"] and result["outcome_unknown"]
     assert [step["outcome"] for step in result["steps"]] == ["sent", "outcome_unknown"]
     assert "private" not in str(result)
@@ -180,7 +180,7 @@ def test_old_route_cannot_hide_unknown_or_reuse_previous_frame(hub):
     with patch.object(hub._screen, "live_jpeg", return_value=sample), patch.object(
         hub._hid, "tap", return_value=HIDResult(False, "tap", "timeout", 12, True)
     ) as tap:
-        result = hub.execute_hid({"action": "tap", "x": 55, "y": 99})
+        result = hub.execute_hid({**command(hub, "tap"), "x": 55, "y": 99})
         assert result["outcome_unknown"] and not result["ok"]
         with pytest.raises(ControlDenied):
             hub.manual.frame()

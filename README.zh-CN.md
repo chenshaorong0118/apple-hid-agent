@@ -145,6 +145,8 @@ uv run --no-sync hub serve
 
 <details><summary>常用命令与 MCP 客户端配置</summary>
 
+**脚本迁移**　先启动 `hub serve`。用 `hub observe --output view.jpg` 取图，根据这张图确定操作，把同次返回的 `--frame-id` 和 `--control-epoch` 传给动作命令。旧版 `/api/hid` 无票写入会被拒绝。守护进程失联后 CLI 不会自动转串口。详见[迁移示例和独占直连](docs/control-api.md)。
+
 ```sh
 uv run --no-sync hub status
 uv run --no-sync hub doctor

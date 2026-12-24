@@ -145,6 +145,8 @@ Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/
 
 <details><summary>CLI and MCP client configuration</summary>
 
+**Script migration**  Start `hub serve` first. Save the JPEG with `hub observe --output view.jpg`, choose the action from those pixels and pass its `--frame-id` and `--control-epoch` once. Unticketed writes to `/api/hid` now fail. The CLI never falls back to serial after a daemon failure. See the [migration examples and direct mode](docs/control-api.md).
+
 ```sh
 uv run --no-sync hub status
 uv run --no-sync hub doctor

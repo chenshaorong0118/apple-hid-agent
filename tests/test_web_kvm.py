@@ -133,7 +133,7 @@ def test_web_kvm_without_model_key(hub):
         status, _, data = request("/api/kvm/status")
         assert status == 200 and data["ready"] and data["ble_connected"]
         assert set(data) == {"ok", "screen", "busy", "ready", "ble_connected", "control_epoch",
-                             "stopped", "abort_inflight", "needs_observation"}
+                             "stopped", "abort_inflight", "needs_observation", "control_capabilities"}
         assert data["stopped"] is False and data["abort_inflight"] is False
         assert set(data["screen"]) == {"ready", "connected", "age_ms", "generation"}
         for action in [
@@ -462,7 +462,7 @@ def test_bounded_tickets_legacy_interlock_and_inflight_preview_retirement(hub):
         recent = tap(hub)
     with pytest.raises(ControlDenied):
         hub.manual.execute(first)
-    assert hub.execute_hid({"action": "home"})["ok"]
+    assert hub.execute_hid({"action": "home", "control_epoch": hub.manual.epoch})["ok"]
     with pytest.raises(ControlDenied):
         hub.manual.execute(recent)
 
@@ -517,12 +517,14 @@ def test_read_only_lease_blocks_legacy_routes_and_unrestricted_input(hub):
         assert request("/api/run", {"goal": "blocked"})[0] == 409
         with patch.object(hub, "audio") as audio, patch.object(hub, "test_web_search") as search:
             for endpoint in ("bt-pair", "bt-route", "search-test"):
-                assert request("/api/audio/" + endpoint, {})[0] == 409
+                assert request("/api/audio/" + endpoint, {"query": "x"} if endpoint == "search-test" else {})[0] == 409
             audio.enable_pairing.assert_not_called()
             audio.ensure_route.assert_not_called()
             search.assert_not_called()
         for endpoint in ("start", "nudge", "dtmf", "open-gate", "stop", "hangup"):
-            result = request("/api/call/" + endpoint, {"brief": "blocked", "hangup_device": True})[2]
+            payload = {"start": {"brief": "blocked"}, "nudge": {"text": "blocked"}, "dtmf": {"digits": "1"},
+                       "stop": {"hangup_device": True}}.get(endpoint, {})
+            result = request("/api/call/" + endpoint, payload)[2]
             assert not result["ok"] and result["read_only"] is True
         assert not hub._hid.history
         assert request("/api/kvm/stop", {})[2]["device_hangup_requested"] is False
@@ -533,7 +535,7 @@ def test_read_only_lease_blocks_legacy_routes_and_unrestricted_input(hub):
                                   "\ud800", "😀" * 65, "中" * 400, None])
 def test_legacy_type_rejects_invalid_text_before_writing(hub, text):
     with serving(hub) as request, patch.object(hub._hid, "type_text") as write, patch.object(hub._hid, "key") as key:
-        result = request("/api/hid", {"action": "type", "text": text, "enter": True})[2]
+        result = request("/api/hid", {**ticket(request("/api/kvm/frame")[1]), "action": "type", "text": text, "enter": True})[2]
         assert not result["ok"] and "single-line" in result["error"]
         write.assert_not_called()
         key.assert_not_called()
@@ -552,7 +554,7 @@ def test_legacy_type_separate_enter(hub, interrupt):
         return result
 
     with serving(hub) as request, patch.object(hub._hid, "type_text", type_text):
-        result = request("/api/hid", {"action": "type", "text": "hello", "enter": True})[2]
+        result = request("/api/hid", {**ticket(request("/api/kvm/frame")[1]), "action": "type", "text": "hello", "enter": True})[2]
         assert result["ok"] is (interrupt is None)
         assert hub._hid.history == (["w:hello"] if interrupt else ["w:hello", "key enter"])
 
@@ -606,3 +608,49 @@ def test_console_shortcuts_require_a_fresh_displayed_frame(hub):
         assert hub._hid.orient == 0
         assert len(hub._hid.history) == 10
         assert hub._hid.history[2:7] == ["key cmd+space", "key enter", "key backspace", "key cmd+a", "key backspace"]
+
+
+@pytest.mark.parametrize("operation", [
+    {"action": "tap", "x": 20, "y": 400}, {"action": "type", "text": "private"},
+    {"action": "hold", "x": 20, "y": 400, "ms": 100}, {"action": "key", "combo": "enter"},
+    {"action": "clear"}, {"action": "back"}, {"action": "orient", "value": 0}, {"action": "auto_orient"},
+    {"action": "home"},
+])
+def test_legacy_migration_no_hidden_frame_capture_or_replay(hub, operation):
+    with serving(hub) as request:
+        with patch.object(hub._screen, "live_jpeg", side_effect=AssertionError) as grab:
+            status, _, reply = request("/api/hid", operation)
+            assert status == 400 and reply["code"] == "observation_required"
+            assert reply["outcome"] == "rejected" and "private" not in str(reply)
+            grab.assert_not_called()
+            assert not hub._hid.history
+        ids = ticket(request("/api/kvm/frame")[1])
+        payload = {**operation, **ids}
+        if operation["action"] != "home":
+            assert request("/api/hid", {**operation, "control_epoch": ids["control_epoch"]})[2]["code"] == "observation_required"
+        assert request("/api/hid", payload)[2]["outcome"] == "sent"
+        history = list(hub._hid.history)
+        assert request("/api/hid", payload)[2]["outcome"] == "rejected"
+        assert request("/api/kvm/input", {**ids, "action": "back"})[0] == 409
+        assert hub._hid.history == history
+
+
+def test_all_post_routes_check_origin_auth_and_types(hub):
+    hub.cfg.web_api_token = "offline"
+    auth = {"Authorization": "Bearer offline"}
+    with serving(hub) as request:
+        for endpoint, data in (
+            ("/api/hid", {"action": "home", "control_epoch": hub.manual.epoch, "extra": True}),
+            ("/api/run", {"goal": "go", "max_steps": True}),
+            ("/api/stop", {"run_id": 1}), ("/api/audio/bt-pair", {"timeout_s": -1}),
+            ("/api/call/start", {"brief": "x", "auto_dial": "false"}),
+            ("/api/call/stop", {"hangup_device": 1}), ("/api/call/hangup", {"force": True}),
+            ("/api/call/dtmf", {"digits": "a\n!"}), ("/api/call/nudge", {"text": None}),
+        ):
+            assert request(endpoint + "?token=offline", b"")[0] == 403
+            assert request(endpoint, b"", Host="other.invalid", **auth)[0] == 403
+            assert request(endpoint, b"", **auth, **{"Sec-Fetch-Site": "cross-site"})[0] == 403
+            for body in (b'{"a":1,"a":1}', b'{"a":NaN}', b'[]', data):
+                assert request(endpoint, body, **auth)[0] == 400
+            assert request(endpoint, b"", **auth, **{"Content-Length": "17000"})[0] == 400
+        assert not hub._hid.history and not hub._job_state["running"] and hub._call is None
