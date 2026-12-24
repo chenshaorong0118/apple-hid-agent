@@ -346,7 +346,9 @@ class Bridge:
                 return False
             self.source.invalidate()
             try:
-                payload = dict(data, control_epoch=t.epoch, frame_id=t.frame)
+                payload = dict(data, control_epoch=t.epoch)
+                if data["action"] != "home":
+                    payload["frame_id"] = t.frame
                 ok = await self.source.hub.post("input", payload)
                 print("Hub", data["action"], ok, flush=True)
                 if ok and data["action"] == "home":

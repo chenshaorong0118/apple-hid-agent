@@ -5,10 +5,8 @@ import json
 import secrets
 import select
 import socket
-import tempfile
 import threading
 import time
-from contextlib import contextmanager
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,19 +38,7 @@ __all__ = [
 ]
 
 
-@contextmanager
-def operator_access(server):
-    """Only the host operator gets this per-process secret. Never expose it to MCP."""
-    with tempfile.TemporaryDirectory(prefix="iphone-hub-operator-") as directory:
-        path = Path(directory) / "rearm"
-        path.touch(mode=0o600, exist_ok=False)
-        secret = secrets.token_urlsafe(24)
-        path.write_text(secret + "\n", encoding="ascii")
-        server.rearm_token = secret.encode()
-        try:
-            yield path
-        finally:
-            server.rearm_token = b""
+_OPERATOR_META = '<meta id="hub-operator-token" name="hub-operator-token" content="">'
 
 
 def create_server(controller: HubController, host: str = "127.0.0.1", port: int = 8765,
@@ -63,6 +49,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
         raise ValueError("WEB_API_TOKEN is required for non-loopback binds")
     controller.device.claim()
     session_key = secrets.token_urlsafe(32)
+    operator_secret = secrets.token_urlsafe(24)
     stopping = threading.Event()
     memory = DeviceMemory(controller.cfg)
     settings = SettingsStore(controller.cfg, settings_path)
@@ -343,11 +330,18 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 self._console_request(path)
                 return
             if path in ("/", "/index.html"):
-                body = WEB_UI_HTML.encode("utf-8")
+                html = WEB_UI_HTML
+                host_header = self.headers.get("Host", "").lower()
+                if (self.client_address[0] in {"127.0.0.1", "::1"}
+                        and host_header in self._local_hosts()
+                        and self.server.rearm_token):
+                    injected = f'<meta id="hub-operator-token" name="hub-operator-token" content="{self.server.rearm_token.decode("ascii")}">'
+                    html = html.replace(_OPERATOR_META, injected, 1)
+                body = html.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 if token:
                     self.send_header("Set-Cookie", f"hub_session={session_key}; Path=/; HttpOnly; SameSite=Strict")
-                    self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
@@ -520,7 +514,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             self._send_json({"ok": False, "error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
-        rearm_token = b""
+        rearm_token = operator_secret.encode("ascii")
         allow_reuse_address = True
         daemon_threads = True
         address_family = socket.AF_INET6 if ":" in host else socket.AF_INET

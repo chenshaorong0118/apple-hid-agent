@@ -68,6 +68,9 @@ async function page(kvmFetch, runs = []) {
   };
   const initial = html.match(/<img id="screen" src="([^"]+)"/);
   if (initial) get("screen").src = initial[1];
+  const meta = get('hub-operator-token');
+  meta.content = 'operator-page-token';
+  meta.remove = () => { meta.removed = true; elements.delete('hub-operator-token'); };
   vm.runInNewContext(script, ctx);
   await new Promise(setImmediate);
   return {
@@ -326,7 +329,7 @@ test('no manual input before decode; only one frame request; late decode cannot 
   assert.match(note.textContent, /已停止.*不会挂断电话/);
 });
 
-test('latched stop keeps preview read-only until explicit operator rearm', async () => {
+test('latched stop keeps preview read-only until explicit one-click local rearm', async () => {
   const p = await manual(), {api} = p;
   api.stop = json({ok:true, stopped:true, control_epoch:epoch2});
   await p.click('stop');
@@ -339,15 +342,13 @@ test('latched stop keeps preview read-only until explicit operator rearm', async
   p.img().emit('pointerdown'); p.img().emit('pointerup');
   assert.deepEqual(api.inputs, []);
   assert.equal(api.recovery, undefined);
-  p.get('kvm-secret').value = 'wrong';
+  api.rearm = json({ok:false, error:'Operator access required'}, 403);
   await p.click('rearm');
-  assert.equal(p.get('kvm-secret').value, '');
   assert.equal(p.get('kvm-operator').hidden, false);
-  p.get('kvm-secret').value = 'operator';
   api.status = {...api.status, ready:true, stopped:false, control_epoch:epoch};
   api.rearm = json({ok:true, stopped:false, control_epoch:epoch});
   await p.click('rearm');
-  assert.deepEqual(api.recovery, {operator_token:'operator', control_epoch:epoch2});
+  assert.deepEqual(api.recovery, {operator_token:'operator-page-token', control_epoch:epoch2});
   assert.equal(p.get('kvm-operator').hidden, true);
   assert.deepEqual(api.inputs, []);
   await p.click('home');
@@ -605,12 +606,11 @@ test('Escape triggers emergency stop and connection_states refines BLE/HFP badge
 });
 
 
-test('operator confirmation consumes only the displayed ticket and immediately clears the secret', async () => {
+test('operator confirmation consumes only the displayed ticket without exposing the page token', async () => {
   const p = await consolePage();
-  const key = 'a'.repeat(64);
-  p.get('confirm-device-key').value = key;
+  const key = 'operator-page-token';
+  assert.equal(p.get('hub-operator-token').content, undefined);
   p.get('confirm-device').emit('click');
-  assert.equal(p.get('confirm-device-key').value, '');
   await tick();
   assert.deepEqual(p.api.confirmation, {operator_token:key, control_epoch:epoch, frame_id:'1'.padStart(32, '0')});
   assert.equal(p.api.inputs.length, 0);

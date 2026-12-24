@@ -99,7 +99,10 @@ function retirePreview(reason) {
 const byId = id => document.getElementById(id);
 const consoleText = byId('type-input');
 const kvmToggle = byId('kvm-toggle'), kvmHome = byId('kvm-home');
-const operatorBox = byId('kvm-operator'), operatorKey = byId('kvm-secret'), rearm = byId('kvm-rearm');
+const operatorBox = byId('kvm-operator'), rearm = byId('kvm-rearm');
+const operatorMeta = byId('hub-operator-token');
+const pageOperatorToken = (typeof operatorMeta?.content === 'string' && operatorMeta.content) || operatorMeta?.getAttribute?.('content') || '';
+operatorMeta?.remove?.();
 const kvmSend = byId('kvm-send'), kvmText = byId('kvm-text'), kvmNote = byId('kvm-note');
 const validToken = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 let kvm = {console:true, revision:0}, framePending = false, composing = false, statusExpiry;
@@ -109,21 +112,19 @@ const writerHeaders = () => callWriter ? {'X-Writer-Token':callWriter} : {};
 function checkGrant(d, sent) {
   if (callWriter === sent && (!d.writer?.held_by_client || d.writer.scope !== 'call')) callWriter = null;
 }
-const confirmKey = byId('confirm-device-key');
-const localOperator = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-confirmKey.disabled = byId('confirm-device').disabled = operatorKey.disabled = !localOperator;
+const localOperator = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && Boolean(pageOperatorToken);
+byId('confirm-device').disabled = !localOperator;
 byId('confirm-device').addEventListener('click', async () => {
-  const s = kvm, frame = s.frame, key = confirmKey.value, note = byId('confirm-note');
-  confirmKey.value = '';
-  if (!localOperator || !key || downInfo || !canInput(frame)) {
-    note.textContent = '请先取得可操作的新画面并输入主机密钥。';
+  const s = kvm, frame = s.frame, note = byId('confirm-note');
+  if (!localOperator || downInfo || !canInput(frame)) {
+    note.textContent = '请在本机控制台取得可操作的新画面后再确认。';
     return;
   }
   s.writing = true;
   retirePreview('正在核对设备');
   try {
-    const d = await postKvm('confirm-device', {control_epoch:s.epoch, frame_id:frame.id, operator_token:key});
-    note.textContent = d.ok && d.device_association?.operator_confirmed ? '已确认当前连接。' : '请检查本机密钥及三项连接。';
+    const d = await postKvm('confirm-device', {control_epoch:s.epoch, frame_id:frame.id, operator_token:pageOperatorToken});
+    note.textContent = d.ok && d.device_association?.operator_confirmed ? '已确认当前连接。' : '请检查三项连接是否指向同一部手机。';
   } catch {
     note.textContent = '未收到确认，请检查设备状态。';
   } finally {
@@ -151,7 +152,6 @@ function switchKvm(next, reason) {
   retirePreview(reason);
   kvm = next;
   operatorBox.hidden = true;
-  operatorKey.value = confirmKey.value = '';
   byId('confirm-note').textContent = '';
   composing = false;
   kvmText.value = consoleText.value = '';
@@ -194,10 +194,9 @@ function showStopped(epoch) {
 
 rearm.addEventListener('click', async () => {
   const s = kvm;
-  if (!localOperator || !s.latched || rearm.disabled || !operatorKey.value) return;
+  if (!localOperator || !s.latched || rearm.disabled) return;
   rearm.disabled = true;
-  const payload = {control_epoch:s.epoch, operator_token:operatorKey.value};
-  operatorKey.value = '';
+  const payload = {control_epoch:s.epoch, operator_token:pageOperatorToken};
   try {
     const d = await postKvm('rearm', payload);
     if (kvm !== s) return;
@@ -205,7 +204,7 @@ rearm.addEventListener('click', async () => {
     switchKvm({console:false, revision:0, epoch:d.control_epoch}, '');
     await pollStatus();
   } catch {
-    if (kvm === s) kvmNote.textContent = '未确认恢复。请检查本机密钥、停止状态和未结束的任务。';
+    if (kvm === s) kvmNote.textContent = '未确认恢复。请检查停止状态和未结束的任务。';
   } finally {
     if (kvm === s) rearm.disabled = false;
   }
@@ -286,7 +285,6 @@ function updateControlStatus(d, ap, started) {
   if (s.epoch && s.epoch !== d.control_epoch) {
     if (!s.console || (!s.reserved && !d.writer)) return pauseKvm('控制会话已变更，请确认后恢复');
     retirePreview('控制权已变更，等待新画面');
-    confirmKey.value = '';
   }
   const observing = !!d.writer && (!d.writer.held_by_client || d.busy);
   if (observing !== !!s.observing) {

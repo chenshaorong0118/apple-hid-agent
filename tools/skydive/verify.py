@@ -143,10 +143,8 @@ async def test(port):
         enc.encode(await source.recv(), True)
         stamp = index._recent[-1]
 
-        home_ticket = source.pending[stamp.pts]
-
         async def home_post(path, data):
-            assert data == dict(action="home", control_epoch=hub.epoch, frame_id=home_ticket.frame)
+            assert data == dict(action="home", control_epoch=hub.epoch)
             return await post(path, data)
 
         hub.post = home_post
@@ -158,7 +156,7 @@ async def test(port):
             )
             assert await b.apply(parse(k, **args), stamp, True)
         assert not await b.apply(release, stamp, True)
-        print("PASS bottom-edge swipe -> ticketed Home, no duplicate")
+        print("PASS bottom-edge swipe -> Home, no stillness gate, no duplicate")
 
         for key, action in SHORTCUTS.items():
             assert key + "=" + action in phone_context()
@@ -167,7 +165,7 @@ async def test(port):
             stamp = index._recent[-1]
 
             async def check_post(path, data):
-                assert data["action"] == action and data.get("frame_id")
+                assert data["action"] == action and ("frame_id" in data) == (action != "home")
                 return await post(path, data)
 
             hub.post = check_post

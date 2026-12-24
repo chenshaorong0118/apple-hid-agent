@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,7 @@ from iphone_hub.controller import HubController
 from iphone_hub.hid import HIDResult, MockHID
 from iphone_hub.manual_control import ControlDenied
 from iphone_hub.screen import MockScreen, UxPlayScreen, encode_jpeg, jpeg_dimensions
-from iphone_hub.server import create_server, operator_access
+from iphone_hub.server import create_server
 
 
 @pytest.fixture
@@ -32,9 +33,7 @@ def hub():
 
 @contextmanager
 def serving(hub, *, operator=False):
-    from contextlib import nullcontext
-
-    with create_server(hub, port=0) as server, (operator_access(server) if operator else nullcontext()) as key:
+    with create_server(hub, port=0) as server:
         worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         worker.start()
 
@@ -53,7 +52,7 @@ def serving(hub, *, operator=False):
                 conn.close()
 
         try:
-            yield (request, key) if operator else request
+            yield (request, server.rearm_token.decode("ascii")) if operator else request
         finally:
             server.shutdown()
             worker.join(2)
@@ -95,8 +94,15 @@ def test_only_operator_can_rearm_current_stop(hub):
 
     hub.cfg.web_api_token = "web-only"
     auth = {"Authorization": "Bearer web-only"}
-    with serving(hub, operator=True) as (request, key):
-        secret = key.read_text().strip()
+    with serving(hub, operator=True) as (request, expected_secret):
+        # Local loopback GET / delivers the per-process operator token; remote Host does not.
+        st_html, hdrs, raw_html = request("/", **auth)
+        assert st_html == 200 and hdrs["Cache-Control"] == "no-store"
+        match = re.search(r'<meta id="hub-operator-token" name="hub-operator-token" content="([^"]+)"', raw_html.decode("utf-8"))
+        assert match and match.group(1) == expected_secret
+        secret = match.group(1)
+        st_lan, _, lan_html = request("/", **auth, Host="lan.example:8765")
+        assert st_lan == 200 and secret.encode("ascii") not in lan_html
         stop = request("/api/kvm/stop", {}, **auth)[2]
         assert stop["stopped"] and not stop["abort_inflight"]
         assert secret not in str(stop)
@@ -123,7 +129,6 @@ def test_only_operator_can_rearm_current_stop(hub):
         assert request("/api/kvm/input", {**old, "control_epoch": armed["control_epoch"]}, **auth)[0] == 409
         assert not hub._hid.history
         assert request("/api/kvm/input", tap(hub), **auth)[0] == 200
-    assert not key.exists()
 
 
 def test_web_kvm_without_model_key(hub):
@@ -663,8 +668,7 @@ def test_operator_confirms_only_the_live_displayed_set_of_connections(hub):
     hub.cfg.web_api_token = "web-only"
     auth = {"Authorization": "Bearer web-only"}
     path = "/api/kvm/confirm-device"
-    with serving(hub, operator=True) as (request, key), patch.object(hub.audio, "inspect_hfp", return_value=phone):
-        secret = key.read_text().strip()
+    with serving(hub, operator=True) as (request, secret), patch.object(hub.audio, "inspect_hfp", return_value=phone):
         original = ticket(request("/api/kvm/frame", **auth)[1])
         payload = {**original, "operator_token": secret}
         assert not request("/api/status", **auth)[2]["device_association"]["operator_confirmed"]

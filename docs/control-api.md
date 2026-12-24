@@ -76,7 +76,7 @@ A single manual request can act on an idle device with a valid ticket. For a mul
 
 ## Call ownership
 
-Verify the mirrored screen, BLE link and selected HFP phone together **before** automatic dialing or a physical hangup. Use the local console and the separate operator key from the file named by `hub serve`. The host-only endpoint `POST /api/kvm/confirm-device` consumes the current `frame_id`, `control_epoch` and `operator_token`. The operator makes the association. Link readiness alone is insufficient. Verify again after an observed disconnect, source or route change, stop or daemon restart. Use manual dialing if you cannot confirm all three links.
+Verify the mirrored screen, BLE link and selected HFP phone together **before** automatic dialing or a physical hangup. Open the local loopback Web console and click **我已核对同一部手机**; the page automatically sends the per-process operator token injected only into local loopback HTML. The host-only endpoint `POST /api/kvm/confirm-device` consumes the current `frame_id`, `control_epoch` and `operator_token`. The operator makes the association. Link readiness alone is insufficient. Verify again after an observed disconnect, source or route change, stop or daemon restart. Use manual dialing if you cannot confirm all three links.
 
 `POST /api/call/start` grants its caller a private `writer_token` for that call. The voice session and its dial worker share ownership. Pass the grant on subsequent call controls and same-task input. A public call ID grants no control. The Web console keeps the grant in page memory. The MCP equivalent is `call_lease_id` from `phone_call_start`. Never send the operator key to a model. See [MCP guidance](mcp-kvm.md).
 

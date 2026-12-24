@@ -16,10 +16,10 @@
 ## 急停后如何恢复
 
 1. 在 Web 控制台按 Esc 或点击急停，也可以从 MCP 调用 `phone_stop`。当 `stopped=true` 时，当前服务拒绝新输入、Home、翻页、新任务、AI 语音和物理挂断。仍可查看镜像和状态。`abort_inflight=false` 表示板子可能继续执行已经收到的手势和文字。先检查手机是否已经完成该动作。
-2. 使用 Linux 宿主机本地回环地址打开控制台。查看 `hub serve` 启动消息中的 `Operator rearm key file` 路径。如由 systemd 管理，可在宿主机查看 `journalctl --user -u iphone-hub-web -b` 的最近一次启动消息。在主机上读取该文件，在本地页面输入密钥并点击「恢复控制」。普通 Web 登录和 MCP 凭据均不能替代它。请勿把内容粘贴到对话、网址或日志。
+2. 在宿主机本地回环地址打开 Web 控制台（例如 `http://127.0.0.1:8765/`），核对真机画面后直接点击「恢复控制」。服务端只在响应本机回环的首页 HTML 时注入一次性进程级 `operator_token`，前端读入内存后立即从 DOM 移除；远端 LAN 访客、JSON API、MCP 与 Skydive 均无法获取该令牌或调用恢复接口。
 3. 若旧任务或语音还在结束，等待完成后再确认。每次急停与成功恢复都会作废先前的画面票据。恢复后重新观察，之前的动作不会自动续跑。普通停止任务与本页暂停不锁定整台设备。
 
-恢复仅通过本机 `POST /api/kvm/rearm` 接受当前 `control_epoch` 和独立 `operator_token`。MCP 未开放该路由。启动时为当前进程生成临时密钥，正常退出时清理。嵌入式调用 `create_server` 需显式使用 `operator_access(server)` 上下文启用恢复。锁存覆盖当前 daemon 生命周期，刷新、取帧、客户端重连均不会解锁。重启 daemon 会建立新会话。请将宿主账户、文件和原始串口访问限制给受信任的操作者，同账户进程与直连硬件不受 HTTP 权限隔离。
+恢复仅通过本机 `POST /api/kvm/rearm` 接受当前 `control_epoch` 与页面 `operator_token`（并校验本机回环来源、`Host`、`Origin` 与 `Sec-Fetch-Site`）。MCP 未开放该路由。锁存覆盖当前 daemon 生命周期，刷新、取帧、客户端重连均不会解锁。重启 daemon 会建立新会话。请将宿主账户与原始串口访问限制给受信任的操作者。
 
 ## MCP：stdio 或 Streamable HTTP
 
