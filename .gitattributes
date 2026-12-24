@@ -1,2 +1,3 @@
 /install.sh text eol=lf
+/skydive.command text eol=lf
 docs/benchmarks/v1/*.jsonl text eol=lf

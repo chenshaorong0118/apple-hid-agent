@@ -66,6 +66,14 @@ def _command(payload: dict[str, Any]) -> tuple[str, tuple]:
     elif action == "swipe":
         args = (number("x1"), number("y1"), number("x2"), number("y2"),
                 number("ms", GESTURE_MIN_MS, GESTURE_MAX_MS, 260))
+    elif action == "rotate":
+        cx, cy = number("cx"), number("cy")
+        limit = min(cx, 1000 - cx, cy, 1000 - cy)
+        degrees = number("degrees", -180, 180)
+        if degrees == 0:
+            raise ValueError
+        args = (cx, cy, number("radius", 1, limit), degrees,
+                number("ms", GESTURE_MIN_MS, GESTURE_MAX_MS, 600))
     elif action == "pinch":
         cx, cy = number("cx"), number("cy")
         # Firmware gesturePinch uses only (cx-r, cy), (cx+r, cy). Never rely on its clipping.
@@ -291,10 +299,12 @@ class ManualControl:
                 raise ValueError
         except Exception:
             raise ControlDenied("BLE unavailable") from None
+        if action == "rotate" and not callable(getattr(hid, "rotate", None)):
+            raise ControlDenied("HID rotation unavailable")
         frame = None
         if ticket is not None:
             orient = st.get("orient")
-            if action in ("tap", "hold", "swipe", "pinch") and (type(orient) is not int or not 0 <= orient <= 3 or
+            if action in ("tap", "hold", "swipe", "pinch", "rotate") and (type(orient) is not int or not 0 <= orient <= 3 or
                                      (orient in (1, 2)) != (ticket.width > ticket.height)):
                 raise ControlDenied("HID orientation mismatch; align and observe again")
             frame = self._read_frame(deadline)

@@ -224,6 +224,11 @@ class SerialHID:
     def pinch(self, cx: int, cy: int, r1: int, r2: int, ms: int = 360) -> HIDResult:
         return self.send_cmd(f"pinch {_to10k(cx)} {_to10k(cy)} {_to10k(r1)} {_to10k(r2)} {ms} 24")
 
+    def rotate(self, cx: int, cy: int, radius: int, degrees: int, ms: int = 600) -> HIDResult:
+        # Symmetric endpoints keep the final finger separation unchanged on rectangular screens.
+        half = degrees / 2
+        return self.send_cmd(f"rotate {_to10k(cx)} {_to10k(cy)} {_to10k(radius)} {-half:g} {half:g} {ms}")
+
     def type_text(self, text: str) -> HIDResult:
         # Firmware w:<utf8> uses HID Usage Page 0x10 fast-switch (~10ms/unit).
         # Preserve embedded newlines by splitting and pressing Enter between lines.
@@ -324,6 +329,9 @@ class MockHID:
 
     def pinch(self, cx: int, cy: int, r1: int, r2: int, ms: int = 360) -> HIDResult:
         return self._ok(f"pinch {cx} {cy} {r1} {r2} {ms}")
+
+    def rotate(self, cx: int, cy: int, radius: int, degrees: int, ms: int = 600) -> HIDResult:
+        return self._ok(f"rotate {cx} {cy} {radius} {degrees} {ms}")
 
     def type_text(self, text: str) -> HIDResult:
         return self._ok(f"w:{text}")
