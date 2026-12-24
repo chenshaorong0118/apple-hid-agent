@@ -48,3 +48,6 @@
   .run-goal { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 65%; }
   .muted { color: var(--muted); font-size: 12px; }
   label.chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+
+/* Author display rules on cards/badges must not reveal disabled extensions. */
+[hidden] { display: none !important; }

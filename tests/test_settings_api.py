@@ -159,7 +159,7 @@ def test_failed_replace(api):
     with patch("iphone_hub.settings_store.os.replace", side_effect=OSError("SECRET_SENTINEL")):
         assert call({"vision_backend": "live"})[0] == 503
     assert path.read_text() == "KEEP=1"
-    assert hub.cfg.vision_backend == "openai_ocr" and os.getenv("VISION_BACKEND") == before
+    assert hub.cfg.vision_backend == "flash_grid" and os.getenv("VISION_BACKEND") == before
     assert list(path.parent.iterdir()) == [path]
 
 
@@ -182,34 +182,32 @@ def test_grid_settings(api):
 
 def test_provider_settings(api):
     hub, path, call = api
-    values = {"jev_api_key": "SECRET_SENTINEL_J", "gemini_thinking_level": "low",
-              "gemini_fast_model": "flash", "gemini_plan_model": "plan", "gemini_decisions_model": "decision",
-              "jev_model": "~typesafe/jev-latest", "openai_grid_model": "vendor/model:free",
-              "gemini_base_url": "http://localhost:8123", "jev_base_url": "https://openrouter.ai/api/v1/decisions"}
+    values = {"gemini_api_key": "SECRET_SENTINEL_G", "gemini_thinking_level": "low",
+              "flash_grid_model": "flash", "openai_grid_model": "vendor/model:free",
+              "gemini_base_url": "http://localhost:8123"}
     status, result = call(values)
-    assert status == 200 and result["jev_key_configured"] and "jev_api_key" not in result
+    assert status == 200 and result["gemini_key_configured"] and "gemini_api_key" not in result
     assert result["gemini_thinking_level"] == "LOW"
-    assert hub.cfg.jev_api_key == dotenv_values(path)["JEV_API_KEY"] == "SECRET_SENTINEL_J"
+    assert hub.cfg.gemini_api_key == dotenv_values(path)["GEMINI_API_KEY"] == "SECRET_SENTINEL_G"
     assert call() == (200, result)
-    assert call({"airplay_name": "SECRET_SENTINEL_J"})[1]["airplay_name"] == ""
-    for backend, provider in zip(("gemini_ocr", "openai_grid", "live", "flash_grid", "openai_ocr"),
-                                 ("gemini", "jev", "none", "auto", "openai")):
-        status, result = call({"vision_backend": backend, "decisions_provider": provider})
-        assert status == 200 and (result["vision_backend"], result["decisions_provider"]) == (backend, provider)
-    for bad in ({"gemini_thinking_level": "huge"}, {"decisions_provider": "other"}, {"jev_model": "a b"},
-                {"jev_base_url": "file:///tmp"}, {"gemini_base_url": "http://user@host"},
-                {"gemini_fast_model": "../path"}, {"openai_grid_model": "a" + "$" + "{KEY}"}):
+    assert call({"airplay_name": "SECRET_SENTINEL_G"})[1]["airplay_name"] == ""
+    for backend in ("flash_grid", "live", "openai_grid"):
+        status, result = call({"vision_backend": backend})
+        assert status == 200 and result["vision_backend"] == backend
+    for bad in ({"gemini_thinking_level": "huge"}, {"decisions_provider": "jev"}, {"jev_api_key": "test"},
+                {"vision_backend": "openai_ocr"}, {"gemini_base_url": "http://user@host"},
+                {"flash_grid_model": "../path"}, {"openai_grid_model": "a" + "$" + "{KEY}"}):
         assert call(bad)[0] == 400
 
 
-@pytest.mark.parametrize("provider", ["openai_grid", "openai", "gemini", "jev"])
+@pytest.mark.parametrize("provider", ["openai_grid", "openai", "gemini"])
 def test_change_origin_clears_only_paired_key(tmp_path, provider):
     path = tmp_path / ".env"
     cfg = Config()
     store = SettingsStore(cfg, path)
-    keys = {name + "_api_key": name + "-secret" for name in ("openai_grid", "openai", "gemini", "jev")}
+    keys = {name + "_api_key": name + "-secret" for name in ("openai_grid", "openai", "gemini")}
     url, key = provider + "_base_url", provider + "_api_key"
-    store.save({**keys, url: "https://old.invalid/v1"})
+    store.save({**keys, "openai_grid_base_url": "https://grid.invalid/v1", url: "https://old.invalid/v1"})
     assert store.save({url: "https://OLD.invalid:443/path"})["cleared_keys"] == []
     assert getattr(cfg, key) == keys[key]
     assert store.save({url: "https://new.invalid"})["cleared_keys"] == [key]
@@ -217,9 +215,6 @@ def test_change_origin_clears_only_paired_key(tmp_path, provider):
     saved = dotenv_values(path)
     for name, value in keys.items():
         assert getattr(cfg, name) == os.environ[name.upper()] == saved[name.upper()] == value
-    if provider == "jev":
-        store.save({"decisions_provider": "jev"})
-        assert not cfg.jev_api_key
     if provider == "gemini":
         with patch.dict(os.environ, {"GOOGLE_API_KEY": "alias"}, clear=True):
             assert not Config.load(path).gemini_api_key
@@ -230,11 +225,11 @@ def test_change_origin_clears_only_paired_key(tmp_path, provider):
 
 
 def test_run_snapshots_before_worker_starts(tmp_path):
-    cfg = Config(openai_api_key="before", runs_dir=tmp_path)
+    cfg = Config(vision_backend="openai_grid", openai_api_key="before", runs_dir=tmp_path)
     hub = HubController(cfg, mock=True)
     store = SettingsStore(cfg, tmp_path / ".env")
     with patch("iphone_hub.controller.RunLogger"), patch("threading.Thread.start"), \
-            patch("iphone_hub.controller.make_backends", return_value=(Mock(), None, False)) as factory, \
+            patch("iphone_hub.controller.make_backends", return_value=Mock()) as factory, \
             patch("iphone_hub.controller.AgentLoop") as loop:
         loop.return_value.run.return_value = {"status": "done"}
         for expected in ("before", "after"):
@@ -247,7 +242,7 @@ def test_run_snapshots_before_worker_starts(tmp_path):
 
 
 def test_voice_call_uses_main_credentials_at_start(tmp_path):
-    cfg = Config(openai_api_key="before", openai_base_url="https://old.invalid", runs_dir=tmp_path,
+    cfg = Config(audio_mode="bluetooth", openai_api_key="before", openai_base_url="https://old.invalid", runs_dir=tmp_path,
                  openai_grid_api_key="grid", openai_grid_base_url="https://grid.invalid")
     hub = HubController(cfg, mock=True)
     store = SettingsStore(cfg, tmp_path / ".env")
@@ -265,3 +260,18 @@ def test_voice_call_uses_main_credentials_at_start(tmp_path):
     assert (second.api_key, second.base_url) == ("after", "https://new.invalid")
     with as_writer(grant["writer_token"]):
         hub.stop_call()
+
+def test_inherited_grid_endpoint_does_not_rebind_private_key(tmp_path):
+    cfg = Config(openai_base_url="https://old.invalid", openai_grid_api_key="private-grid")
+    store = SettingsStore(cfg, tmp_path / ".env")
+    assert store.save({"openai_base_url": "https://OLD.invalid:443/v1"})["cleared_keys"] == []
+    assert cfg.openai_grid_api_key == "private-grid"
+    assert store.save({"openai_base_url": "https://new.invalid"})["cleared_keys"] == ["openai_grid_api_key"]
+    assert cfg.openai_grid_api_key == os.environ["OPENAI_GRID_API_KEY"] == ""
+
+
+def test_retired_credential_in_old_environment_is_never_published(monkeypatch, tmp_path):
+    monkeypatch.setenv("JEV_API_KEY", "old-private-credential")
+    store = SettingsStore(Config(airplay_name="Label: old-private-credential"), tmp_path / ".env")
+    assert store.read()["airplay_name"] == ""
+    assert "old-private-credential" not in str(store.read())

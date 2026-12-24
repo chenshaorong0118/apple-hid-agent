@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
-from iphone_hub.brain import BrainReply, parse_do_line
+from iphone_hub.brain import BrainReply, ParsedAction
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.hid import HIDResult, MockHID, SerialHID
@@ -195,17 +195,16 @@ def test_old_route_cannot_hide_unknown_or_reuse_previous_frame(hub):
 @pytest.mark.parametrize("method", ["tap", "set_orient"])
 def test_run_transport_failure_fences_manual_and_legacy_entry_points(hub, method):
     brain = Mock(grid_ms=0, early=False)
-    brain.decide.return_value = BrainReply("offline", "", "", None, [parse_do_line("tap 80 300")], 1)
+    brain.decide.return_value = BrainReply("offline", "", "", None, [ParsedAction("tap", "tap", {"x": 80, "y": 300})], 1)
     hub.cfg.auto_orient = True
     hub._hid.orient = int(method == "set_orient")
     previous = command(hub)
     frame = hub._screen.grab()
     stamp = frame.source
-    with patch("iphone_hub.controller.make_backends", return_value=(brain, None, False)), \
-            patch.object(hub._screen, "grab", return_value=frame), \
+    with patch.object(hub._screen, "grab", return_value=frame), \
             patch.object(hub._screen, "live_jpeg", return_value=stamp), \
             patch.object(hub._hid, method, side_effect=TimeoutError("sensitive")) as send:
-        assert hub.start_run("offline", use_jev=False, safety_confirm=False)["ok"]
+        assert hub.start_run("offline", brain=brain)["ok"]
         hub._job_thread.join(5)
         result = hub._job_state["summary"]
         assert result["status"] == "interrupted" and result["outcome_unknown"]

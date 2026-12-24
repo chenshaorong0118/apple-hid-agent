@@ -98,38 +98,23 @@ test('Quick Setup keeps saved keys blank and submits only new keys', async () =>
   assert.match(field('setup-result').textContent, /重启/);
 });
 
-test('Quick Setup selects the vision key and OCR hint independently of Decisions', async () => {
-  const fields = new Map(), requests = [];
+test('Quick Setup offers only the three explicit vision adapters', async () => {
+  const fields = new Map();
   function field(id) {
     assert.ok(html.includes('id="' + id + '"'));
-    if (!fields.has(id)) fields.set(id, {value:'', addEventListener(event, fn) { this[event] = fn; }});
+    if (!fields.has(id)) fields.set(id, {value:'', addEventListener(){}});
     return fields.get(id);
   }
-  const settings = {decisions_provider:'auto', serial_port:'', gemini_key_configured:true,
-    openai_key_configured:false, jev_key_configured:true, ocr_installed:false};
-  const ctx = vm.createContext({
-    document: {getElementById:field},
-    async fetch(path, options) {
-      if (options.body) requests.push(JSON.parse(options.body));
-      return {ok:true, json:async () => settings};
-    },
-  });
+  const settings = {serial_port:'', gemini_key_configured:true, openai_key_configured:false};
+  const ctx = vm.createContext({document: {getElementById:field},
+    async fetch() {return {ok:true, json:async () => settings};}});
   const start = script.indexOf('function setupField(');
   vm.runInContext(script.slice(start, script.indexOf('syncSettings(false);', start)), ctx);
-  for (const backend of ['openai_ocr', 'gemini_ocr', 'openai_grid', 'flash_grid', 'live']) {
+  for (const backend of ['openai_grid', 'flash_grid', 'live']) {
     assert.ok(html.includes('value="' + backend + '"'));
     settings.vision_backend = backend;
     await ctx.syncSettings(false);
-    assert.equal(field('setup-status').className, backend.startsWith('openai') ? 'badge warn' : 'badge ok');
-    assert.equal(field('setup-result').textContent.includes('请安装 OCR'), backend.endsWith('_ocr'));
-    assert.equal(field('setup-jev').value, '');
+    assert.equal(field('setup-status').className, backend === 'openai_grid' ? 'badge warn' : 'badge ok');
   }
-  field('setup-decisions').value = 'jev';
-  field('setup-jev').value = 'SECRET_SENTINEL';
-  await field('setup-save').click();
-  assert.equal(requests[0].decisions_provider, 'jev');
-  assert.equal(requests[0].jev_api_key, 'SECRET_SENTINEL');
-  assert.equal(field('setup-jev').value, '');
-  await field('setup-save').click();
-  assert.ok(!('jev_api_key' in requests[1]));
+  assert.doesNotMatch(html, /(?:openai|gemini)_ocr|setup-jev|use-jev|setup-decisions/);
 });

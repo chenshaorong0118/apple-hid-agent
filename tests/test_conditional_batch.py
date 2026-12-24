@@ -5,7 +5,7 @@ import time
 from unittest.mock import Mock
 import numpy as np
 import pytest
-from iphone_hub.brain import BrainReply, parse_do_line
+from iphone_hub.brain import BrainReply
 from iphone_hub.config import Config
 from iphone_hub.hid import HIDResult, MockHID
 from iphone_hub.loop import AgentLoop, LoopConfig
@@ -53,10 +53,10 @@ def test_batch_and_interruption(tmp_path, popup):
 
     brain.decide.side_effect = decide
     logger = RunLogger(tmp_path, persist_sensitive=True)
-    loop = AgentLoop(screen, hid, brain, None, logger,
-                     LoopConfig(use_ocr=False, fast_settle=True))
+    loop = AgentLoop(screen, hid, brain, logger,
+                     LoopConfig(fast_settle=True))
     result = loop.run("搜索")
-    assert loop._pool is None
+    assert not hasattr(loop, "_pool")
     assert len(hid.history) == {"before": 0, "keyboard": 1, "timeout": 1, "before_enter": 2, "none": 3}[popup]
     assert result["status"] == ("interrupted" if popup == "before" else "done")
     assert brain.decide.call_count == (1 if popup == "before" else 2)
@@ -79,18 +79,18 @@ def test_batch_and_interruption(tmp_path, popup):
 
 
 def test_wait_syntax():
-    assert parse_do_line("wait_keyboard").args["seconds"] == 1.5
-    assert parse_do_line("wait_change 0.25").args["seconds"] == .25
+    for name in ("wait_keyboard", "wait_change"):
+        assert actions({"action": name})[0].args["seconds"] == 1.5
 
 
-def test_high_risk_even_if_auto_confirm(tmp_path):
+def test_high_risk_requires_confirmation(tmp_path):
     hid = MockHID()
     brain = Mock(grid_ms=0)
     plan = actions({"action": "tap", "label": "确认支付", "x": 300, "y": 400})
     brain.decide.return_value = BrainReply("mock", "", "", None, plan, 1)
     confirm = Mock(return_value=False)
-    loop = AgentLoop(MockScreen(), hid, brain, None, RunLogger(tmp_path),
-                     LoopConfig(use_ocr=False, safety_confirm=False), confirm_fn=confirm)
+    loop = AgentLoop(MockScreen(), hid, brain, RunLogger(tmp_path),
+                     LoopConfig(), confirm_fn=confirm)
     assert loop.run("检查订单")["status"] == "interrupted"
     confirm.assert_called_once()
     assert not hid.history
@@ -101,8 +101,8 @@ def test_unicode_with_existing_focus_does_not_require_keyboard(tmp_path):
     brain = Mock(grid_ms=0)
     brain.decide.side_effect = [BrainReply("mock", "", "", None, actions(plan), 1) for plan in (
         {"action": "type", "text": "你好"}, {"action": "done"})]
-    loop = AgentLoop(MockScreen(), hid, brain, None, RunLogger(tmp_path),
-                     LoopConfig(use_ocr=False, fast_settle=True))
+    loop = AgentLoop(MockScreen(), hid, brain, RunLogger(tmp_path),
+                     LoopConfig(fast_settle=True))
     summary = loop.run("在已有焦点的输入框键入你好")
     assert summary["status"] == "done" and len(hid.history) == 1
     stages = summary["latencies"]
@@ -137,8 +137,8 @@ def test_expired_proposal_reobserves_without_sending(tmp_path):
         return BrainReply("test", "", "", None, actions(plan), 1)
 
     brain.decide.side_effect = decide
-    result = AgentLoop(screen, hid, brain, None, RunLogger(tmp_path),
-                       LoopConfig(use_ocr=False, fast_settle=True)).run("inspect")
+    result = AgentLoop(screen, hid, brain, RunLogger(tmp_path),
+                       LoopConfig(fast_settle=True)).run("inspect")
     assert result["status"] == "done" and not hid.history
     assert result["latencies"]["static_wait_ms"]["count"] == 1
 
@@ -179,7 +179,7 @@ def test_mid_batch_hard_failures(tmp_path, failure):
     brain.decide.return_value = BrainReply("test", "", "", None, batch, 1)
     logger = RunLogger(tmp_path)
     confirm = Mock(return_value=False)
-    result = AgentLoop(screen, hid, brain, None, logger, LoopConfig(use_ocr=False, fast_settle=True),
+    result = AgentLoop(screen, hid, brain, logger, LoopConfig(fast_settle=True),
                        stop_event=stop, confirm_fn=confirm).run("inspect")
     assert result["status"] == ("cancelled" if failure == "stop" else "interrupted")
     if failure == "safety":
@@ -217,8 +217,8 @@ def test_frame_alignment(tmp_path, monkeypatch, debug):
 
     screen.live_jpeg = sample
     logger = RunLogger(tmp_path, goal="inspect", persist_sensitive=debug)
-    result = AgentLoop(screen, MockHID(), brain, None, logger,
-                       LoopConfig(use_ocr=False, fast_settle=True, save_debug_frames=debug)).run("inspect")
+    result = AgentLoop(screen, MockHID(), brain, logger,
+                       LoopConfig(fast_settle=True, save_debug_frames=debug)).run("inspect")
     assert result["status"] == "done"
     files = {p.name: p.read_bytes() for p in logger.steps_dir.glob("*.jpg")}
     events = read_events(logger)

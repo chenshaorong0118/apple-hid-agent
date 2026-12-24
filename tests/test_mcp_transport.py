@@ -43,8 +43,8 @@ def _environment(tmp_path, **values):
 
 
 @pytest.fixture
-def hub(tmp_path):
-    cfg = Config(runs_dir=tmp_path, web_api_token=WEB)
+def hub(tmp_path, request):
+    cfg = Config(runs_dir=tmp_path, web_api_token=WEB, audio_mode=getattr(request, "param", "off"))
     hid = MockHID()
     ctrl = HubController(cfg, hid=hid, mock=True)
     with create_server(ctrl, port=0) as http:
@@ -232,6 +232,7 @@ def test_guard_rechecks_staleness_after_observation(hub, monkeypatch):
     assert refused["ok"] is False and hid.history == []
 
 
+@pytest.mark.parametrize("hub", ["bluetooth"], indirect=True)
 def test_mock_voice_session_transcript_is_opt_in_before_and_after_stop(hub):
     cfg, ctrl, hid = hub
 
@@ -363,6 +364,7 @@ def test_stop_bypasses_saturated_tool_pool(http, monkeypatch):
                 slow.result(2)
 
 
+@pytest.mark.parametrize("hub", ["bluetooth"], indirect=True)
 def test_stateless_mcp_call_grant_is_request_scoped(hub):
     cfg, ctrl, hid = hub
     endpoint = MCPDaemon(cfg)

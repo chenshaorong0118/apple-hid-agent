@@ -23,7 +23,7 @@ from iphone_hub.server import create_server
 def rig(tmp_path):
     screen = MockScreen.__new__(MockScreen)
     screen._full = np.full((128, 64, 3), 135, np.uint8)
-    ctrl = HubController(Config(runs_dir=tmp_path), screen=screen, hid=MockHID(), mock=True)
+    ctrl = HubController(Config(runs_dir=tmp_path, audio_mode="bluetooth"), screen=screen, hid=MockHID(), mock=True)
     try:
         yield ctrl
     finally:

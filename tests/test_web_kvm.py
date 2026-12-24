@@ -26,7 +26,7 @@ from iphone_hub.server import create_server
 def hub():
     screen = MockScreen.__new__(MockScreen)
     screen._full = np.full((80, 48, 3), 144, dtype=np.uint8)
-    controller = HubController(Config(), hid=MockHID(), screen=screen, mock=True)
+    controller = HubController(Config(audio_mode="bluetooth"), hid=MockHID(), screen=screen, mock=True)
     yield controller
     controller.close()
 

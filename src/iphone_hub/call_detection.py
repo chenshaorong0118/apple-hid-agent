@@ -1,39 +1,7 @@
 from __future__ import annotations
 
-import re
-
 import cv2
 import numpy as np
-
-from .uitree import UITreeBuilder
-
-_PHONE_DIGITS_RE = re.compile(r"^[+\d][\d\s\-*#]{2,}$")
-_HANGUP_LABELS = ("挂断", "结束通话", "hang up", "end call", "end")
-_CALL_TIMER_RE = re.compile(r"\b(\d{2}:\d{2})\b")
-
-
-def detect_call_timer_on_screen(bgr: np.ndarray, tree_builder: UITreeBuilder) -> str | None:
-    """
-    Fast (<35ms) detector for a live iOS/WeChat/FaceTime call timer (e.g. '00:00', '00:01')
-    in the top-center strip (y: 5%..15%, x: 30%..70%, excluding the left status-bar clock).
-    """
-    if bgr is None or bgr.size == 0:
-        return None
-    h, w = bgr.shape[:2]
-    crop = bgr[int(h * 0.05) : int(h * 0.15), int(w * 0.30) : int(w * 0.70)]
-    if crop.size == 0:
-        return None
-    # Also confirm there is a red hang-up button on screen so we never false-trigger outside a call
-    if find_red_hangup_button(bgr) is None:
-        return None
-    tree = tree_builder.build(crop)
-    for elem in tree.elements:
-        if elem.label:
-            m = _CALL_TIMER_RE.search(elem.label)
-            if m:
-                return f"ui_timer:{m.group(1)}"
-    return None
-
 
 def find_red_hangup_button(bgr: np.ndarray) -> tuple[int, int] | None:
     """
@@ -72,29 +40,3 @@ def find_red_hangup_button(bgr: np.ndarray) -> tuple[int, int] | None:
             best_score = score
             best_spot = (int(round(cx / w * 1000.0)), int(round(cy / h * 1000.0)))
     return best_spot
-
-
-def build_dial_goal(target: str, channel: str = "phone") -> str:
-    target = target.strip()
-    ch = channel.strip().lower()
-    if ch == "phone":
-        if _PHONE_DIGITS_RE.match(target):
-            return (
-                f"打开电话（Phone）App，切换到拨号键盘（Keypad），准确输入号码 {target} 并点击绿色呼叫按钮。"
-                "看到屏幕进入正在呼叫或通话界面后立刻 done。"
-            )
-        return (
-            f"打开电话（Phone）App，搜索或找到联系人“{target}”，点击发起普通语音电话呼叫。"
-            "看到屏幕进入正在呼叫或通话界面后立刻 done。"
-        )
-    if ch == "wechat":
-        return (
-            f"打开微信（WeChat/Weixin），找到联系人“{target}”并进入聊天窗口，点击右下角加号后点击语音通话发起语音呼叫。"
-            "看到屏幕进入正在呼叫或通话界面后立刻 done。"
-        )
-    if ch == "facetime":
-        return (
-            f"打开 FaceTime，找到或输入“{target}”，点击语音通话发起呼叫。"
-            "看到屏幕进入正在呼叫或通话界面后立刻 done。"
-        )
-    return target

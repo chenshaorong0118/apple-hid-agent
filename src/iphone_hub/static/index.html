@@ -10,13 +10,13 @@
 </head>
 <body>
 <header>
-  <h1>iPhone Hub · 零 App 硬件控屏 + 传统蓝牙 HFP AI 电话</h1>
+  <h1>iPhone Hub · 零 App 硬件控屏</h1>
   <div class="badges">
     <span id="b-lease" class="badge warn" role="status" hidden></span>
     <span id="b-airplay" class="badge">AirPlay: 检查中…</span>
     <span id="b-ble" class="badge">BLE HID: 检查中…</span>
-    <span id="b-bt" class="badge">BT HFP: 检查中…</span>
-    <span id="b-model" class="badge info">Models: …</span>
+    <span id="b-bt" class="badge" hidden>BT HFP: 检查中…</span>
+    <span id="b-model" class="badge info" hidden>Models: …</span>
   </div>
 </header>
 
@@ -35,7 +35,7 @@
       <div id="offline" class="offline-msg" style="display:block">
         <span id="ap-help">正在检查 AirPlay 画面…</span><br>
         若镜像已断开，请在 iPhone / iPad 控制中心打开 <b>屏幕镜像</b> 并选择 <b id="ap-name">iPhoneHub</b>。<br>
-        控制蓝牙请连接 <b>iHIDCore-Hub</b>；通话音频透传请在手机蓝牙连接 <b id="bt-name">your-linux-host</b>。
+        控制蓝牙请连接 <b>iHIDCore-Hub</b>。<span id="voice-help" hidden>通话音频请在手机蓝牙连接 <b id="bt-name">your-linux-host</b>。</span>
       </div>
     </div>
     <div role="status" id="kvm-note"></div>
@@ -79,32 +79,21 @@
   </section>
 
   <section id="console-panel" style="display:flex; flex-direction:column; gap:14px;">
+    <p id="extension-note" class="muted" role="status"></p>
     <details class="card" id="setup">
       <summary>Quick Setup · 快速配置（AI 后端 &amp; API Key）<span id="setup-status" class="badge">…</span></summary>
       <p class="muted">手动 Web KVM 和 MCP 均无需 API Key。密钥留空可保留原值。</p>
       <fieldset id="setup-fields" disabled>
         <label>VISION_BACKEND
           <select id="setup-backend">
-            <option value="openai_ocr">OpenAI + OCR</option>
-            <option value="gemini_ocr">Gemini + OCR (3.8 Flash + Decisions)</option>
-            <option value="flash_grid">Gemini Flash Grid (免 OCR 省钱)</option>
-            <option value="openai_grid">OpenAI Grid (免 OCR 兼容中转)</option>
-            <option value="live">Gemini Live (免 OCR 极速)</option>
-          </select>
-        </label>
-        <label>DECISIONS_PROVIDER
-          <select id="setup-decisions">
-            <option value="auto">auto</option>
-            <option value="openai">openai</option>
-            <option value="gemini">gemini</option>
-            <option value="jev">jev</option>
-            <option value="none">none</option>
+            <option value="flash_grid">Gemini Flash Grid（截图）</option>
+            <option value="openai_grid">OpenAI-compatible Grid（截图）</option>
+            <option value="live">Gemini Live</option>
           </select>
         </label>
         <label>SERIAL_PORT<input type="text" id="setup-port" placeholder="自动检测" /></label>
         <label>GEMINI_API_KEY<input type="password" id="setup-gemini" autocomplete="new-password" /></label>
         <label>OPENAI_API_KEY<input type="password" id="setup-openai" autocomplete="new-password" /></label>
-        <label>JEV_API_KEY<input type="password" id="setup-jev" autocomplete="new-password" /></label>
         <label>OPENAI_GRID_BASE_URL<input type="text" id="setup-grid-url" placeholder="可选：自定义视觉地址 (如 http://127.0.0.1:11434/v1)" /></label>
         <label>OPENAI_GRID_MODEL<input type="text" id="setup-grid-model" placeholder="可选：视觉模型名" /></label>
         <label>OPENAI_GRID_API_KEY<input type="password" id="setup-grid-key" autocomplete="new-password" placeholder="仅同源可沿用 OPENAI_API_KEY，回环地址可留空" /></label>
@@ -112,9 +101,9 @@
       </fieldset>
       <p id="setup-result" class="muted" role="status"></p>
     </details>
-    <div class="card">
+    <div class="card" id="voice-panel" hidden>
       <h2>
-        <span>📞 AI 拨打电话 · 传统蓝牙 HFP 透传 + 实时联网搜索</span>
+        <span>📞 手动通话 · 蓝牙 HFP 双向语音</span>
         <span id="call-badge" class="badge">idle</span>
       </h2>
       <div class="row">
@@ -124,19 +113,13 @@
         <span id="bt-detail" class="muted"></span>
       </div>
       <details>
-        <summary id="device-links">自动拨号与挂断前，请核对设备</summary>
+        <summary id="device-links">请求挂断前，请核对设备</summary>
         <p>在主机本地检查镜像、BLE 控制和 HFP 通话均连接到同一部手机。连接变化后请重新确认。</p>
         <button id="confirm-device">我已核对同一部手机</button>
         <span role="status" id="confirm-note"></span>
       </details>
       <div class="row">
-        <input id="call-target" type="text" style="flex:1; min-width:140px" placeholder="号码或联系人（如 10086 / 张三）" />
-        <select id="call-channel">
-          <option value="phone">电话自动拨号</option>
-          <option value="wechat">微信语音</option>
-          <option value="facetime">FaceTime 语音</option>
-          <option value="manual">仅接管通话音频(不操作屏幕)</option>
-        </select>
+        <input id="call-target" type="text" style="flex:1; min-width:140px" placeholder="通话备注（可选，不会拨号）" />
         <select id="call-audio-mode">
           <option value="bluetooth">传统蓝牙 HFP 透传</option>
           <option value="local">本机麦/扬声器测试</option>
@@ -158,10 +141,10 @@
           </select>
         </div>
         <div class="row">
-          <button id="btn-call-start" class="ok-btn" onclick="startCall()">📞 AI 拨打并接管</button>
+          <button id="btn-call-start" class="ok-btn" onclick="startCall()">📞 接管手动通话</button>
           <button id="btn-call-gate" onclick="openCallGate()" disabled>🎙 立即开口</button>
           <button id="btn-call-stop" class="danger" onclick="stopCall(false)" disabled>■ 停止 AI</button>
-          <button class="danger" onclick="hangupDevice()">📵 挂断并补点</button>
+          <button class="danger" onclick="hangupDevice()">📵 核验挂断</button>
         </div>
       </div>
       <div class="row">
@@ -170,10 +153,10 @@
         <input id="dtmf-input" type="text" style="width:76px" placeholder="DTMF 0#" onkeydown="if(event.key==='Enter'){sendDtmf();}" />
         <button onclick="sendDtmf()">按键音</button>
       </div>
-      <div id="call-log" class="log-box">待机。先点“开启蓝牙配对”在手机蓝牙连接 Linux 宿主机，再输入号码与通话任务即可由电脑一键拨打并 AI 接管通话（支持实时联网搜索）。</div>
+      <div id="call-log" class="log-box">请在手机上手动拨打或接听，再接管音频。急停不等于挂断。</div>
     </div>
 
-    <div class="card">
+    <div class="card" id="vision-panel" hidden>
       <h2>
         <span>🧠 AI 屏幕操控 Agent</span>
         <span id="job-badge" class="badge">idle</span>
@@ -181,8 +164,6 @@
       <textarea id="goal-input" placeholder="输入自然语言任务，例如：打开备忘录新建一条记录写上你好世界；或打开设置查看关于本机"></textarea>
       <div class="row" style="justify-content:space-between;">
         <div class="row">
-          <label class="chk"><input type="checkbox" id="use-jev" checked /> Cloud Jev (Decisions API)</label>
-          <label class="chk"><input type="checkbox" id="safe-chk" /> 拦截高风险点击</label>
           <label class="chk">步数 <input type="number" id="max-steps" value="20" min="1" max="50" style="width:56px; padding:4px 6px;" /></label>
         </div>
         <div class="row">

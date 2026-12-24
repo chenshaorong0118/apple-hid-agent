@@ -11,12 +11,6 @@ from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.hid import HIDResult, MockHID
 from iphone_hub.screen import UxPlayScreen, encode_jpeg
-from iphone_hub.uitree import UIElement, UITree
-
-
-def _tree(label="", y=800):
-    elements = [UIElement(1, "text", label, (1, 1, 5, 5), 500, y)] if label else []
-    return UITree(200, 400, elements)
 
 
 @pytest.fixture
@@ -38,8 +32,6 @@ def rig(tmp_path):
 
     publish("red")
     hub = HubController(Config(runs_dir=tmp_path), screen=screen, hid=MockHID(), audio=Mock())
-    hub._tree_builder = Mock()
-    hub._tree_builder.build.return_value = _tree()
     hub._call = Mock(call_id="test")
     hub.audio.inspect_hfp.return_value = _ACTIVE
     _, headers = hub.manual.frame()
@@ -48,53 +40,49 @@ def rig(tmp_path):
     return hub, publish
 
 
-_ACTIVE = dict(pipewire_ok=True, hfp_link_ready=True, hfp_call_active=True, selected_address="02:00:00:00:00:01")
-_RELEASED = {**_ACTIVE, "hfp_call_active": False}
+_ACTIVE = dict(pipewire_ok=True, hfp_link_ready=True, hfp_call_active=True, route_conflict=False, selected_address="02:00:00:00:00:01")
+_RELEASED = {**_ACTIVE, "hfp_call_active": False, "transport_state": "idle",
+             "from_phone_ready": False, "to_phone_ready": False, "hfp_inputs": [], "hfp_outputs": []}
 
 
-@pytest.mark.parametrize("target", ["red", "label"])
 @pytest.mark.parametrize("routed", [True, False])
-def test_acked_tap_plus_released_audio_and_new_clear_frame(rig, target, routed):
+def test_acked_tap_plus_released_audio_and_new_clear_frame(rig, routed):
     hub, publish = rig
-    if target == "label":
-        publish()
-        hub._tree_builder.build.return_value = _tree("挂断")
 
     def inspect():
         if not hub._hid.history:
             return _ACTIVE if routed else _RELEASED
         publish()
-        hub._tree_builder.build.return_value = _tree()
         return _RELEASED
 
     hub.audio.inspect_hfp.side_effect = inspect
     result = hub.hangup_call_on_device(force=False)
     assert len(hub._hid.history) == 1  # Even an initially missing SCO must not skip a visible target.
     assert result["ok"] and result["hung_up"] is True
-    assert result["stage"] == ("red_button" if target == "red" else "ocr:挂断")
+    assert result["stage"] == "red_button"
 
 
 @pytest.mark.parametrize("case", [
-    "black", "future", "stale", "cached", "red", "timer", "label", "ocr_error", "disconnected",
-    "probe_error", "reconnected", "replaced", "stopped", "replaced_during_ocr", "lost_during_ocr",
+    "black", "future", "stale", "cached", "red", "disconnected",
+    "probe_error", "reconnected", "replaced", "stopped", "replaced_during_vision", "lost_during_vision", "sco_reopened",
     "invalid_audio", "unknown_audio", "disconnected_audio", "native_active", "partial",
-    "pending", "retained_sco", "new_device", "conflict",
+    "pending", "retained_sco", "new_device", "conflict", "unknown_conflict", "incomplete_release",
 ])
 def test_no_false_confirmation_or_second_tap(rig, case):
     hub, publish = rig
     screen = hub._screen
 
-    def read_ui(bgr, *, use_cache=True):
-        if case == "ocr_error":
-            raise TimeoutError("OCR")
-        if case == "replaced_during_ocr":
-            hub._call = Mock(call_id="test")
-        if case == "lost_during_ocr":
-            screen._airplay_connected.return_value = False
-        # Timer-only image: the pickup detector is intentionally red-button gated.
-        if case == "timer" and bgr.shape[:2] == (40, 80):
-            return _tree("00:17", y=100)
-        return _tree("结束通话" if case == "label" else "")
+    live_jpeg = screen.live_jpeg
+    def capture():
+        sample = live_jpeg()
+        if hub._hid.history:
+            if case == "replaced_during_vision":
+                hub._call = Mock(call_id="test")
+            elif case == "lost_during_vision":
+                screen._airplay_connected.return_value = False
+        return sample
+
+    screen.live_jpeg = capture
 
     def inspect():
         if not hub._hid.history:
@@ -112,21 +100,22 @@ def test_no_false_confirmation_or_second_tap(rig, case):
             hub._call = Mock(call_id="test")
         if case == "stopped":
             hub.manual.stop()
+        if case == "incomplete_release":  # Duplex false does not prove the individual routes disappeared.
+            return {**_ACTIVE, "hfp_call_active": False}
+        if case == "sco_reopened" and hub.audio.inspect_hfp.call_count >= 4:
+            return _ACTIVE
         overrides = {"invalid_audio": dict(pipewire_ok=False), "unknown_audio": dict(hfp_call_active=None),
                      "disconnected_audio": dict(hfp_link_ready=False), "native_active": dict(native_call_active=True),
                      "partial": dict(from_phone_ready=True, to_phone_ready=False),
                      "pending": dict(transport_state="pending"), "retained_sco": dict(hfp_inputs=[{}]),
-                     "new_device": dict(selected_address="02:00:00:00:00:02"), "conflict": dict(route_conflict=True)}
+                     "new_device": dict(selected_address="02:00:00:00:00:02"), "conflict": dict(route_conflict=True),
+                     "unknown_conflict": dict(route_conflict=None)}
         return {**_RELEASED, **overrides.get(case, {})}
 
     hub.audio.inspect_hfp.side_effect = inspect
-    hub._tree_builder.build.side_effect = read_ui
     response = hub.stop_call(hangup_device=True)
     assert response["ok"] and len(hub._hid.history) == 1
     assert not response["hangup"]["ok"] and response["hangup"]["hung_up"] is None
-    if case in ("timer", "label", "ocr_error", "lost_during_ocr", "replaced_during_ocr"):
-        assert hub._tree_builder.build.called
-        assert all(call.kwargs.get("use_cache") is False for call in hub._tree_builder.build.call_args_list)
 
 
 def test_fresh_receiver_frame_can_arrive_before_hid_ack(rig):
@@ -139,7 +128,7 @@ def test_fresh_receiver_frame_can_arrive_before_hid_ack(rig):
         return result
 
     hub._hid.tap = accepted
-    hub.audio.inspect_hfp.side_effect = [_ACTIVE, _ACTIVE, _RELEASED]
+    hub.audio.inspect_hfp.side_effect = [_ACTIVE, _ACTIVE, _RELEASED, _RELEASED]
     result = hub.hangup_call_on_device()
     assert result["ok"] and result["hung_up"] is True
     assert len(hub._hid.history) == 1
@@ -158,21 +147,54 @@ def test_uncertain_hid_ack_is_never_verified_or_replayed(rig):
     assert not hub.execute_hid({"action": "home", "control_epoch": hub.manual.epoch})["ok"]
 
 
-@pytest.mark.parametrize("target", ["red", "label"])
-def test_no_sco_does_not_authorize_tapping_a_vanished_target(rig, target):
+def test_no_sco_does_not_authorize_tapping_a_vanished_target(rig):
     hub, publish = rig
-    if target == "label":
-        publish("clear")
-        hub._tree_builder.build.return_value = _tree("挂断")
 
     def inspect():
         if hub.audio.inspect_hfp.call_count == 1:
             return _ACTIVE
         publish("clear")  # Even a missing small red control can be below global MAD 12.
-        hub._tree_builder.build.return_value = _tree()
         return _RELEASED
 
     hub.audio.inspect_hfp.side_effect = inspect
     result = hub.hangup_call_on_device()
     assert not hub._hid.history
     assert not result["ok"] and result["hung_up"] is None
+
+
+@pytest.mark.parametrize("key", ["transport_state", "from_phone_ready", "to_phone_ready", "hfp_inputs", "hfp_outputs", "route_conflict"])
+def test_missing_release_field_is_unknown_even_with_new_clear_frame(rig, key):
+    hub, publish = rig
+
+    def inspect():
+        if not hub._hid.history:
+            return _ACTIVE
+        publish()
+        return {k: v for k, v in _RELEASED.items() if k != key}
+
+    hub.audio.inspect_hfp.side_effect = inspect
+    result = hub.hangup_call_on_device()
+    assert result["hung_up"] is None and not result["ok"]
+    assert result["outcome"] == "sent" and result["goal_verification"] == "unverified"
+    assert len(hub._hid.history) == 1
+
+
+def test_mock_call_does_not_probe_real_host_or_guess(tmp_path):
+    from unittest.mock import patch
+    from iphone_hub.screen import MockScreen
+
+    hub = HubController(Config(audio_mode="bluetooth", runs_dir=tmp_path), mock=True, screen=MockScreen(), hid=MockHID())
+    with patch.object(hub.audio, "inspect_hfp") as probe:
+        result = hub.hangup_call_on_device()
+        assert result["hung_up"] is None and not result["ok"] and not hub._hid.history
+        probe.assert_not_called()
+
+
+def test_initial_hsv_failure_returns_unknown_without_a_write(rig, monkeypatch):
+    from iphone_hub import controller
+
+    hub, _ = rig
+    monkeypatch.setattr(controller, "find_red_hangup_button", Mock(side_effect=ValueError("bad image")))
+    result = hub.hangup_call_on_device()
+    assert not result["ok"] and result["hung_up"] is None and result["attempts"] == []
+    assert result["goal_verification"] == "unverified" and not hub._hid.history

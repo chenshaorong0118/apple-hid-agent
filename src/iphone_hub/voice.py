@@ -77,7 +77,6 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
         audio_stream: AudioStream | None = None,
         audio_stream_factory: AudioStreamFactory | None = None,
         audio_bridge: AudioBridge | None = None,
-        check_ui_answered: Callable[[], str | None] | None = None,
     ) -> None:
         if audio_stream is not None and audio_stream_factory is not None:
             raise ValueError("Specify either audio_stream or audio_stream_factory, not both")
@@ -87,7 +86,6 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
         self.writer_ready: Callable[[], bool] | None = None
         self.writer_revoked: threading.Event | None = None
         self.on_closed: Callable[[], None] | None = None
-        self.check_ui_answered = check_ui_answered
         self.call_id = f"call-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}"
         self.run_dir = self.cfg.runs_dir / self.call_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -462,8 +460,6 @@ class VoiceCallSession(VoiceAudio, VoiceTurns):
             helper_tasks: list[asyncio.Task[None]] = []
             if self.cfg.audio_mode == "bluetooth":
                 helper_tasks.append(asyncio.create_task(self._bt_router_loop(), name="bt-route"))
-            if self.check_ui_answered is not None and self.cfg.wait_for_answer:
-                helper_tasks.append(asyncio.create_task(self._ui_answer_loop(), name="ui-answer"))
 
             done, pending = await asyncio.wait(self._core_tasks, return_when=asyncio.FIRST_COMPLETED)
             self._clear_pending_turn()

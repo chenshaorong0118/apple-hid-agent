@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
-from iphone_hub.brain import BrainReply, parse_do_line
+from iphone_hub.brain import BrainReply, ParsedAction
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.hid import MockHID
@@ -20,7 +20,7 @@ from iphone_hub.writer_lease import as_writer
 def hub(tmp_path):
     screen = MockScreen.__new__(MockScreen)
     screen._full = np.full((160, 80, 3), 144, np.uint8)
-    ctrl = HubController(Config(runs_dir=tmp_path), hid=MockHID(), screen=screen, mock=True)
+    ctrl = HubController(Config(runs_dir=tmp_path, audio_mode="bluetooth"), hid=MockHID(), screen=screen, mock=True)
     try:
         yield ctrl
     finally:
@@ -95,22 +95,21 @@ def test_current_worker_can_act_while_run_id_and_another_client_cannot(hub):
     def decide(**kw):
         entered.set()
         assert release.wait(5)
-        return BrainReply("offline", "", "", None, [parse_do_line("tap 9 17")], 1)
+        return BrainReply("offline", "", "", None, [ParsedAction("tap", "tap", {"x": 9, "y": 17})], 1)
 
     brain = Mock(grid_ms=0, early=False, decide=decide)
-    with patch("iphone_hub.controller.make_backends", return_value=(brain, None, False)):
-        run = hub.start_run("offline", use_jev=False, max_steps=1)
-        try:
-            assert run["ok"] and entered.wait(3)
-            assert hub.manual.status()["busy"]
-            for token in (None, run["run_id"]):
-                with as_writer(token), pytest.raises(ControlDenied):
-                    hub.manual.execute(dict(action="home", control_epoch=hub.manual.epoch))
-            assert not hub.start_call(brief="different task")["ok"]
-            assert not hub.start_run("other")["ok"]
-        finally:
-            release.set()
-        hub._job_thread.join(5)
+    run = hub.start_run("offline", brain=brain, max_steps=1)
+    try:
+        assert run["ok"] and entered.wait(3)
+        assert hub.manual.status()["busy"]
+        for token in (None, run["run_id"]):
+            with as_writer(token), pytest.raises(ControlDenied):
+                hub.manual.execute(dict(action="home", control_epoch=hub.manual.epoch))
+        assert not hub.start_call(brief="different task")["ok"]
+        assert not hub.start_run("other")["ok"]
+    finally:
+        release.set()
+    hub._job_thread.join(5)
     assert not hub.writers.active and hub._hid.history == ["tap 9 17 45"]
     assert hub.manual.execute(ticket(hub))["ok"]
 
@@ -269,8 +268,8 @@ def test_unconfirmed_auto_dial_never_starts_audio_or_planner(hub):
     hub.mock = False
     hub.cfg.openai_api_key = "offline"
     with patch("iphone_hub.controller.VoiceCallSession") as session, patch.object(hub, "start_run") as run:
-        result = hub.start_call(brief="offline", target="offline")
-        assert not result["ok"] and "association" in result["error"]
+        result = hub.start_call(brief="offline", target="offline", auto_dial=True)
+        assert not result["ok"] and "dialing was removed" in result["error"]
         assert not hub.writers.active and not hub._hid.history
         session.assert_not_called()
         run.assert_not_called()
@@ -341,10 +340,9 @@ def test_conditional_type_and_enter_require_distinct_observations(hub, changed):
         hub._screen._full[110:] = 250
         return original(*args)
 
-    with patch("iphone_hub.controller.make_backends", return_value=(brain, None, False)), \
-            patch.object(hub._hid, "tap", tap), patch.object(hub._hid, "type_text", typed), \
+    with patch.object(hub._hid, "tap", tap), patch.object(hub._hid, "type_text", typed), \
             patch.object(hub.manual, "execute", wraps=hub.manual.execute) as submit:
-        assert hub.start_run("offline", use_jev=False, max_steps=3)["ok"]
+        assert hub.start_run("offline", brain=brain, max_steps=3)["ok"]
         hub._job_thread.join(6)
         assert not hub._job_thread.is_alive()
     inputs = [c.args[0] for c in submit.call_args_list]
@@ -372,30 +370,23 @@ def test_failed_grant_delivery_cannot_strand_or_cancel_a_new_writer(hub):
     assert not hub.writers.active and not hub._call.writer_ready()
 
 
-@pytest.mark.parametrize("plan,first", [
-    (["tap 500 500 twice"], "tap"),
-    (["type hello", "key enter"], "type"),
-    (["open Notes"], "home"),
-])
-def test_new_ticket_on_a_frozen_producer_sample_cannot_continue_a_batch(hub, plan, first):
-    from iphone_hub.uitree import UITree
-
+def test_new_ticket_on_a_frozen_producer_sample_cannot_continue_a_batch(hub):
+    # Simulate an already-proposed type/Enter continuation, not the removed Spotlight/tap-twice macros.
     frozen = hub._screen.grab()
-    brain = Mock(early=False)
-    brain.decide.return_value = BrainReply("offline", "", "", None, [parse_do_line(a) for a in plan], 1)
-    builder = Mock()
-    builder.build.return_value = UITree(80, 160)
+    brain = Mock(grid_ms=0, early=False)
+    brain.decide.return_value = BrainReply("offline", "", "", None, [
+        ParsedAction("type", "type hello", {"text": "hello"}),
+        ParsedAction("key", "key enter", {"combo": "enter"}),
+    ], 1)
     with patch.object(hub._screen, "grab", return_value=frozen), \
-            patch.object(hub._screen, "live_jpeg", return_value=frozen.source), \
-            patch.object(hub, "_get_tree_builder", return_value=builder), \
-            patch("iphone_hub.controller.make_backends", return_value=(brain, None, True)):
-        assert hub.start_run("offline", use_jev=False, max_steps=2)["ok"]
+            patch.object(hub._screen, "live_jpeg", return_value=frozen.source):
+        assert hub.start_run("offline", brain=brain, max_steps=2)["ok"]
         hub._job_thread.join(5)
         assert not hub._job_thread.is_alive()
     result = hub._job_state["summary"]
     assert result["status"] == "interrupted" and result["partial"]
     assert result["outcome"] == "partial" and result["observation"] == "interrupted"
-    assert [(w["action"], w["outcome"]) for w in result["writes"]] == [(first, "sent")]
+    assert [(w["action"], w["outcome"]) for w in result["writes"]] == [("type", "sent")]
     assert len(hub._hid.history) == 1 and brain.decide.call_count == 1
 
 

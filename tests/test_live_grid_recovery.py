@@ -63,8 +63,7 @@ def test_no_preconnect_history(monkeypatch):
 
 def test_make_backends_via_mcp_preserves_tool_restrictions():
     cfg = Config(vision_backend="live", gemini_api_key="test", live_grid_recovery=True)
-    brain, jev, use_ocr = make_backends(cfg, via_mcp=True)
+    brain = make_backends(cfg, via_mcp=True)
     assert isinstance(brain, mod.RecoveringLive)
-    assert jev is None and use_ocr is False
     allowed = brain.tool["parameters"]["properties"]["action"]["enum"]
     assert "key" not in allowed and "sequence" not in allowed

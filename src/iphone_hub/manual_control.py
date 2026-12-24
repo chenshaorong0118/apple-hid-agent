@@ -402,6 +402,8 @@ class ActionGate:
                 # The previous call's PipeWire selection deliberately latches disconnect.
                 bridge = self._hub.audio if owner and owner.session is not None else self._hub._idle_audio
                 revision = self._hub.links.revision
+            if bridge is None:
+                raise ControlDenied(self._hub.voice_error)
             self._hub.links.hfp(bridge.inspect_hfp())
             self._prepare("confirm", ticket)
             with self._lock:
@@ -411,19 +413,6 @@ class ActionGate:
                     raise ControlDenied("Device changed")
                 self._hub.links.confirm_locked()
                 return {"ok": True, "device_association": self._hub.links.status_locked()}
-
-    def verify_dial(self, owner) -> None:
-        """Before planning and before each auto-dial write, including text and keys."""
-        if self._hub.mock:
-            return
-        self._hub.links.hfp(self._hub.audio.inspect_hfp())
-        self._read_frame()
-        with self._lock:
-            if (owner is None or owner is not self._hub.writers.check_locked(voice=True)
-                    or owner.session is not self._hub._call
-                    or owner.stopping or self._hub._stop_event.is_set()):
-                raise ControlDenied("Call replaced or stopped")
-            self._hub.links.require_locked()
 
     def hangup_ticket(self, source: LiveJPEG | None) -> _Ticket:
         if source is None or not self._writing:

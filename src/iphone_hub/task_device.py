@@ -48,14 +48,13 @@ class SimulatedInput:
 
 
 class TaskDevice:
-    """Each source is signed at observation, before OCR, model calls and drift checks."""
+    """Each source is signed at observation, before model calls and drift checks."""
 
     def __init__(self, hub: HubController, owner: Writer) -> None:
         self._gate = hub.manual
         self._screen = hub._screen
         self._owner = owner
         self._hub = hub
-        self._stop = hub._stop_event
 
     @property
     def observed_generation(self):
@@ -127,9 +126,7 @@ class TaskDevice:
         with as_writer(self._owner):
             guard()
             if self._owner.scope == "call":
-                if self._stop is not self._hub._stop_event or not self._hub._job_state["running"]:
-                    raise ControlDenied("Dial task no longer current")
-                self._gate.verify_dial(self._owner)
+                raise ControlDenied("Vision tasks cannot use a manual call writer")
             try:
                 return self._gate.execute(payload, legacy=True,
                                           exact=source if isinstance(source, LiveJPEG) else None)

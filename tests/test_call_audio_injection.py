@@ -93,7 +93,7 @@ def no_processes():
 def controller(tmp_path, factory=None):
     bridge = Mock(spec=AudioBridge)
     bridge.ensure_route.return_value = {"hfp_call_active": True}
-    return HubController(Config(openai_api_key="offline", runs_dir=tmp_path),
+    return HubController(Config(openai_api_key="offline", runs_dir=tmp_path, audio_mode="bluetooth"),
                          screen=Mock(), hid=Mock(), audio=bridge, audio_stream_factory=factory)
 
 
@@ -226,3 +226,46 @@ def test_direct_stream_and_factory_are_mutually_exclusive(tmp_path):
     with pytest.raises(ValueError, match="audio_stream"):
         VoiceCallSession(VoiceCallConfig("test", "", runs_dir=tmp_path),
                          audio_stream=Stream(), audio_stream_factory=Mock())
+
+
+def test_standalone_search_without_optional_sdk_is_actionable(tmp_path, monkeypatch, capsys):
+    import argparse
+    import sys
+
+    from iphone_hub.cmd_call import cmd_search
+
+    # Re-execute the optional module import, not an already-cached module from pytest collection.
+    monkeypatch.delitem(sys.modules, "iphone_hub.voice_prompts", raising=False)
+    monkeypatch.setitem(sys.modules, "openai", None)
+    assert cmd_search(argparse.Namespace(query="offline"), Config(runs_dir=tmp_path)) == 1
+    assert "pip install 'iphone-hub[voice]'" in capsys.readouterr().err
+
+
+def test_missing_voice_key_denied_before_writer_claim(tmp_path):
+    hub = controller(tmp_path)
+    hub.cfg.openai_api_key = ""
+    epoch = hub.manual.epoch
+    with patch.object(hub.writers, "claim_locked", wraps=hub.writers.claim_locked) as claim, \
+            patch("iphone_hub.voice.websockets.connect") as connect:
+        response = hub.start_call(brief="offline")
+        assert not response["ok"] and "OPENAI_API_KEY" in response["error"]
+        claim.assert_not_called()
+        connect.assert_not_called()
+    assert hub.manual.epoch == epoch and hub.writers.active is None and hub._call is None
+
+
+def test_voice_stop_still_allowed_after_key_removed(tmp_path):
+    stream = Stream()
+    hub = controller(tmp_path, lambda _mode, _bridge: stream)
+    ws = Realtime()
+    with patch("iphone_hub.voice.websockets.connect", return_value=ws):
+        session = begin(hub)
+        try:
+            assert stream.started.wait(3)
+            hub.cfg.openai_api_key = ""
+            with as_writer(session._test_token):
+                assert hub.stop_call()["ok"]
+        finally:
+            stop_owned(hub, session)
+            joined(session)
+    assert stream.starts == stream.closes == 1

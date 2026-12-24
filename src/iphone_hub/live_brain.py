@@ -138,7 +138,7 @@ class OpenAIGridBrain(_GridBrain):
         endpoint(base_url)
         if not api_key:
             raise RuntimeError("OPENAI_GRID_API_KEY or OPENAI_API_KEY is required for OpenAI Grid")
-        self.model = cfg.openai_grid_model or cfg.fast_model
+        self.model = cfg.openai_grid_model or "gpt-6-luna"
         self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=30)
 
     def close(self):

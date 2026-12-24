@@ -14,20 +14,17 @@ except ImportError:  # Windows
 _EXPORTS = {
     name: module
     for module, names in {
-        "brain": "OpenAIBrain",
         "bt_audio": "collect_audio_status enable_bt_pairing ensure_hfp_routing",
         "config": "Config",
-        "decisions": "LunaDecisionJev",
         "hid": "MockHID SerialHID discover_serial_port",
         "loop": "AgentLoop LoopConfig",
         "screen": "MockScreen UxPlayScreen encode_jpeg frames_changed generate_synthetic_iphone_screen resize_to_width",
         "server": "HubController create_server",
         "telemetry": "RunLogger",
-        "uitree": "UITreeBuilder",
         "voice": "perform_web_search",
         "daemon_client": "_daemon_base _daemon_request",
         "cmd_diagnostics": "_cmd_exists _run_quick collect_doctor cmd_doctor _print_status cmd_status "
-                           "_bench_ffmpeg_h264 cmd_bench cmd_tree",
+                           "_bench_ffmpeg_h264 cmd_bench",
         "cmd_device": "_build_hid_payload cmd_hid cmd_bt",
         "cmd_call": "cmd_search cmd_call cmd_call_ctl",
         "cmd_agent": "_run_via_daemon cmd_run cmd_serve",
@@ -67,10 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_srch = sub.add_parser("search", help="Test live OpenAI Responses API web_search used by the voice model")
     p_srch.add_argument("query", help="Search query")
 
-    p_call = sub.add_parser("call", help="Dial on iPhone via BLE HID + bridge live AI voice over Classic Bluetooth HFP")
-    p_call.add_argument("--target", default="", help="Phone number or contact name (omit with --channel manual)")
+    p_call = sub.add_parser("call", help="Bridge a manually connected phone call to a voice model")
+    p_call.add_argument("--target", default="", help="Optional label; the hub never dials this target")
     p_call.add_argument("--brief", required=True, help="Instructions / objective for the AI voice assistant")
-    p_call.add_argument("--channel", choices=["phone", "wechat", "facetime", "manual"], default="phone")
+    p_call.add_argument("--channel", choices=["manual"], default="manual")
     p_call.add_argument("--audio", choices=["bluetooth", "local", "usb"], default="bluetooth")
     p_call.add_argument("--voice", default="", help="OpenAI Realtime voice (marin, cedar, coral, sage, alloy, shimmer)")
     p_call.add_argument("--no-search", action="store_true", help="Disable live web_search tool during call")
@@ -88,11 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_dtmf = sub.add_parser("dtmf", help="Send DTMF keypad tones into the active Bluetooth HFP call")
     p_dtmf.add_argument("digits")
 
-    p_bench = sub.add_parser("bench", help="Run offline OCR/CV/H.264/resource benchmark and estimate minimum spec")
+    p_bench = sub.add_parser("bench", help="Measure local JPEG, visual drift checks and H.264 decode on synthetic images")
     p_bench.add_argument("--rounds", type=int, default=10, help="Number of benchmark iterations (default: 10)")
 
-    p_tree = sub.add_parser("tree", help="Run UITree (OCR+CV) on an image file")
-    p_tree.add_argument("image", help="Path to screenshot")
 
     observe = sub.add_parser("observe", help="Save the exact JPEG and print its one-use control ticket")
     observe.add_argument("--output", required=True, help="New JPEG path (never overwritten)")
@@ -149,8 +144,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--mock", action="store_true", help="Use synthetic screen and MockHID")
     p_run.add_argument("--mock-image", default="", help="Optional screenshot path for --mock")
     p_run.add_argument("--max-steps", type=int, default=20)
-    p_run.add_argument("--auto-confirm", action="store_true", help="Skip interactive confirmation on high-risk actions")
-    p_run.add_argument("--no-jev", action="store_true", help="Disable gpt-6-luna Decisions API fast-path")
     p_run.add_argument("--precise-scroll", action="store_true", default=argparse.SUPPRESS,
                        help="Limit vertical swipes for short lists (Live via the running hub)")
     p_run.add_argument("--direct", action="store_true", help="Run in-process instead of via running web daemon")

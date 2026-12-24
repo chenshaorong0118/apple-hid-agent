@@ -7,7 +7,7 @@ import sys
 from typing import Any
 
 from .action_result import ControlDenied, outcome
-from .config import Config
+from .config import Config, extension_error
 from .daemon_client import writer_options
 from .manual_control import migration_required
 from .request_schema import decode_object
@@ -117,6 +117,8 @@ def cmd_bt(args: argparse.Namespace, cfg: Config) -> int:
 
     action = args.bt_cmd
     if action == "status":
+        if error := extension_error(cfg, "voice"):
+            return _report({"ok": False, "error": error})
         data = cli.collect_audio_status()
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0 if data.get("bt_audio_ready") else 1

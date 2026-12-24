@@ -1,4 +1,4 @@
-"""Small JSON transport for Gemini REST and Jev. Never follow credentialed redirects."""
+"""Small JSON transport for Gemini REST. Never follow credentialed redirects."""
 
 from __future__ import annotations
 
