@@ -66,8 +66,10 @@ def test_pages_flasher_workflow():
     html = (ROOT / "web-flasher/index.html").read_text(encoding="utf-8")
     assert "esp-web-tools@10/dist/web/install-button.js" in html
     assert 'manifest="./manifest.json"' in html
+    assert "Erase device" in html
     manifest = json.loads((ROOT / "web-flasher/manifest.json").read_text(encoding="utf-8"))
-    assert manifest["new_install_prompt_erase"] is False
+    # Without Improv Serial, esp-web-tools@10 erases the full flash when this is false.
+    assert manifest["new_install_prompt_erase"] is True
     assert manifest["builds"] == [
         {
             "chipFamily": "ESP32-S3",
