@@ -7,7 +7,7 @@
 - Same-origin browser 1-click ESP32-S3 Web Flasher on GitHub Pages (`web-flasher/`, `.github/workflows/pages.yml`) with a 4-part ESP Web Tools manifest that skips NVS (`0x9000–0xE000`) to preserve Bluetooth pairings on upgrades.
 - Post-static pixel re-verification (`verify_static_frame` in `screen.py` and `_reverify_after_static` in `loop_actions.py`) so OCR runs recover cleanly after AirPlay VFR pauses without blindly executing on stale frames.
 - Five selectable vision backends (`openai_ocr`, `gemini_ocr`, `flash_grid`, `openai_grid` including local Ollama/vLLM, `live`), multi-provider Decisions routing (`auto`, `openai`, `gemini`, `jev`, `none`), and opt-in `LIVE_GRID_RECOVERY=1` warmup/single-step fallback (`live_recovery.py`).
-- Static MCP directory metadata (`glama.json`, draft `server.json`), dedicated real-device benchmark archive (`docs/benchmarks.md`), de-identified cross-experiment JSONL evidence dataset with integrity verifier (`docs/benchmarks/v1/`), and bilingual Skydive integration guide (`docs/skydive.md`, `docs/skydive.zh-CN.md`).
+- Static MCP directory metadata (`glama.json`, draft `server.json`), dedicated real-device benchmark archive (`docs/benchmarks.md`), de-identified cross-experiment JSONL evidence dataset with integrity verifier (`docs/benchmarks/v1/`), host-side two-finger `rotate` support in `/api/kvm/input` (`SerialHID.rotate` / `ManualControl`), isolated experimental Skydive WebRTC adapter (`tools/skydive/`, `skydive.command`), and rewritten bilingual Skydive technical guides (`docs/skydive.md`, `docs/skydive.zh-CN.md`).
 - Adaptive light/dark engineering SVGs (`hero`, `hardware`, `architecture`), embedded real-device demo videos, and streamlined bilingual READMEs.
 
 ### Changed
