@@ -875,7 +875,7 @@ def test_end_call_awaits_device_hangup(tmp_path):
     cfg = VoiceCallConfig("test", "", runs_dir=tmp_path, audio_mode="local")
     session = VoiceCallSession(cfg, on_end_call=hangup)
     ws = MagicMock()
-    ws.recv = AsyncMock(return_value='{"type":"session.updated"}')
+    ws.recv = AsyncMock(side_effect=['{"type":"session.created"}', '{"type":"session.updated"}'])
     ws.send = AsyncMock()
     ws.close = AsyncMock()
 

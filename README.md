@@ -139,7 +139,7 @@ Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/
 - **Claude Code / Codex / OpenClaw via MCP** — Point your MCP client to `uv run --no-sync hub mcp --transport stdio`. [MCP & KVM guide](docs/mcp-kvm.md).
 - **OpenAI / Local Ollama & vLLM (`openai_grid`)** — Point `OPENAI_GRID_BASE_URL` to a loopback Ollama/vLLM server (no key needed) or any OpenAI-compatible multimodal endpoint with `tool_choice`.
 - **OpenAI + local OCR (unchanged default)** — Keep `VISION_BACKEND=openai_ocr`, set `OPENAI_API_KEY`, and run `uv sync --extra all`.
-- **Classic BT HFP calls** — Pair the Linux host separately for HFP. [Audio & hardware guide](docs/hardware-and-protocol.md).
+- **Classic BT HFP calls** — Pair the Linux host separately for HFP. Optional USB audio requires a source and sink with a matching device ID. [Audio & hardware guide](docs/hardware-and-protocol.md).
 
 </details>
 

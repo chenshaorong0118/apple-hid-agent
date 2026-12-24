@@ -41,7 +41,7 @@ Python filenames are relative to `src/iphone_hub/`. Firmware and test paths star
 
 ## Voice & Bluetooth HFP
 
-- `voice.py` owns session state, worker lifetime, the Realtime connection and stream selection. `voice_audio.py` gates and queues duplex audio. `voice_turns.py` handles events, retries, tools and farewell confirmation.
+- `voice.py` owns session state, worker lifetime, the Realtime connection and stream selection. Connection setup and the session handshake share a 15-second deadline. History retains the last 80 transcript entries and 20 searches with cumulative counts. The tool handler enforces the search setting before emitting events or calling a provider. `voice_audio.py` gates and queues duplex audio. `voice_turns.py` handles events, retries, tools and farewell confirmation.
 - `voice_dsp.py` provides PCM analysis, answer detection and DTMF. `voice_prompts.py` holds call configuration, instructions and web search. `call_detection.py` builds dial goals and locates timers and hangup controls.
 - `bt_audio.py` inspects Bluetooth HFP and configures PipeWire routes. `audio_pipewire.py` runs PCM capture and playback through pw-cat.
 

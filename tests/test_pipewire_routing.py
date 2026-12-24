@@ -27,7 +27,8 @@ from iphone_hub.screen import MockScreen
 ])
 def test_pw_cat_uses_stdio_pcm(mode, src, sink, probe, explicit):
     bridge = Mock()
-    bridge.inspect_hfp.return_value = {"usb_sources": [{"name": src}], "usb_sinks": [{"name": sink}]}
+    bridge.inspect_hfp.return_value = {"usb_sources": [{"name": src, "device.id": 8}],
+                                       "usb_sinks": [{"name": sink, "device.id": 8}]}
     stream = PipeWireAudioStream(mode, bridge)
     with patch.object(bt, "_run", return_value=probe) as run, \
             patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as spawn:
@@ -42,6 +43,30 @@ def test_pw_cat_uses_stdio_pcm(mode, src, sink, probe, explicit):
         assert args[:8] == ["pw-cat", direction, "--rate", "24000", "--channels", "1", "--format", "s16"]
         assert args[-1] == "-"
         assert (args[args.index("--target") + 1] if "--target" in args else None) == target
+
+
+@pytest.mark.parametrize("left,right,allowed", [
+    (7, "7", True), (7, 8, False), (7, None, False), (None, None, False), (False, 0, False),
+    (4294967295, 4294967295, False),
+])
+def test_usb_identity_from_pipewire_graph(left, right, allowed):
+    def node(oid, kind, device):
+        props = {"node.name": f"usb-{kind}", "media.class": f"Audio/{kind}"}
+        if device is not None:
+            props["device.id"] = device
+        return {"type": "PipeWire:Interface:Node", "id": oid, "info": {"props": props}}
+
+    bridge = Mock()
+    bridge.inspect_hfp.return_value = bt.inspect_pipewire_hfp([node(10, "Source", left), node(20, "Sink", right)])
+    stream = PipeWireAudioStream("usb", bridge)
+    with patch.object(bt, "_run", return_value=(0, "")) as probe:
+        if allowed:
+            rx, tx = stream._resolve_pw_targets()
+            assert "usb-Source" in rx and "usb-Sink" in tx
+        else:
+            with pytest.raises(RuntimeError, match="device"):
+                stream._resolve_pw_targets()
+            probe.assert_not_called()
 
 
 def test_close_terminates_drains_kills_and_reaps_once():

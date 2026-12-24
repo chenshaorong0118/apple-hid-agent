@@ -139,7 +139,7 @@ uv run --no-sync hub serve
 - **Claude Code / Codex / OpenClaw（MCP）** — 让客户端在仓库根目录启动 `uv run --no-sync hub mcp --transport stdio`。详见 [MCP 与 KVM 指南](docs/mcp-kvm.md)。
 - **OpenAI / 本地 Ollama & vLLM（`openai_grid`）** — 本机回环地址支持免 Key 直连 Ollama/vLLM，或填任意支持图片与 `tool_choice` 的兼容接口。
 - **OpenAI + 本地 OCR（默认不变）** — 保持 `VISION_BACKEND=openai_ocr`，填 `OPENAI_API_KEY` 并运行 `uv sync --extra all`。
-- **经典蓝牙 HFP 通话** — 手机另行配对 Linux 主机，详见 [硬件与音频指南](docs/hardware-and-protocol.md)。
+- **经典蓝牙 HFP 通话** — 手机另行配对 Linux 主机。选用 USB 音频时，输入与输出必须具有相同的设备 ID。详见[硬件与音频指南](docs/hardware-and-protocol.md)。
 
 </details>
 

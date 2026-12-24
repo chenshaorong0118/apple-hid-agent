@@ -72,6 +72,32 @@ async def feed(v, *messages):
     await v._ws_recv_loop()
 
 
+def test_disabled_search_denies_tool_without_recording_arguments(call):
+    call.cfg.web_search_enabled = False
+    call.on_event = Mock()
+    with patch.object(voice, "perform_web_search") as search:
+        asyncio.run(call._handle_tool_call({"name": "web_search", "call_id": "x",
+                                            "arguments": {"query": "private"}}))
+        search.assert_not_called()
+    messages = sent(call)
+    assert not json.loads(messages[0]["item"]["output"])["ok"]
+    assert "private" not in str(messages) and not call.searches and not call.transcript
+    call.on_event.assert_not_called()
+
+
+def test_bounded_history_keeps_cursor_and_metadata_totals(call):
+    call.transcript.extend({"text": str(i)} for i in range(100))
+    call.searches.extend({"query": str(i)} for i in range(25))
+    snap = call.snapshot()
+    assert len(call.transcript) == 80 and len(call.searches) == 20
+    assert [entry["seq"] for entry in snap["transcript"]] == list(range(21, 101))
+    assert snap["searches"][0] == {"query": "5"}
+    call.request_stop("stopped_by_user")
+    call._run_thread()
+    meta = json.loads((call.run_dir / "call_summary.json").read_text())
+    assert meta["transcript_count"] == 100 and meta["search_count"] == 25
+
+
 def test_three_turns_real_worker_recovers_second_turn_once(call):
     ws, stream = call._ws, call._audio_stream
     inbound = b"\x05\0" * (FRAME_BYTES // 2)

@@ -111,8 +111,8 @@ def test_finalize_only_once(tmp_path):
 ])
 def test_audio_targets(monkeypatch, mode, nsrc, nsink):
     bridge = Mock()
-    bridge.inspect_hfp.return_value = {"usb_sources": [{"name": "mic"}] * nsrc,
-                                       "usb_sinks": [{"name": "speaker"}] * nsink}
+    bridge.inspect_hfp.return_value = {"usb_sources": [{"name": "mic", "device.id": 9}] * nsrc,
+                                       "usb_sinks": [{"name": "speaker", "device.id": 9}] * nsink}
     spawn = AsyncMock()
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr("iphone_hub.audio_pipewire.bt_audio._run", Mock(return_value=(0, "")))

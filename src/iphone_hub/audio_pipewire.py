@@ -33,9 +33,20 @@ class PipeWireAudioStream:
             src, snk = sources[0].get("name"), sinks[0].get("name")
             if not all(isinstance(name, str) and name.strip() and name != "0" for name in (src, snk)):
                 raise RuntimeError("USB audio requires named source and sink targets")
+            # Node IDs identify endpoints. A common device ID identifies a pair.
+            matched = False
             for key in ("device.id", "device_id", "card_id"):
-                if key in sources[0] and key in sinks[0] and sources[0][key] != sinks[0][key]:
+                left, right = sources[0].get(key), sinks[0].get(key)
+                if left is None and right is None:
+                    continue
+                if not all(type(v) in (str, int) and len(str(v)) <= 10 and str(v).isascii() and str(v).isdecimal()
+                           and 0 <= int(v) < 0xFFFFFFFF for v in (left, right)):
+                    raise RuntimeError("USB audio device identity unavailable")
+                if int(left) != int(right):
                     raise RuntimeError("USB audio source and sink belong to different devices")
+                matched = True
+            if not matched:
+                raise RuntimeError("USB audio device identity unavailable")
 
         # Old pw-cat treats "-" as raw PCM but rejects --raw. New pw-cat
         # needs the option; keep it if probing fails rather than risk AU data.

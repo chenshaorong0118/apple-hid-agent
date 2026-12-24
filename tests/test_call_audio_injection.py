@@ -182,6 +182,29 @@ def test_no_fallback_or_leak_on_setup_error_or_stop(tmp_path, failure):
         connect.assert_not_called()
 
 
+@pytest.mark.parametrize("stage", ["created", "updated", "wrong_first"])
+def test_setup_deadline_closes_both_transports(tmp_path, stage):
+    stream, ws = Stream(), Realtime()
+    hub = controller(tmp_path, lambda mode, bridge: stream)
+    first = True
+
+    async def recv():
+        nonlocal first
+        if stage == "wrong_first":
+            return '{"type":"session.updated"}'
+        if stage == "updated" and first:
+            first = False
+            return '{"type":"session.created"}'
+        await asyncio.Event().wait()
+
+    ws.recv = recv
+    with patch("iphone_hub.voice.websockets.connect", return_value=ws), patch("iphone_hub.voice._SETUP_TIMEOUT_S", 0.1):
+        session = begin(hub)
+        joined(session, "error")
+    assert ws.exited and stream.starts == stream.closes == 1
+    assert ("session.created" if stage == "wrong_first" else "timed out") in session.end_reason
+
+
 def test_default_factory_uses_selected_bridge_and_mode(tmp_path):
     hub = controller(tmp_path)
     stream = Stream()

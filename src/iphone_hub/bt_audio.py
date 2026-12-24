@@ -319,7 +319,8 @@ def _parse_graph(objs: list[dict[str, Any]], address: str | None) -> dict[str, A
                 nodes.append({"id": oid, "name": name, "desc": desc, "profile": profile, "class": mclass,
                               "state": state, "address": _address(props, name)})
             elif "usb" in name.lower() or "audio-use" in desc.lower() or "bridge48k" in desc.lower():
-                item = {"id": oid, "name": name, "desc": desc, "class": mclass, "state": state}
+                item = {"id": oid, "name": name, "desc": desc, "class": mclass, "state": state,
+                        "device.id": props.get("device.id")}
                 if mclass.startswith("Audio/Source"):
                     usb_sources.append(item)
                 elif mclass.startswith("Audio/Sink"):
