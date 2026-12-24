@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,23 +7,25 @@ name = "iphone-hub"
 version = "0.3.3"
 description = "Zero-App hardware AI agent for unjailbroken iPhone & iPad — AirPlay + Gemini Live + MCP/Web KVM + single ESP32-S3 (native 5-finger 0x0D, Unicode 0x10, optional BT HFP calls)"
 requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 dependencies = [
-    "openai>=1.70.0",
     "pyserial>=3.5",
     "opencv-python-headless>=4.10.0",
     "pillow>=10.4.0",
     "numpy>=1.26.0",
     "psutil>=6.0.0",
     "python-dotenv>=1.0.1",
-    "websockets>=14.0",
 ]
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3,<3"]
-ocr = ["rapidocr-onnxruntime>=1.4.0"]
-all = ["mcp>=2.3,<3", "rapidocr-onnxruntime>=1.4.0"]
+vision = ["openai>=1.70.0", "websockets>=14.0"]
+voice = ["openai>=1.70.0", "websockets>=14.0"]
+all = ["iphone-hub[mcp,vision,voice]"]
 dev = [
     "pytest>=8.3.0",
+    "pyyaml>=6",
     "ruff>=0.8.0",
 ]
 

@@ -98,11 +98,25 @@ def controller(tmp_path, factory=None):
 
 
 def begin(hub, **options):
-    # Do not use mock=True: the real controller must launch a real session worker.
-    grant = hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False, auto_dial=False, **options)
-    assert grant["ok"]
-    hub._call._test_token = grant["writer_token"]
-    return hub._call
+    # Test the asynchronously granted call path. An instantaneous fake provider can
+    # finish before start_call publishes its grant; cover that ordering separately.
+    # The real worker still runs with its actual loop, cleanup and adapters.
+    release = threading.Event()
+    run = VoiceCallSession._run_thread
+
+    def after_grant(session):
+        release.wait()
+        run(session)
+
+    with patch.object(VoiceCallSession, "_run_thread", after_grant):
+        try:
+            grant = hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False, auto_dial=False, **options)
+            assert grant["ok"]
+            session = hub._call
+            session._test_token = grant["writer_token"]
+        finally:
+            release.set()
+    return session
 
 
 def stop_owned(hub, session):
@@ -210,6 +224,28 @@ def test_setup_deadline_closes_both_transports(tmp_path, stage):
         joined(session, "error")
     assert ws.exited and stream.starts == stream.closes == 1
     assert ("session.created" if stage == "wrong_first" else "timed out") in session.end_reason
+
+
+def test_setup_failure_before_grant_releases_writer_and_transports(tmp_path):
+    stream, ws = Stream(), Realtime(fail=True)
+    hub = controller(tmp_path, lambda _mode, _bridge: stream)
+    actual_start = VoiceCallSession.start
+    sessions = []
+
+    def start_and_finish(session):
+        sessions.append(session)
+        actual_start(session)
+        joined(session, "error")
+
+    # Reproduce the opposite legal scheduling order: the worker has failed and
+    # retired its writer before the controller can publish the start response.
+    with patch("iphone_hub.voice.websockets.connect", return_value=ws), \
+            patch.object(VoiceCallSession, "start", start_and_finish):
+        response = hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False)
+    assert not response["ok"] and "writer_token" not in response
+    assert len(sessions) == 1 and sessions[0].end_reason == "handshake failed"
+    assert hub.writers.active is None and hub._call is None and hub._starting_call is None
+    assert ws.exited and stream.starts == stream.closes == 1
 
 
 def test_default_factory_uses_selected_bridge_and_mode(tmp_path):

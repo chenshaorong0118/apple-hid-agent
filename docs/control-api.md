@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as folder:
 
 - HTTP clients read `X-Frame-Id` and `X-Control-Epoch` from the **same** `GET /api/kvm/frame` JPEG. Include `frame_id` and `control_epoch` in the JSON object. Use `Authorization: Bearer …` if configured. Do not put credentials in a query string. Each write consumes the observation. The source must still match when the hub commits the command.
 - 点击、长按、滑动、缩放、旋转、文字、按键、清空、返回和方向设置均需原票。唤醒用的 `home` 可只传当前 `control_epoch`。`{"action":"status"}` 是只读请求。发送文字不会默认按回车。旧版 `type` 显式指定 `enter=true` 时，服务端在文字确认后等待新生产的画面并复查，无法确认则不按回车。新脚本宜分两次观察、独立提交。
-- 票据最多保留 15 秒，提交时当前帧年龄最多 3 秒，同代次、同尺寸，去掉顶部 5% 后平均绝对灰度差必须小于 12。缓存点击另查整张 JPEG 字节一致。模型报告完成与设备实际达成目标分开记录。
+- 票据最多保留 15 秒，提交时当前帧年龄最多 3 秒，同代次、同尺寸，去掉顶部 5% 后平均绝对灰度差必须小于 12。模型报告完成与设备实际达成目标分开记录。
 
 ## Interpret the result / 结果判读
 
@@ -72,13 +72,13 @@ A single manual request can act on an idle device with a valid ticket. For a mul
 2. Keep the returned `writer_token` private. Include `X-Writer-Token` on subsequent frame, input and writer requests, alongside any configured daemon authentication. Use the **new** epoch and a fresh frame ticket for each action. Never reuse the pre-acquisition image.
 3. To renew, post `{"operation":"renew","control_epoch":"…"}` with the grant. In a cleanup block, post the same body with `"operation":"release"`. Release rotates the epoch again. Lost replies require resynchronization. Never resubmit a gesture.
 
-写权限按任务分配。获取和释放均换代，旧票失效。授权检查或同任务音频工作会刷新 120 秒空闲期限，过期后在下次检查时撤权。服务端检测到授权或写入响应无法送达时撤回对应权限。普通 HTTP 请求之间没有持续连接，关掉浏览器不能保证立即交回控制权。需要马上接管时先急停，等任务、写入和语音结束后，在本机用独立密钥恢复，再观察。已发给固件的手势可能继续执行。只读检查仍使用 `/api/kvm/lease`，允许有限翻页时另需显式授权。
+写权限按任务分配。获取和释放均换代，旧票失效。授权检查或同任务音频工作会刷新 120 秒空闲期限，过期后在下次检查时撤权。服务端检测到授权或写入响应无法送达时撤回对应权限。普通 HTTP 请求之间没有持续连接，关掉浏览器不能保证立即交回控制权。需要马上接管时先急停，等任务、写入和语音结束后，在宿主机本地回环控制台点击恢复，再观察。已发给固件的手势可能继续执行。只读检查仍使用 `/api/kvm/lease`，允许有限翻页时另需显式授权。
 
 ## Call ownership
 
-Verify the mirrored screen, BLE link and selected HFP phone together **before** automatic dialing or a physical hangup. Open the local loopback Web console and click **我已核对同一部手机**; the page automatically sends the per-process operator token injected only into local loopback HTML. The host-only endpoint `POST /api/kvm/confirm-device` consumes the current `frame_id`, `control_epoch` and `operator_token`. The operator makes the association. Link readiness alone is insufficient. Verify again after an observed disconnect, source or route change, stop or daemon restart. Use manual dialing if you cannot confirm all three links.
+Verify the mirrored screen, BLE link and selected HFP phone together **before** a physical hangup. Open the local loopback Web console and click **我已核对同一部手机**; the page automatically sends the per-process operator token injected only into local loopback HTML. The host-only endpoint `POST /api/kvm/confirm-device` consumes the current `frame_id`, `control_epoch` and `operator_token`. The operator makes the association. Link readiness alone is insufficient. Verify again after an observed disconnect, source or route change, stop or daemon restart. Use manual dialing if you cannot confirm all three links.
 
-`POST /api/call/start` grants its caller a private `writer_token` for that call. The voice session and its dial worker share ownership. Pass the grant on subsequent call controls and same-task input. A public call ID grants no control. The Web console keeps the grant in page memory. The MCP equivalent is `call_lease_id` from `phone_call_start`. Never send the operator key to a model. See [MCP guidance](mcp-kvm.md).
+`POST /api/call/start` grants its caller a private `writer_token` for that call. The operator places the call; only that voice session holds its writer. Pass the grant on subsequent call controls and same-task input. A public call ID grants no control. The Web console keeps the grant in page memory. The MCP equivalent is `call_lease_id` from `phone_call_start`. Never send the operator key to a model. See [MCP guidance](mcp-kvm.md).
 
 ```sh
 # Start a voice bridge for a manually placed call. Choose a new path in a private directory.

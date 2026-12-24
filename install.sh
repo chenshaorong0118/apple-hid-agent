@@ -9,12 +9,12 @@ main() {
     unset CDPATH
     while (($#)); do
         case "$1" in
-            --with-ocr|--all) extra=all ;;
+            --all) extra=all ;;
             --dir)
                 [[ $# -ge 2 && -n ${2:-} && $2 != -* ]] || die 'Expected --dir <path>'
                 dir=$2
                 shift ;;
-            *) die 'Usage: bash install.sh [--with-ocr|--all] [--dir <path>]' ;;
+            *) die 'Usage: bash install.sh [--all] [--dir <path>]' ;;
         esac
         shift
     done
@@ -47,7 +47,26 @@ main() {
         export PATH="$HOME/.local/bin:$PATH"
         command -v uv >/dev/null || die 'Add uv to PATH and retry.'
     fi
-    uv sync --locked --extra "$extra"
+    # The retired OCR extra installed both distributions into the same cv2/
+    # directory. Removing opencv-python can unlink the retained wheel's files.
+    local venv=${UV_PROJECT_ENVIRONMENT:-.venv} py
+    py="$venv/bin/python"
+    [[ -x $py ]] || py="$venv/Scripts/python.exe"
+    if [[ -x $py ]] && "$py" -I -c '
+from importlib.metadata import PackageNotFoundError, version
+from importlib.util import find_spec
+try:
+    version("opencv-python")
+except PackageNotFoundError:
+    version("opencv-python-headless")
+    spec = find_spec("cv2")
+    if spec is not None and spec.loader is not None:
+        raise SystemExit(1)
+' 2>/dev/null; then
+        uv sync --locked --extra "$extra" --reinstall-package opencv-python-headless
+    else
+        uv sync --locked --extra "$extra"
+    fi
     if [[ ! -e .env && ! -L .env && -f .env.example ]]; then
         (umask 077; set -C; cat .env.example > .env)
     fi

@@ -44,7 +44,7 @@ Most hardware iPhone controllers fake a Bluetooth mouse—dragging a floating As
 | **Zero iOS app & no Dev Mode** | ✅ | ❌ | ✅ (AssistiveTouch) | ✅ (macOS) |
 | **Touch fidelity** | ✅ Instant N-finger | Single / framework | ❌ Floating cursor | Single pointer |
 | **CJK & emoji typing** | ✅ Direct (no clipboard) | Varies | ⚠️ Clipboard paste | Host keyboard |
-| **Two-way AI voice calls** | ✅ Built-in | ❌ Separate audio | ❌ Separate audio | ❌ |
+| **Two-way AI voice calls** | ✅ Optional HFP | ❌ Separate audio | ❌ Separate audio | ❌ |
 
 <a id="minimal-hardware"></a>
 ## Hardware &amp; platform support
@@ -62,7 +62,7 @@ Most hardware iPhone controllers fake a Bluetooth mouse—dragging a floating As
 
 <details><summary>Technical specs, optional voice calls &amp; portability</summary>
 
-- **Low resource footprint** · Screen mirroring, MCP, and Bluetooth input run smoothly without a GPU or local OCR (archived local-OCR runs peaked at 428.5 MB RSS).
+- **No local model or OCR engine** · Core retains headless OpenCV for frame safety. Measure the hub and UxPlay receiver together on your target; low-power ARM capacity depends on the stream and has not been re-benchmarked for this version.
 - **Optional two-way voice calls** · Requires host Classic Bluetooth audio (BlueZ + PipeWire) paired separately with the phone. Screen control with an ESP32-S3 needs no host Bluetooth.
 - **Hardware portability** · Any BLE peripheral MCU or host Bluetooth stack supporting the multi-touch and Unicode HID descriptor can be adapted ([hardware &amp; protocol guide](docs/hardware-and-protocol.md)). Alternative AirPlay receivers or capture cards work via a frame adapter.
 
@@ -94,7 +94,19 @@ curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/ma
 cd ~/apple-hid-agent
 ```
 
-The installer sets up MCP by default. For local OCR, run `bash install.sh --with-ocr` in the checkout.
+The installer sets up **Core + MCP**. In a checkout, choose the features you need:
+
+| Use | Install in the checkout |
+| --- | --- |
+| Bare Web KVM: AirPlay, USB/BLE HID, no model SDK or API key | `uv sync --locked` |
+| External agent via MCP | `bash install.sh` |
+| MCP + screenshot models or Gemini Live | `uv sync --locked --extra mcp --extra vision` |
+| MCP + manual HFP call audio | `uv sync --locked --extra mcp --extra voice` |
+| All three supported extensions | `bash install.sh --all` |
+
+**Upgrading an old OCR environment?** `bash install.sh` detects the old `opencv-python` distribution (or headless metadata with no loadable `cv2` module) and reinstalls the retained headless wheel in the same sync: the two previously shared `cv2/` files. For a direct `uv sync` upgrade, or if a previous sync left `import cv2` broken, add `--reinstall-package opencv-python-headless` once, e.g. `uv sync --locked --extra all --reinstall-package opencv-python-headless`. A new venv needs no repair.
+
+These commands select the environment; include all desired extras in a single sync. Core needs neither the old RapidOCR stack nor a voice provider. For the separate external adapter, see [Skydive](tools/skydive/README.md).
 
 ### 2 · Flash and pair
 
@@ -131,15 +143,15 @@ uv run --no-sync hub serve
 
 Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/) on the host. Check that the preview updates, then tap an icon. Manual KVM and the MCP device interface need no model API key. Use local-only **Quick Setup** for model credentials.
 
-**Emergency stop** · Press `Esc` in the focused console outside IME composition. The hub blocks new input and stops automation and AI voice. An ongoing gesture may finish and the phone call stays connected. To resume, check the phone and enter the separate operator key in the loopback console. `hub serve` prints the local key file path at startup. Keep the key out of agent tools. [Access and recovery](docs/mcp-kvm.md).
+**Emergency stop** · Press `Esc` in the focused console outside IME composition. The hub blocks new input and stops automation and AI voice. An ongoing gesture may finish and the phone call stays connected. To resume, check the phone and click **恢复控制** in the host's loopback console. Its page holds the operator token; never give that token to an agent. Rearming revokes old tickets and does not resume the previous task. [Access and recovery](docs/mcp-kvm.md).
 
 <details><summary>Connect Gemini Live, Claude Code, Codex, OpenClaw, Ollama or HFP calls</summary>
 
-- **Gemini Live (recommended fast path)** — Select `live` + enter `GEMINI_API_KEY` in Quick Setup, then run `uv run --no-sync hub run "Open Settings"`. Optional `LIVE_GRID_RECOVERY=1` adds warmup and single-step Flash Grid fallback. [Live guide](docs/gemini-live.md).
+- **Gemini Live (requires `[vision]`)** — Select `live` + enter `GEMINI_API_KEY` in Quick Setup, then run `uv run --no-sync hub run "Open Settings"`. Optional `LIVE_GRID_RECOVERY=1` adds warmup and single-step Flash Grid fallback. [Live guide](docs/gemini-live.md).
 - **Claude Code / Codex / OpenClaw via MCP** — Point your MCP client to `uv run --no-sync hub mcp --transport stdio`. [MCP & KVM guide](docs/mcp-kvm.md).
 - **OpenAI / Local Ollama & vLLM (`openai_grid`)** — Point `OPENAI_GRID_BASE_URL` to a loopback Ollama/vLLM server (no key needed) or any OpenAI-compatible multimodal endpoint with `tool_choice`.
-- **OpenAI + local OCR (unchanged default)** — Keep `VISION_BACKEND=openai_ocr`, set `OPENAI_API_KEY`, and run `uv sync --extra all`.
-- **Classic BT HFP calls** — Pair the Linux host separately for HFP. Optional USB audio requires a source and sink with a matching device ID. [Audio & hardware guide](docs/hardware-and-protocol.md).
+- **Screenshot-only control** — Select `flash_grid` (default) with a Gemini API key or explicitly select `openai_grid` for an image-capable OpenAI-compatible endpoint. Both operate on the current JPEG without a Live video connection, local OCR tree or cached action replay.
+- **Classic BT HFP calls** — Install `[voice]`, set `AUDIO_MODE=bluetooth`, pair the Linux host separately and place the call yourself. There is no built-in auto-dialer. Optional USB audio requires a source and sink with a matching device ID. [Audio & hardware guide](docs/hardware-and-protocol.md).
 
 </details>
 
@@ -147,7 +159,7 @@ Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/
 
 **Script migration**  Start `hub serve` first. Save the JPEG with `hub observe --output view.jpg`, choose the action from those pixels and pass its `--frame-id` and `--control-epoch` once. Unticketed writes to `/api/hid` now fail. The CLI never falls back to serial after a daemon failure. See the [migration examples and direct mode](docs/control-api.md).
 
-**Who can act**  One task holds device control at a time. Other clients can still watch or use emergency stop. Before automatic dialing or physical hangup, check that AirPlay, the BLE keyboard and HFP all belong to the same phone. Confirm the device in the local console using the separate operator key. Repeat after a connection or route change. For detached calls keep the private file printed by the CLI and pass it with `--writer-file` on later commands. See [call ownership](docs/control-api.md#call-ownership).
+**Who can act**  One task holds device control at a time. Other clients can still watch or use emergency stop. Before physical hangup, check that AirPlay, the BLE keyboard and HFP all belong to the same phone. Confirm the device in the local console using the loopback-only confirmation control. Repeat after a connection or route change. For detached calls keep the private file printed by the CLI and pass it with `--writer-file` on later commands. See [call ownership](docs/control-api.md#call-ownership).
 
 ```sh
 uv run --no-sync hub status

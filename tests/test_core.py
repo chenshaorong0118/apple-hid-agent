@@ -490,7 +490,8 @@ def test_red_hangup_detection_never_falls_back_to_coordinates(tmp_path: Path):
         ctrl.close()
 
 
-def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
+@pytest.mark.parametrize("with_hfp", [False, True])
+def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path, with_hfp):
     import os
     import shutil
     import stat
@@ -536,7 +537,7 @@ def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
     env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
 
     res = subprocess.run(
-        ["bash", str(fake_repo / "scripts" / "install-linux.sh")],
+        ["bash", str(fake_repo / "scripts" / "install-linux.sh"), *(["--with-hfp"] if with_hfp else [])],
         env=env,
         capture_output=True,
         text=True,
@@ -557,10 +558,14 @@ def test_install_linux_renders_repo_dir_into_systemd_units(tmp_path: Path):
     cli_link = fake_home / ".local" / "bin" / "iphone-hub"
     assert cli_link.is_symlink()
     assert cli_link.resolve() == fake_cli.resolve()
-    assert (fake_home / ".config" / "pipewire" / "pipewire.conf.d" / "50-iphone-hub-audio.conf").is_file()
-    assert (fake_home / ".config" / "wireplumber" / "wireplumber.conf.d" / "50-iphone-hub-bt.conf").is_file()
+    assert (fake_home / ".config" / "pipewire" / "pipewire.conf.d" / "50-iphone-hub-audio.conf").is_file() is with_hfp
+    assert (fake_home / ".config" / "wireplumber" / "wireplumber.conf.d" / "50-iphone-hub-bt.conf").is_file() is with_hfp
 
     calls = log_file.read_text(encoding="utf-8")
+    assert ("systemctl --user restart pipewire wireplumber" in calls) is with_hfp
+    if not with_hfp:
+        assert not (fake_home / ".config" / "pipewire").exists()
+        assert not (fake_home / ".config" / "wireplumber").exists()
     assert "systemctl --user daemon-reload" in calls
     assert "systemctl --user enable iphone-hub-uxplay.service iphone-hub-web.service" in calls
     assert "systemctl --user restart iphone-hub-uxplay.service iphone-hub-web.service" in calls

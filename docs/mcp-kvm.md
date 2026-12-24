@@ -87,21 +87,11 @@ MCP 客户端（如启用 `use_structured_content=True` 的 OpenAI Agents SDK）
 - 不传 `author`、`locked`、系统时间或文件路径。每条 1–300 字；敏感词、验证码、长数字、卡号、密钥等会使整笔写入失败。过滤不能代替数据最小化，勿把私人偏好、联系人、通话、消息或屏幕内容当作设备笔记写入。
 - 只有机主通过本机 `POST /api/kvm/memory/owner` 管理锁，需要事先设置独立 Web 凭据，并在请求头显式提供 Web Bearer；不要把该凭据给模型，不接受以 URL 或网页 Cookie 代替。示例请求体：`{"page":"settings","revision":"<当前版本>","mode":"update","lines":[{"id":"<行 ID>","locked":true}]}`。MCP 工具不能代为解锁。
 
-## 单次自动任务的点按缓存（Step B，默认关闭）
-
-仅在本地 `AgentLoop` 使用。将 **`IPHONE_HUB_ACTION_CACHE_ENABLED=1`** 设在运行任务的进程中才开启；未设置、`0` 或其他值均关闭。由 `hub serve` 执行的任务要在守护进程中配置并重启，`hub run --direct` 则读当前进程配置。不要让直接模式与守护进程同时操作同一设备。API 请求不能打开开关；自动代拨、MCP 工具和手动 KVM 不使用该缓存。
-
-例如，模型依次点按「目录 → 下一页 → 返回」，连续两次完成同一模式后，模型第三次点中「目录」时，本机才可尝试「下一页 → 返回」。要求相同锚点后的 **1–4 次**有文字的单击序列全部相同且位置接近。原来的重复和循环保护优先，即使模式相同也可能中断。不截取共同前缀，不代输文字，不滑动，不重放旧坐标。缓存仅在本次任务内有效，不写入设备笔记。
-
-- 每步重新对当前画面做全屏 OCR，不复用旧树；在上次位置半径 60（坐标 0–1000）内查找唯一的同名文字，按本次识别的中心点按。目标置信度至少 0.80，任一行低于 0.50 时不接管。点击前复核整张图，点击后须有明确 HID 回执及新画面变化；保留步数、停止、断流、黑帧、代次和 3 秒新鲜度保护。
-- 学习和接管每一步都检查目标及全屏 OCR。价格或支付提示（如 `¥`、`$`、支付、付款、购买、转账、pay、buy）、通话提示或疑似通话控件组合（如「来电」「掛掉」「FaceTime Audio」「Answer」「静音 + 免提」）都会中断缓存。仅有「Phone」页标题不代表正在通话。发送按钮也不作为缓存目标。
-- 目标不确定或出现风险时，丢弃整条候选链，重新取图交给模型，不能因提示消失自动续点。即使第一步已成功，第二步前也会重新检查。画面不可用、回执不明或急停时停止操作。此规则只约束缓存，不替代常规模型操作的确认流程。纯图标、OCR 漏字和未覆盖的语言仍可能漏判，不应用于交易、通话等高风险操作。
-
 ## 离线验证
 
-Windows 本地测试建议使用 Python 3.13，在 PowerShell 中先设置 `$env:PYTHONUTF8 = "1"`，再运行 `uv sync --locked --python 3.13 --extra dev --extra all`。本机 Python 3.12 曾在动作缓存测试中报 `No new settled frame`。设备笔记依赖 POSIX 文件锁和目录描述符，相关测试及伪终端测试在 Windows 跳过，由 Linux CI 覆盖。
+Windows 本地测试建议使用 Python 3.13，在 PowerShell 中先设置 `$env:PYTHONUTF8 = "1"`，再运行 `uv sync --locked --python 3.13 --extra dev --extra all`。设备笔记依赖 POSIX 文件锁和目录描述符，相关测试及伪终端测试在 Windows 跳过，由 Linux CI 覆盖。
 
-依赖已经缓存时，使用 `uv sync --offline --frozen --extra dev --extra mcp --extra ocr`，然后运行：
+依赖已经缓存时，使用 `uv sync --offline --frozen --extra dev --extra all`，然后运行：
 
 ```sh
 uv run --no-sync python -m pytest -q tests
@@ -110,6 +100,6 @@ uv run --no-sync python -m compileall -q src tests
 git diff --check
 ```
 
-保护文件逐字节对照使用原公开基准 `0494018`，测试替换真实屏幕、HID、语音和模型连接，不需要访问 iPhone 或调用模型。
+本轮保护路径相对已合并最新 main 的工作基线逐字节不变；测试替换真实屏幕、HID、语音和模型连接，不需要访问手机或真实模型端点。
 
-Step A 的动作后取屏、列表、租约和设备笔记不调用 OCR。默认安装和 `--extra mcp` 都不包含 RapidOCR 或 ONNX Runtime。CI 的 `mcp-no-ocr` 在轻量环境验证这些入口。Step B 的本机点按缓存需要 OCR，请用 `uv sync --extra mcp --extra ocr`。
+动作后取屏、列表、租约和设备笔记均不调用模型或 OCR。旧 OCR 点按缓存已移除。CI 的 `core-wheel` 在不含 MCP、模型 SDK 或 OCR 的隔离环境，从安装的 wheel 启动模拟 Web KVM；`mcp-no-ocr` 单测 MCP 工具，完整任务、视觉和语音回归另在全扩展环境运行。
