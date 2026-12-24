@@ -25,7 +25,8 @@ from .device_session import DeviceSession
 from .loop import AgentLoop, LoopConfig
 from .action_result import outcome
 from .manual_control import CAPABILITIES, ControlDenied, migration_required, valid_text
-from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
+from .audio_pipewire import PipeWireAudioBridge
+from .ports import AudioBridge, HIDActuator, ScreenSource
 from .screen import (
     MAX_FRAME_AGE_S as MAX_FRAME_AGE_S, MockScreen, UxPlayScreen,
     frames_changed as frames_changed, require_live_screen as require_live_screen, resize_to_width as resize_to_width, screen_status,

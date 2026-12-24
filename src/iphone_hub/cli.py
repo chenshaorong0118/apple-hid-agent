@@ -2,51 +2,47 @@ from __future__ import annotations
 
 import argparse
 import sys
+from importlib import import_module
 
 try:
     import grp
 except ImportError:  # Windows
     grp = None
 
-from .brain import OpenAIBrain
-from .bt_audio import collect_audio_status, enable_bt_pairing, ensure_hfp_routing
-from .config import Config
-from .decisions import LunaDecisionJev
-from .hid import MockHID, SerialHID, discover_serial_port
-from .loop import AgentLoop, LoopConfig
-from .screen import MockScreen, UxPlayScreen, encode_jpeg, frames_changed, generate_synthetic_iphone_screen, resize_to_width
-from .server import HubController, create_server
-from .telemetry import RunLogger
-from .uitree import UITreeBuilder
-from .voice import perform_web_search
+# Historical CLI imports are kept lazy: asking for help does not import an
+# image codec, open a provider configuration, or select a hardware backend.
+_EXPORTS = {
+    name: module
+    for module, names in {
+        "brain": "OpenAIBrain",
+        "bt_audio": "collect_audio_status enable_bt_pairing ensure_hfp_routing",
+        "config": "Config",
+        "decisions": "LunaDecisionJev",
+        "hid": "MockHID SerialHID discover_serial_port",
+        "loop": "AgentLoop LoopConfig",
+        "screen": "MockScreen UxPlayScreen encode_jpeg frames_changed generate_synthetic_iphone_screen resize_to_width",
+        "server": "HubController create_server",
+        "telemetry": "RunLogger",
+        "uitree": "UITreeBuilder",
+        "voice": "perform_web_search",
+        "daemon_client": "_daemon_base _daemon_request",
+        "cmd_diagnostics": "_cmd_exists _run_quick collect_doctor cmd_doctor _print_status cmd_status "
+                           "_bench_ffmpeg_h264 cmd_bench cmd_tree",
+        "cmd_device": "_build_hid_payload cmd_hid cmd_bt",
+        "cmd_call": "cmd_search cmd_call cmd_call_ctl",
+        "cmd_agent": "_run_via_daemon cmd_run cmd_serve",
+    }.items()
+    for name in names.split()
+}
+__all__ = ["main", "build_parser", *_EXPORTS]
 
-# Keep the original CLI namespace for callers and runtime dependency patches.
-from .daemon_client import _daemon_base, _daemon_request
-from .cmd_diagnostics import (
-    _cmd_exists,
-    _run_quick,
-    collect_doctor,
-    cmd_doctor,
-    _print_status,
-    cmd_status,
-    _bench_ffmpeg_h264,
-    cmd_bench,
-    cmd_tree,
-)
-from .cmd_device import _build_hid_payload, cmd_hid, cmd_bt
-from .cmd_call import cmd_search, cmd_call, cmd_call_ctl
-from .cmd_agent import _run_via_daemon, cmd_run, cmd_serve
 
-__all__ = [
-    "main", "build_parser", "Config", "cmd_doctor", "cmd_status", "cmd_bench", "cmd_tree", "cmd_hid", "cmd_bt",
-    "cmd_search", "cmd_call", "cmd_call_ctl", "cmd_run", "cmd_serve", "collect_doctor",
-    "_daemon_base", "_daemon_request", "_cmd_exists", "_run_quick", "_print_status", "_bench_ffmpeg_h264",
-    "_build_hid_payload", "_run_via_daemon",
-    "OpenAIBrain", "collect_audio_status", "enable_bt_pairing", "ensure_hfp_routing",
-    "LunaDecisionJev", "MockHID", "SerialHID", "discover_serial_port", "AgentLoop", "LoopConfig",
-    "MockScreen", "UxPlayScreen", "encode_jpeg", "frames_changed", "generate_synthetic_iphone_screen", "resize_to_width",
-    "HubController", "create_server", "RunLogger", "UITreeBuilder", "perform_web_search",
-]
+def __getattr__(name: str):
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module("." + _EXPORTS[name], __package__), name)
+    globals()[name] = value
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -170,8 +166,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    cfg = Config.load()
     args = build_parser().parse_args(argv)
+    from .config import Config
+
+    cfg = Config.load()
     if args.cmd == "mcp":
         try:
             from .mcp_server import serve_mcp
@@ -179,29 +177,13 @@ def main(argv: list[str] | None = None) -> int:
             print("MCP SDK unavailable. Install with uv sync --extra mcp.", file=sys.stderr)
             return 2
         return serve_mcp(cfg, args.transport)
-    if args.cmd == "doctor":
-        return cmd_doctor(args, cfg)
-    if args.cmd == "status":
-        return cmd_status(args, cfg)
-    if args.cmd == "bt":
-        return cmd_bt(args, cfg)
-    if args.cmd == "search":
-        return cmd_search(args, cfg)
-    if args.cmd == "call":
-        return cmd_call(args, cfg)
     if args.cmd in {"call-stop", "hangup", "nudge", "dtmf"}:
-        return cmd_call_ctl(args, cfg)
-    if args.cmd == "bench":
-        return cmd_bench(args, cfg)
-    if args.cmd == "tree":
-        return cmd_tree(args, cfg)
-    if args.cmd in {"observe", "tap", "swipe", "type", "key", "home", "back", "clear", "orient"}:
-        return cmd_hid(args, cfg)
-    if args.cmd == "run":
-        return cmd_run(args, cfg)
-    if args.cmd == "serve":
-        return cmd_serve(args, cfg)
-    return 1
+        handler = "cmd_call_ctl"
+    elif args.cmd in {"observe", "tap", "swipe", "type", "key", "home", "back", "clear", "orient"}:
+        handler = "cmd_hid"
+    else:
+        handler = "cmd_" + args.cmd
+    return getattr(sys.modules[__name__], handler)(args, cfg)
 
 
 if __name__ == "__main__":

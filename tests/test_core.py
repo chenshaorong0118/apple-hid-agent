@@ -1157,7 +1157,8 @@ def test_idle_stream_exits_on_disconnect_and_close(tmp_path):
 
 def test_ports_protocol_conformance_and_injection(tmp_path):
     from iphone_hub.hid import HIDBackend, SerialHID
-    from iphone_hub.ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
+    from iphone_hub.audio_pipewire import PipeWireAudioBridge
+    from iphone_hub.ports import AudioBridge, HIDActuator, ScreenSource
     from iphone_hub.screen import ScreenBackend, UxPlayScreen
 
     class MockAudioBridge:

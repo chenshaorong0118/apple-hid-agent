@@ -10,7 +10,7 @@ from iphone_hub import bt_audio as bt
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.hid import MockHID
-from iphone_hub.ports import PipeWireAudioBridge
+from iphone_hub.audio_pipewire import PipeWireAudioBridge
 from iphone_hub.screen import MockScreen
 from iphone_hub.voice import FRAME_BYTES, VoiceCallConfig, VoiceCallSession
 

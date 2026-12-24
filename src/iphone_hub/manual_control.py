@@ -6,7 +6,6 @@ import base64
 import secrets
 import threading
 import time
-import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterator
@@ -15,8 +14,11 @@ import cv2
 import numpy as np
 
 from .action_result import ControlDenied, compound, outcome, perform
+from .control_contract import (
+    GESTURE_MAX_MS, GESTURE_MIN_MS, HOLD_MAX_MS, HOLD_MIN_MS, MAX_FRAME_AGE_S, valid_text,
+)
 from .hid import KEY_MAP
-from .screen import MAX_FRAME_AGE_S, FrameTimeout, LiveJPEG, screen_status, wait_settled_jpeg
+from .screen import FrameTimeout, LiveJPEG, screen_status, wait_settled_jpeg
 
 if TYPE_CHECKING:
     from .controller import HubController
@@ -36,9 +38,6 @@ def migration_required() -> dict[str, Any]:
             "code": "observation_required", "migration": dict(CAPABILITIES)}
 
 
-MAX_TEXT_UNITS = 128
-HOLD_MIN_MS, HOLD_MAX_MS = 10, 1000
-GESTURE_MIN_MS, GESTURE_MAX_MS = 50, 2000
 _MAX_AGE_NS = int(MAX_FRAME_AGE_S * 1e9)
 _TICKET_TTL_NS = CAPABILITIES["ticket_ttl_s"] * 1_000_000_000
 _VISUAL_MAD_THRESHOLD = 12.0
@@ -47,14 +46,6 @@ _MAX_RAW_BYTES = 1400 * 1024  # Includes all pages; leave JSON + base64 overhead
 _LIST_BUDGET_S = 8.0
 _SETTLE_TIMEOUT_S = 1.8
 
-
-
-def valid_text(text: object) -> bool:
-    # type_text maps line breaks to Enter. Reject controls *before* constructing any HID command.
-    return (isinstance(text, str) and 0 < len(text) <= MAX_TEXT_UNITS
-            and not any(unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in text)
-            and len(text.encode("utf-16-le")) <= 2 * MAX_TEXT_UNITS
-            and len(("w:" + text).encode("utf-8")) <= 1024)
 
 
 def _command(payload: dict[str, Any], *, legacy: bool = False) -> tuple[str, tuple]:

@@ -13,9 +13,9 @@ from uuid import uuid4 as uuid4
 
 import websockets
 
-from .audio_pipewire import PipeWireAudioStream
+from .audio_pipewire import PipeWireAudioBridge, PipeWireAudioStream
 from .bt_audio import collect_audio_status, enable_bt_pairing, ensure_hfp_routing, inspect_pipewire_hfp
-from .ports import AudioBridge, AudioStream, PipeWireAudioBridge
+from .ports import AudioBridge, AudioStream
 from .voice_audio import VoiceAudio
 from .voice_dsp import (
     DTMF_FREQS,
