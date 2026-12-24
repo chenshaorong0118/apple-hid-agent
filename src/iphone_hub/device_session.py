@@ -27,7 +27,7 @@ class DeviceLock:
     """OS-owned locks survive a link reset and are released on process exit.
 
     Linux auto-discovery can select any board, so it takes the inventory lock
-    exclusively. Explicit paths share that lock and additionally lock the real
+    exclusively. Resolved explicit paths share that lock and additionally lock the real
     port. On Windows, reserve the single board for the process. Never unlink a
     live lock file: an opener could otherwise lock a different inode.
     """
@@ -36,6 +36,7 @@ class DeviceLock:
         self.port = port
         self.root = root or Path(tempfile.gettempdir() if os.name == "nt" else "/tmp")
         self._fds: list[int] = []
+        self._locked_port: str | None = None
 
     def _lock(self, name: str, *, shared: bool = False) -> None:
         path = self.root / f"apple-hid-agent-{name}.lock"
@@ -52,16 +53,32 @@ class DeviceLock:
         if self._fds:
             return
         try:
-            shared = bool(self.port) and os.name != "nt"
-            self._lock("inventory", shared=shared)
-            if shared:
-                port = os.path.realpath(self.port)
-                self._lock(hashlib.sha256(os.fsencode(port)).hexdigest())
+            # An absent by-id link has no stable lock key until hot-plug.
+            # Hold the entire inventory through that gap, as for discovery.
+            if self.port and os.name != "nt":
+                try:
+                    self._locked_port = os.path.realpath(self.port, strict=True)
+                except FileNotFoundError:
+                    self._locked_port = None
+            self._lock("inventory", shared=self._locked_port is not None)
+            if self._locked_port is not None:
+                self._lock(hashlib.sha256(os.fsencode(self._locked_port)).hexdigest())
         except OSError:
             self.close()
             raise DeviceBusy("Cannot exclusively own the device. Check hub serve and port access.") from None
 
+    def port_for_open(self, port: str) -> str:
+        """Resolve again on reconnect, never following an alias outside our claim."""
+        if not self._fds:
+            raise DeviceBusy("Device claim is closed")
+        if self._locked_port is None:
+            return port
+        if os.path.realpath(port, strict=True) != self._locked_port:
+            raise DeviceBusy("Serial device path changed. Restart the hub to claim it.")
+        return self._locked_port
+
     def close(self) -> None:
+        self._locked_port = None
         while self._fds:
             os.close(self._fds.pop())
 
@@ -110,7 +127,8 @@ class DeviceSession:
                 if self._hub.mock:
                     self.driver = MockHID()
                 else:
-                    driver = SerialHID(port=self._port, baud=self._baud)
+                    assert self._claim is not None
+                    driver = SerialHID(port=self._port, baud=self._baud, port_for_open=self._claim.port_for_open)
                     driver.bind_inhibit(_SerialFence(self.gate))
                     self.driver = driver
             return self.driver

@@ -7,7 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import serial
 
@@ -75,7 +75,11 @@ def _invalid_command(line: str) -> bool:
 class SerialHID:
     """Thread-safe, auto-reconnecting USB CDC client for iHIDCore-Hub ESP32-S3 firmware."""
 
-    def __init__(self, port: str = "", baud: int = 115200, timeout: float = 4.0) -> None:
+    def __init__(
+        self, port: str = "", baud: int = 115200, timeout: float = 4.0, *,
+        port_for_open: Callable[[str], str] | None = None,
+    ) -> None:
+        self._port_for_open = port_for_open
         self._preferred_port = port
         self._baud = baud
         self._timeout = timeout
@@ -104,6 +108,8 @@ class SerialHID:
         resolved = discover_serial_port(self._preferred_port)
         if not resolved:
             raise RuntimeError("No ESP32-S3 serial port found (/dev/serial/by-id/* or /dev/ttyACM*)")
+        if self._port_for_open is not None:
+            resolved = self._port_for_open(resolved)
         self.port = resolved
         if self.ser is not None:
             try:

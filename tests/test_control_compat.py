@@ -219,3 +219,41 @@ def test_detached_call_writer_private_file_can_only_control_its_call(rig, tmp_pa
         finally:
             server.shutdown()
             worker.join(3)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX by-id aliases")
+def test_late_serial_alias_blocks_direct_claim_until_release(tmp_path):
+    alias, port = tmp_path / "by-id", tmp_path / "ttyACM0"
+    hub, direct = DeviceLock(str(alias), tmp_path), DeviceLock(str(port), tmp_path)
+    try:
+        hub.acquire()
+        port.touch()
+        alias.symlink_to(port)
+        with pytest.raises(DeviceBusy):
+            direct.acquire()
+        hub.close()
+        direct.acquire()
+    finally:
+        hub.close()
+        direct.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX by-id aliases")
+def test_reconnect_cannot_follow_alias_to_another_claim(tmp_path):
+    first, second, alias = (tmp_path / item for item in ("ttyACM0", "ttyACM1", "by-id"))
+    first.touch()
+    second.touch()
+    alias.symlink_to(first)
+    hub = HubController(Config(serial_port=str(alias), runs_dir=tmp_path), screen=Mock())
+    hub.device._claim = DeviceLock(str(alias), tmp_path)
+    try:
+        with patch("iphone_hub.hid.serial.Serial") as serial:
+            driver = hub.device.actuator()
+            assert serial.call_args.args[0] == str(first.resolve())
+            alias.unlink()
+            alias.symlink_to(second)
+            with pytest.raises(DeviceBusy):
+                driver._connect()
+            serial.assert_called_once()
+    finally:
+        hub.close()
