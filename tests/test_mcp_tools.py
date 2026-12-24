@@ -106,7 +106,9 @@ def test_bounded_dispatch_only_to_guarded_endpoints():
         ("type", {"text": "🍎" * 64}, {"action": "type"}),
     ]:
         daemon.request.return_value = {**expected, "ok": True, "outcome_unknown": False, "cmd": "never echo this"}
-        assert invoke(Config(), daemon, "phone_" + name, {**IDS, **args}) == ({"ok": True}, None)
+        result, image = invoke(Config(), daemon, "phone_" + name, {**IDS, **args})
+        assert result["ok"] and result["outcome"] == "sent" and not result["outcome_unknown"]
+        assert "cmd" not in result and image is None
         daemon.request.assert_called_with("/api/kvm/input", {**IDS, **args, **expected})
     daemon.request.return_value = {"ok": True, "brief": "never echo this"}
     assert invoke(Config(), daemon, "phone_call_start", {"brief": "voice"}) == ({"ok": True}, None)
@@ -192,7 +194,8 @@ def test_return_screen_is_opt_in_and_observation_failure_cannot_undo_ack():
     ack = {"ok": True, "outcome_unknown": False, "action": "tap", "screen": screen}
     endpoint.request.return_value = ack
     args = {**IDS, "x": 30, "y": 40}
-    assert invoke(cfg, endpoint, "phone_tap", {**args, "return_screen": False}) == ({"ok": True}, None)
+    result, image = invoke(cfg, endpoint, "phone_tap", {**args, "return_screen": False})
+    assert result["ok"] and result["observation"] == "not_attempted" and image is None
     endpoint.request.assert_called_once_with("/api/kvm/input", {**args, "action": "tap", "hold_ms": 45})
     args["return_screen"] = True
     endpoint.request.side_effect = lambda *_: {**ack, "screen": {**screen, "captured_ns": time.time_ns()}}
@@ -203,7 +206,8 @@ def test_return_screen_is_opt_in_and_observation_failure_cannot_undo_ack():
                       {"frame_id": IDS["frame_id"]}, {"control_epoch": "b" * 32}):
         endpoint.request.side_effect = lambda *_: {**ack, "screen": {**screen, "captured_ns": time.time_ns(), **corrupted}}
         result, image = invoke(cfg, endpoint, "phone_tap", args)
-        assert result == {"ok": True, "screen": {"status": "unavailable"}} and image is None
+        assert result["ok"] and result["screen"] == {"status": "unavailable"} and image is None
+        assert result["outcome"] == "sent" and result["observation"] == "unavailable"
     endpoint.request.side_effect = None
     endpoint.request.return_value = {**ack, "outcome_unknown": True}
     endpoint.request.reset_mock()

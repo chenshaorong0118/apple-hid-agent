@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 import cv2
 import numpy as np
 
+from .action_result import ControlDenied, perform
 from .screen import MAX_FRAME_AGE_S, FrameTimeout, LiveJPEG, screen_status, wait_settled_jpeg
 
 if TYPE_CHECKING:
@@ -31,9 +32,6 @@ _MAX_RAW_BYTES = 1400 * 1024  # Includes all pages; leave JSON + base64 overhead
 _LIST_BUDGET_S = 8.0
 _SETTLE_TIMEOUT_S = 1.8
 
-
-class ControlDenied(RuntimeError):
-    """Only fixed, client-safe error strings, never input, serial replies or exceptions."""
 
 
 def valid_text(text: object) -> bool:
@@ -270,7 +268,8 @@ class ManualControl:
                 **({"lease": lease} if lease else {}),
                 "ok": True, "control_epoch": self._epoch, "busy": busy, "ble_connected": ble,
                 "stopped": self.inhibited.is_set(), "abort_inflight": False,
-                "ready": live and ble and not busy and not self.inhibited.is_set(),
+                "needs_observation": self._needs_observation,
+                "ready": live and ble and not busy and not self.inhibited.is_set() and not self._needs_observation,
                 "screen": {"ready": live, "connected": connected, "age_ms": age,
                            "generation": generation if isinstance(generation, str) and generation.isdecimal() else None},
             }
@@ -359,42 +358,14 @@ class ManualControl:
 
     def dispatch(self, hid: HIDActuator, action: str, args: tuple, *, legacy: bool = False) -> dict[str, Any]:
         """Commit a validated action during an active reservation."""
-        if self.inhibited.is_set() or not self._writing:
-            raise ControlDenied("Control stopped; command withheld")
-        if action == "clear":
-            first = self.dispatch(hid, "key", ("cmd+a",), legacy=legacy)
-            if not first["ok"]:
-                return {**first, "action": action}
-            try:
-                second = self.dispatch(hid, "backspace", (), legacy=legacy)
-            except ControlDenied:
-                second = {"ok": False, "outcome_unknown": False, "error": "Control stopped after selection"}
-            if legacy and second["ok"]:
-                second.update(cmd="clear", reply="[OK] clear", rtt_ms=round(first["rtt_ms"] + second["rtt_ms"], 1))
-            return {**second, "action": action, **({} if second["ok"] else {"partial": True})}
-        # Admission is committed at the caller's last check. Stop cannot recall an in-flight write.
-        try:
-            keys = {"enter": "enter", "spotlight": "cmd+space", "backspace": "backspace"}
-            if action in keys:
-                result = hid.key(keys[action])
-            elif action in ("orient", "auto_orient"):
-                result = hid.set_orient(*args)
-            else:
-                result = getattr(hid, "type_text" if action == "type" else action)(*args)
-            unknown = result.outcome_unknown is not False
-            ok = result.ok is True and not unknown
-        except Exception:
-            ok, unknown = False, True
-        reply = {"ok": ok, "action": action, "outcome_unknown": unknown}
-        if legacy and not unknown:
-            # A type command may contain the entire user input, even in a mock reply.
-            reply.update(cmd=action if action == "type" else result.cmd, rtt_ms=result.rtt_ms,
-                         reply=("[OK] type" if ok else "[ERR] type") if action == "type" else result.reply)
-        if unknown:
-            self.mark_unknown()
-            reply["error"] = "Outcome unknown; do not replay. Observe a newer frame"
-        elif not ok:
-            reply["error"] = "HID command rejected; observe again"
+        def guard() -> None:
+            with self._lock:
+                if self.inhibited.is_set() or not self._writing or self._needs_observation:
+                    raise ControlDenied("Control stopped; command withheld")
+
+        reply = perform(hid, action, args, guard=guard, on_unknown=self.mark_unknown)
+        if legacy and not reply["outcome_unknown"]:
+            reply.update(cmd=action, reply=("[OK] " if reply["ok"] else "[ERR] ") + action)
         return reply
 
     def _settled(
@@ -482,7 +453,7 @@ class ManualControl:
                 screen = {"status": "interrupted"}
             except Exception:
                 screen = {"status": "unavailable"}
-            return {**reply, "screen": screen}
+            return {**reply, "observation": screen["status"], "screen": screen}
 
     def read_list(
         self, payload: dict[str, Any], *, cancelled: Callable[[], bool] | None = None,
@@ -501,11 +472,14 @@ class ManualControl:
         frames: list[dict[str, Any]] = []
         seen: list[_Ticket] = []
         sizes: list[int] = []
+        steps: list[dict[str, Any]] = []
         swipes = 0
 
         def finish(reason: str, final: dict[str, Any] | None = None) -> dict[str, Any]:
             return {"ok": final is not None, "reason": reason, "pages": len(frames), "swipes": swipes,
-                    "outcome_unknown": reason == "unknown", "frames": frames, "final": final}
+                    "outcome_unknown": reason == "unknown", "frames": frames, "final": final,
+                    "outcome": steps[-1]["outcome"] if steps else None, "steps": steps,
+                    "observation": "ready" if final is not None else reason, "goal_verification": "unverified"}
 
         with self.reserve(payload["control_epoch"], payload["frame_id"],
                           list_request=True, lease_id=lease_id) as (epoch, initial):
@@ -568,6 +542,7 @@ class ManualControl:
                         return finish("interrupted")
                     after_ns = time.time_ns()
                     ack = self.dispatch(hid, "swipe", swipe)
+                    steps.append(ack)
                     if not ack["ok"]:
                         return finish("unknown" if ack["outcome_unknown"] else "rejected")
                     swipes += 1

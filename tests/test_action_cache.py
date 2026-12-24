@@ -218,6 +218,10 @@ def test_no_second_tap_or_false_hit_without_ack_and_visible_change(tmp_path, fau
     assert result["counters"]["cache_hits"] == 0
     if fault in {"unknown", "raise", "missing"}:
         assert result["status"] == "interrupted"
+        if fault == "missing":
+            assert result["outcome"] == "sent" and result["observation"] == "timeout"
+        else:
+            assert result["outcome_unknown"] and result["outcome"] == "outcome_unknown"
     else:
         assert task.brain.decide.call_args.kwargs["use_planner"]
 

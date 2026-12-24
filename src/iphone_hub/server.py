@@ -27,7 +27,7 @@ from .controller import (
     inspect_pipewire_hfp,
 )
 from .device_memory import DeviceMemory
-from .manual_control import ControlDenied
+from .action_result import ControlDenied, outcome
 from .settings_store import SettingsStore
 from .web_ui import WEB_UI_HTML
 
@@ -279,7 +279,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                     self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
                     return
             except ControlDenied as exc:
-                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.CONFLICT)
+                self._send_json(outcome("input", "rejected", str(exc)), HTTPStatus.CONFLICT)
                 return
             except (ValueError, RecursionError):
                 self._send_json({"ok": False, "error": "Invalid KVM request"}, HTTPStatus.BAD_REQUEST)

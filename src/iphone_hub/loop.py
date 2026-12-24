@@ -68,10 +68,13 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
         jev: LunaDecisionJev | GeminiDecisionJev | JevOfficialDecisionClient | None = None,
         stop_event: threading.Event | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        on_unknown: Callable[[], None] | None = None,
         confirm_fn: Callable[[ParsedAction, str], bool] | None = None,
     ) -> None:
         self.screen = screen
         self.hid = hid
+        self._on_unknown = on_unknown or (lambda: None)
+        self._writes: list[dict[str, Any]] = []
         self.brain = brain
         self.tree_builder = tree_builder
         self.logger = logger
@@ -201,7 +204,8 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     frame, tree = self._get_frame_and_tree(fresh=refresh)
                     refresh = False
                     require_live_screen(self.screen, self._generation)
-                    self._sync_orientation(frame)
+                    if self._sync_orientation(frame):
+                        frame, tree = self._get_frame_and_tree(fresh=True)
                 if self.cfg.use_ocr:
                     self._save_before(frame, tree, step_idx)
 
@@ -421,7 +425,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                             batch_count += 1
                     self.logger.counters["actions"] += 1
                     history.append(f"Step {step_idx}: {desc} ({'ok' if ok else 'err'})")
-                    self._emit("action", step=step_idx, desc=desc, ok=ok)
+                    self._emit("action", step=step_idx, desc="type" if act.kind == "type" else desc, ok=ok)
                     if not ok:
                         self.cache.gap()
                         pending = ()
@@ -441,6 +445,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     first_ack, started, step_idx, history, settled, first_after, reply.sent_jpeg,
                 )
 
+                self._observed("ready")
                 if changed:
                     consecutive_no_change = 0
                     same_still_count = 0
@@ -473,6 +478,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                 if not pending and not refresh:
                     self._start_prep(after)
         except (ScreenUnavailable, FrameTimeout) as exc:
+            self._observed("timeout" if isinstance(exc, FrameTimeout) else "interrupted")
             status = "cancelled" if self._is_stopped() else "interrupted"
             final_answer = str(exc)
         except Exception as exc:
@@ -488,6 +494,7 @@ class AgentLoop(LoopActions, LoopCache, LoopDecisions):
                     self.brain.close()
                 except Exception:
                     self.logger.log("vision_close_failed")
+            self.logger.writes = self._writes
             summary = self.logger.finalize(status=status, answer=final_answer)
             self._emit("finished", status=status, answer=final_answer, summary=summary)
         return summary

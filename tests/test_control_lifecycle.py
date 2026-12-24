@@ -2,11 +2,12 @@
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
 
+from iphone_hub.brain import BrainReply, parse_do_line
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.hid import HIDResult, MockHID, SerialHID
@@ -159,6 +160,8 @@ def test_clear_stops_between_keys(hub, legacy):
     with patch.object(hub._hid, "key", key):
         result = hub.execute_hid({"action": "clear"}) if legacy else hub.manual.execute(command(hub, "clear"))
     assert not result["ok"] and result["partial"] and not result["outcome_unknown"]
+    assert [step["outcome"] for step in result["steps"]] == ["sent", "rejected"]
+    assert result["outcome"] == "partial"
     assert hub._hid.history == ["key cmd+a"]
 
 
@@ -166,6 +169,7 @@ def test_legacy_enter_exception_is_partial_unknown_and_redacted(hub):
     with patch.object(hub._hid, "key", side_effect=TimeoutError("private")) as enter:
         result = hub.execute_hid({"action": "type", "text": "private", "enter": True})
     assert not result["ok"] and result["partial"] and result["outcome_unknown"]
+    assert [step["outcome"] for step in result["steps"]] == ["sent", "outcome_unknown"]
     assert "private" not in str(result)
     enter.assert_called_once_with("enter")
     assert not hub.execute_hid({"action": "home"})["ok"]
@@ -186,3 +190,30 @@ def test_old_route_cannot_hide_unknown_or_reuse_previous_frame(hub):
         tap.assert_called_once()
     assert not hub._hid.history
     assert hub.manual.execute(command(hub))["ok"]
+
+
+@pytest.mark.parametrize("method", ["tap", "set_orient"])
+def test_run_transport_failure_fences_manual_and_legacy_entry_points(hub, method):
+    brain = Mock(grid_ms=0, early=False)
+    brain.decide.return_value = BrainReply("offline", "", "", None, [parse_do_line("tap 80 300")], 1)
+    hub.cfg.auto_orient = True
+    hub._hid.orient = int(method == "set_orient")
+    previous = command(hub)
+    stamp = hub._screen.live_jpeg()
+    with patch("iphone_hub.controller.make_backends", return_value=(brain, None, False)), \
+            patch.object(hub._screen, "live_jpeg", return_value=stamp), \
+            patch.object(hub._hid, method, side_effect=TimeoutError("sensitive")) as send:
+        assert hub.start_run("offline", use_jev=False, safety_confirm=False)["ok"]
+        hub._job_thread.join(5)
+        result = hub._job_state["summary"]
+        assert result["status"] == "interrupted" and result["outcome_unknown"]
+        assert result["outcome"] == "outcome_unknown" and "sensitive" not in str(result)
+        send.assert_called_once()
+        assert not hub.start_run("offline")["ok"]
+        assert not hub.execute_hid({"action": "home", "control_epoch": hub.manual.epoch})["ok"]
+        with pytest.raises(ControlDenied):
+            hub.manual.execute(previous)
+        with pytest.raises(ControlDenied):
+            hub.manual.frame()
+    assert hub.manual.execute(command(hub))["ok"]
+    assert hub._hid.history == ["key enter"]

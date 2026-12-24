@@ -141,15 +141,7 @@ class LoopCache:
         if (self._is_stopped() or getattr(self.screen, "observed_generation", before.generation) != before.generation
                 or not 0 <= sent_ns - before.mtime_ns <= loop.MAX_FRAME_AGE_S * 1e9):
             raise loop.ScreenUnavailable("Tap observation retired")
-        try:
-            result = self.hid.tap(observed.target.x, observed.target.y)
-            if result.outcome_unknown is not False or type(result.ok) is not bool:
-                raise ValueError
-        except Exception as exc:
-            # The phone may have acted. Never replay or enter the model on an old frame.
-            raise loop.ScreenUnavailable("Tap outcome unknown; do not retry") from exc
-        self.logger.record_stage("hid_act", result.rtt_ms, cmd=result.cmd, ok=result.ok)
-        return result.ok, sent_ns
+        return self._write("tap", (observed.target.x, observed.target.y), before), sent_ns
 
     def _settled_action(self, before: LiveJPEG, sent_ns: int) -> LiveJPEG:
         from . import loop

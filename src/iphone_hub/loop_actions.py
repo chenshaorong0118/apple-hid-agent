@@ -7,8 +7,9 @@ import time
 
 import cv2
 
+from .action_result import ControlDenied, perform
 from .brain import ParsedAction
-from .screen import Frame
+from .screen import Frame, LiveJPEG, ScreenUnavailable
 from .uitree import UITree
 
 
@@ -83,10 +84,10 @@ class LoopActions:
         if self._is_stopped():
             raise loop.ScreenUnavailable("Stopped by user")
 
-    def _sync_orientation(self, frame: Frame) -> None:
+    def _sync_orientation(self, frame: Frame) -> bool:
         """Auto-match ESP32-S3 touch orientation (0 portrait vs landscape_orient) to live AirPlay aspect ratio."""
         if not self.cfg.auto_orient:
-            return
+            return False
         h, w = frame.bgr.shape[:2]
         want_landscape = w > h
         if self._known_orient is None:
@@ -94,27 +95,21 @@ class LoopActions:
                 info = self.hid.status_info()
                 self._known_orient = info.get("orient")
             except Exception:
-                return
+                return False
         if self._known_orient is None:
-            return
+            return False
         is_landscape = self._known_orient in (1, 2)
-        if want_landscape and not is_landscape:
-            target = int(self.cfg.landscape_orient) % 4
-            if target not in (1, 2):
-                target = 1
-            self._check_input(frame)
-            res = self.hid.set_orient(target)
-            if res.ok:
-                self._known_orient = target
-                self.logger.log("auto_orient", frame_w=w, frame_h=h, orient=target)
-                self._emit("auto_orient", frame_w=w, frame_h=h, orient=target)
-        elif not want_landscape and is_landscape:
-            self._check_input(frame)
-            res = self.hid.set_orient(0)
-            if res.ok:
-                self._known_orient = 0
-                self.logger.log("auto_orient", frame_w=w, frame_h=h, orient=0)
-                self._emit("auto_orient", frame_w=w, frame_h=h, orient=0)
+        if want_landscape == is_landscape:
+            return False
+        landscape = int(self.cfg.landscape_orient) % 4
+        target = (landscape if landscape in (1, 2) else 1) if want_landscape else 0
+        self._check_input(frame)
+        if not self._write("orient", (target,), frame):
+            raise ScreenUnavailable("HID orientation rejected")
+        self._known_orient = target
+        self.logger.log("auto_orient", frame_w=w, frame_h=h, orient=target)
+        self._emit("auto_orient", frame_w=w, frame_h=h, orient=target)
+        return True
 
     def _resolve_target(self, act: ParsedAction, tree: UITree) -> tuple[tuple[int, int] | None, str, str | None]:
         if act.kind == "tap_id":
@@ -172,34 +167,21 @@ class LoopActions:
                                          target_width=self.cfg.screen_width, after_ns=after_ns)
         return self.screen.wait_settled(timeout_s=self.cfg.settle_timeout_s)
 
-    def _open_app(self, app_name: str) -> tuple[bool, str]:
+    def _open_app(self, app_name: str, frame: Frame | None = None) -> tuple[bool, str]:
         """Code-driven Spotlight app launcher adapted from esp32-iphone-agent AppOpener.swift."""
         t0 = time.perf_counter()
         pause = self.cfg.open_pause_s
-        self._check_input()
-        r_home = self.hid.home()
-        self._record_hid(r_home, "home")
-        if not r_home.ok:
+        frame = frame or self.screen.grab(target_width=self.cfg.screen_width)
+        self._check_input(frame)
+        if not self._write("home", (), frame):
             return False, f"open {app_name} -> home failed"
-        if self.cfg.fast_settle:
-            self._settle()
-        elif pause > 0:
-            time.sleep(pause)
-        self._check_input()
+        frame = self._after_shortcut(pause)
         sent = time.time_ns()
-        r_spot = self.hid.key("cmd+space")
-        self._record_hid(r_spot, "key cmd+space")
-        if not r_spot.ok:
+        if not self._write("key", ("cmd+space",), frame):
             return False, f"open {app_name} -> Spotlight shortcut failed"
-        if self.cfg.fast_settle:
-            self._settle(sent)
-        elif pause > 0:
-            time.sleep(pause)
-        self._check_input()
+        frame = self._after_shortcut(pause, sent)
         sent = time.time_ns()
-        r_type = self.hid.type_text(app_name)
-        self._record_hid(r_type, "type")
-        if not r_type.ok:
+        if not self._write("type", (app_name,), frame):
             return False, f"open {app_name} -> type failed"
         if self.cfg.fast_settle:
             spot_frame = self._settle(sent)
@@ -217,9 +199,7 @@ class LoopActions:
             return False, f"open {app_name}: no unique Top Hit. Check the app's display language."
         elem = hits[0]
         self._check_input(spot_frame, threshold=8)
-        result = self.hid.tap(elem.cx, elem.cy)
-        self._record_hid(result, "tap")
-        if not result.ok:
+        if not self._write("tap", (elem.cx, elem.cy), spot_frame):
             return False, f"open {app_name}: tap failed"
         tapped_info = f"tapped #{elem.id} at {elem.cx} {elem.cy}"
         if not self.cfg.fast_settle and pause > 0:
@@ -242,9 +222,7 @@ class LoopActions:
             if self._is_stopped():
                 return False, f'find "{target}" -> cancelled'
             self._check_input(prev_frame)
-            result = self.hid.swipe(500, 720, 500, 320)
-            self._record_hid(result, "swipe")
-            if not result.ok:
+            if not self._write("swipe", (500, 720, 500, 320), prev_frame):
                 return False, f'find "{target}" -> swipe failed'
             after = self.screen.wait_settled(timeout_s=self.cfg.settle_timeout_s)
             tree = self.tree_builder.build(after.bgr)
@@ -258,20 +236,46 @@ class LoopActions:
                 return True, f'find "{target}" -> reached end of list, not found'
         return True, f'find "{target}" -> not found after 5 scrolls'
 
-    def _record_hid(self, result, cmd):
-        from .screen import ScreenUnavailable
+    def _after_shortcut(self, pause: float, sent: int = 0) -> Frame:
+        if self.cfg.fast_settle:
+            frame = self._settle(sent)
+        else:
+            if pause > 0:
+                time.sleep(pause)
+            frame = self.screen.grab(target_width=self.cfg.screen_width)
+        self._check_input(frame)
+        self._observed("ready")
+        return frame
 
-        unknown = getattr(result, "outcome_unknown", False) is True
-        self.logger.record_stage("hid_act", result.rtt_ms, cmd=cmd, ok=result.ok and not unknown)
-        if unknown:
+    def _observed(self, status: str) -> None:
+        if self._writes and self._writes[-1]["ok"] and self._writes[-1]["observation"] == "not_attempted":
+            self._writes[-1]["observation"] = status
+
+    def _write(self, action: str, args: tuple, source: Frame | LiveJPEG) -> bool:
+        def guard() -> None:
+            if self._is_stopped():
+                raise ControlDenied("Stopped by user")
+
+        try:
+            result = perform(self.hid, action, args, guard=guard, on_unknown=self._on_unknown)
+        except ControlDenied as exc:
+            raise ScreenUnavailable(str(exc)) from None
+        self._writes.append(result)
+        self.logger.record_stage("hid_act", result.get("rtt_ms", 0), action=action, ok=result["ok"],
+                                 outcome=result["outcome"])
+        self._emit("write", **result)
+        if result["outcome_unknown"]:
             raise ScreenUnavailable("HID outcome unknown; no replay")
+        if result.get("partial"):
+            raise ScreenUnavailable("HID action partially sent; no replay")
+        return result["ok"]
 
     def _execute_one(self, act: ParsedAction, tree: UITree, frame: Frame) -> tuple[bool, str, str]:
         """Returns (ok, summary_text, tapped_label)."""
         from . import loop
 
         if act.kind == "open":
-            ok, desc = self._open_app(str(act.args["app"]))
+            ok, desc = self._open_app(str(act.args["app"]), frame)
             return ok, desc, ""
 
         if act.kind == "find":
@@ -288,58 +292,27 @@ class LoopActions:
                     return False, f"{act.raw} -> blocked by safety_confirm", ""
             self._check_input(frame)
             self._tap_sent_ns = time.time_ns()
-            res = self.hid.tap(spot[0], spot[1])
-            self._record_hid(res, res.cmd)
-            if act.kind == "tap_twice" and res.ok:
+            ok = self._write("tap", spot, frame)
+            if act.kind == "tap_twice" and ok:
                 time.sleep(0.12)
                 self._check_input(frame)
-                res = self.hid.tap(spot[0], spot[1])
-                self._record_hid(res, res.cmd)
-            return res.ok, f"tap {spot[0]} {spot[1]} ({label or 'coord'})", label
+                second = self.screen.grab(target_width=frame.bgr.shape[1])
+                if frame.bgr.shape != second.bgr.shape or loop.frames_changed(frame.bgr, second.bgr, threshold=12)[0]:
+                    raise loop.PageChanged("Screen changed after first tap")
+                ok = self._write("tap", spot, second)
+            return ok, f"tap {spot[0]} {spot[1]} ({label or 'coord'})", label
 
-        if act.kind == "hold":
-            res = self.hid.hold(int(act.args["x"]), int(act.args["y"]), int(act.args["ms"]))
-            self._record_hid(res, res.cmd)
-            return res.ok, act.raw, ""
-
-        if act.kind == "swipe":
-            res = self.hid.swipe(
-                int(act.args["x1"]), int(act.args["y1"]), int(act.args["x2"]), int(act.args["y2"])
-            )
-            self._record_hid(res, res.cmd)
-            return res.ok, act.raw, ""
-
-        if act.kind == "pinch":
-            res = self.hid.pinch(
-                int(act.args["cx"]), int(act.args["cy"]), int(act.args["r1"]), int(act.args["r2"])
-            )
-            self._record_hid(res, res.cmd)
-            return res.ok, act.raw, ""
-
+        fields = {"hold": ("x", "y", "ms"), "swipe": ("x1", "y1", "x2", "y2"),
+                  "pinch": ("cx", "cy", "r1", "r2")}
+        if act.kind in fields:
+            args = tuple(int(act.args[k]) for k in fields[act.kind])
+            return self._write(act.kind, args, frame), act.raw, ""
         if act.kind == "type":
-            res = self.hid.type_text(str(act.args["text"]))
-            self._record_hid(res, "type")
-            return res.ok, f'type "{act.args["text"]}"', ""
-
-        if act.kind == "clear":
-            res = self.hid.clear()
-            self._record_hid(res, "clear")
-            return res.ok, "clear", ""
-
+            return self._write("type", (str(act.args["text"]),), frame), "type", ""
         if act.kind == "key":
-            res = self.hid.key(str(act.args["combo"]))
-            self._record_hid(res, res.cmd)
-            return res.ok, act.raw, ""
-
-        if act.kind == "home":
-            res = self.hid.home()
-            self._record_hid(res, "home")
-            return res.ok, "home", ""
-
-        if act.kind == "back":
-            res = self.hid.back()
-            self._record_hid(res, "back")
-            return res.ok, "back", ""
+            return self._write("key", (str(act.args["combo"]),), frame), act.raw, ""
+        if act.kind in {"clear", "home", "back"}:
+            return self._write(act.kind, (), frame), act.kind, ""
 
         if act.kind == "wait":
             secs = float(act.args["seconds"])

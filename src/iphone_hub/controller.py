@@ -23,6 +23,7 @@ from .controller_call import ControllerCall, _voice_write as _voice_write
 from .decisions import LunaDecisionJev
 from .hid import MockHID, SerialHID
 from .loop import AgentLoop, LoopConfig
+from .action_result import compound, outcome
 from .manual_control import ControlDenied, ManualControl, valid_text
 from .ports import AudioBridge, HIDActuator, PipeWireAudioBridge, ScreenSource
 from .screen import (
@@ -155,6 +156,7 @@ class HubController(ControllerCall):
         with self._job_lock:
             lease = self.lease.status_locked()
             stopped = self.manual.inhibited.is_set()
+            needs_observation = self.manual._needs_observation
             epoch = self.manual._epoch
             if run_id is None or run_id == self._job_state["run_id"]:
                 run = self._run_snapshot_locked()
@@ -181,7 +183,8 @@ class HubController(ControllerCall):
             "screen": screen_st,
             "control_epoch": epoch, "stopped": stopped, "abort_inflight": False,
             "hid": hid_st,
-            "ready": bool(not stopped and screen_st.get("airplay_connected") is True
+            "needs_observation": needs_observation,
+            "ready": bool(not stopped and not needs_observation and screen_st.get("airplay_connected") is True
                           and screen_st.get("has_frame") is True and hid_st.get("ble_connected")),
             "models": {
                 **model_status(self.cfg),
@@ -272,10 +275,8 @@ class HubController(ControllerCall):
                 raise ControlDenied("Control stopped")
             enter = self.manual.dispatch(hid, "enter", (), legacy=True)
         except (ScreenUnavailable, ControlDenied):
-            return {"ok": False, "partial": True, "outcome_unknown": False, "error": "Text sent; Enter withheld"}
-        if not enter["ok"]:
-            return {**enter, "partial": True}
-        return {**reply, "cmd": "type + enter", "rtt_ms": round(reply["rtt_ms"] + enter["rtt_ms"], 1)}
+            enter = outcome("enter", "rejected", "Text sent; Enter withheld")
+        return {**compound("type", reply, enter), "cmd": "type + enter"}
 
     def start_run(
         self,
@@ -352,6 +353,7 @@ class HubController(ControllerCall):
                 )
 
                 loop = AgentLoop(
+                    on_unknown=self.manual.mark_unknown,
                     screen=self._screen,
                     hid=hid,
                     brain=use_brain,

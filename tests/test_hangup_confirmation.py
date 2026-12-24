@@ -149,6 +149,9 @@ def test_uncertain_hid_ack_is_never_verified_or_replayed(rig):
     assert not result["ok"] and result["hung_up"] is None
     hub._hid.tap.assert_called_once()
     assert hub.audio.inspect_hfp.call_count == 2
+    assert result["outcome"] == "outcome_unknown" and result["goal_verification"] == "unverified"
+    assert hub.manual._needs_observation
+    assert not hub.execute_hid({"action": "home", "control_epoch": hub.manual.epoch})["ok"]
 
 
 @pytest.mark.parametrize("target", ["red", "label"])

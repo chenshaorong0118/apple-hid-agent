@@ -6,6 +6,7 @@ import threading
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable
 
+from .action_result import outcome
 from .voice import VoiceCallSession
 
 if TYPE_CHECKING:
@@ -310,9 +311,17 @@ class ControllerCall:
 
         try:
             with self.manual.reserve(epoch) as (current, _):
-                return self._hangup(force, current, owner)
+                result = self._hangup(force, current, owner)
         except controller.ControlDenied as exc:
-            return {"ok": False, "hung_up": None, "error": str(exc), "attempts": []}
+            result = {"ok": False, "hung_up": None, "error": str(exc), "attempts": []}
+        steps = result["attempts"]
+        confirmed = result.get("hung_up") is True or result.get("already_ended") is True
+        last = steps[-1] if steps else outcome("tap", "rejected")
+        return {**result, "outcome": None if confirmed and not steps else last["outcome"],
+                "outcome_unknown": last["outcome_unknown"],
+                "observation": ("ready" if result.get("hung_up") is not None else
+                                "unavailable" if steps and last["ok"] else "not_attempted"),
+                "goal_verification": "verified" if confirmed else "unverified"}
 
     def _hangup(self, force: bool, epoch: str, owner: VoiceCallSession | None) -> dict[str, Any]:
         """
@@ -369,8 +378,8 @@ class ControllerCall:
         attempts: list[dict[str, Any]] = []
         try:
             hid = self._get_hid()
-        except Exception as exc:
-            return {"ok": False, "error": f"HID unavailable for hangup tap: {exc}", "attempts": attempts}
+        except Exception:
+            return {"ok": False, "error": "HID unavailable for hangup tap", "attempts": attempts}
 
         def _visual_release(after_ns: int, deadline: float) -> bool | None:
             # The phone may redraw before the HID ACK arrives. Only after success,
@@ -466,16 +475,10 @@ class ControllerCall:
                 return _stop(str(exc))
             if not _current():
                 return _stop("Control stopped or call replaced; tap withheld")
-            try:
-                after_ns = max(int(controller.time.time_ns()), int(current.captured_at * 1e9))
-                res = hid.tap(*spot)
-            except Exception:
-                self.manual.mark_unknown()
-                return _stop("Hangup tap not confirmed; no further taps")
-            attempts.append({"stage": stage, "spot": spot, "ok": res.ok, "reply": res.reply})
-            if res.ok is not True or res.outcome_unknown is not False:
-                if res.outcome_unknown is not False:
-                    self.manual.mark_unknown()
+            after_ns = max(int(controller.time.time_ns()), int(current.captured_at * 1e9))
+            res = self.manual.dispatch(hid, "tap", spot)
+            attempts.append({"stage": stage, "spot": spot, **res})
+            if not res["ok"]:
                 return _stop("Hangup tap not confirmed; no further taps")
             ended = _wait_hangup(after_ns)
             if ended is None or not _current():
@@ -485,9 +488,7 @@ class ControllerCall:
         result = None
         red_spot = controller._dependency("find_red_hangup_button")(frame.bgr)
         if red_spot is not None:
-            result = _tap("red_button", red_spot)
-            if result["hung_up"] is not False:
-                return result
+            return _tap("red_button", red_spot)
 
         try:
             tree = self._get_tree_builder().build(frame.bgr)

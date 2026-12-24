@@ -133,7 +133,7 @@ def test_web_kvm_without_model_key(hub):
         status, _, data = request("/api/kvm/status")
         assert status == 200 and data["ready"] and data["ble_connected"]
         assert set(data) == {"ok", "screen", "busy", "ready", "ble_connected", "control_epoch",
-                             "stopped", "abort_inflight"}
+                             "stopped", "abort_inflight", "needs_observation"}
         assert data["stopped"] is False and data["abort_inflight"] is False
         assert set(data["screen"]) == {"ready", "connected", "age_ms", "generation"}
         for action in [
@@ -148,7 +148,9 @@ def test_web_kvm_without_model_key(hub):
             assert jpeg_dimensions(raw) == (int(headers["X-Frame-Width"]), int(headers["X-Frame-Height"]))
             assert 0 <= int(headers["X-Frame-Age-Ms"]) <= 3000 and headers["X-Frame-Generation"] == "0"
             status, _, result = request("/api/kvm/input", {**action, **ticket(headers)})
-            assert status == 200 and result == {"ok": True, "action": action["action"], "outcome_unknown": False}
+            assert status == 200 and result["ok"] and result["action"] == action["action"]
+            assert result["outcome"] == "sent" and not result["outcome_unknown"]
+            assert result["goal_verification"] == "unverified" and "cmd" not in result
         hub._screen._full.fill(0)
         assert request("/api/kvm/frame")[0] == 409
         assert request("/api/kvm/input", dict(action="home", control_epoch=data["control_epoch"]))[2]["ok"]

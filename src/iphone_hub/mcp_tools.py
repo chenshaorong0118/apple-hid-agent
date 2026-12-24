@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .action_result import outcome
 from .config import Config
 from .daemon_client import MCPDaemon
 from .manual_control import (
@@ -262,28 +263,29 @@ def _action(daemon: MCPDaemon, name: str, args: Home) -> tuple[dict, bytes | Non
     requested_ns = time.time_ns()
     data = daemon.request("/api/kvm/input", {"action": _ACTIONS[name], **payload})
     if data.get("ok") is False and data.get("outcome_unknown") is False:
-        refused = {"ok": False, "error": "Daemon refused request; check status and prerequisites."}
+        refused = outcome(_ACTIONS[name], "rejected", "Daemon refused request; check status and prerequisites.")
         if args.return_screen:
             refused["screen"] = {"status": "not_attempted"}
         return refused, None
     if (data.get("ok") is not True or data.get("action") != _ACTIONS[name]
             or data.get("outcome_unknown") is not False):
         raise ValueError("Unconfirmed device action")
+    sent = outcome(_ACTIONS[name], "sent")
     if not args.return_screen:
-        return {"ok": True}, None
+        return sent, None
     # A separate observation failure cannot undo a confirmed action.
     try:
         screen = data["screen"]
         if screen["status"] in ("timeout", "interrupted", "byte_limit", "unavailable"):
-            return {"ok": True, "screen": {"status": screen["status"]}}, None
+            return {**sent, "observation": screen["status"], "screen": {"status": screen["status"]}}, None
         if screen["status"] == "ready":
             info, jpeg = _picture(screen)
             if info.captured_ns <= requested_ns:
                 raise ValueError("Old action observation")
-            return {"ok": True, "screen": {"status": "ready", **_live_ticket(screen, info, args)}}, jpeg
+            return {**sent, "observation": "ready", "screen": {"status": "ready", **_live_ticket(screen, info, args)}}, jpeg
     except (ValueError, KeyError, TypeError, AttributeError):
         pass
-    return {"ok": True, "screen": {"status": "unavailable"}}, None
+    return {**sent, "observation": "unavailable", "screen": {"status": "unavailable"}}, None
 
 
 def _read_list(daemon: MCPDaemon, args: ReadList) -> tuple[dict, list[bytes] | None]:
@@ -417,6 +419,12 @@ def _mutate(daemon: MCPDaemon, name: str, args: dict) -> dict:
         hung = nested.get("hung_up")
         if type(hung) is not bool or (hung and not (data.get("ok") is True and nested.get("ok") is True)):
             hung = None
+        state = nested.get("outcome")
+        if state in ("sent", "rejected", "outcome_unknown"):
+            return {"ok": hung is True, "hung_up": hung, "outcome": state,
+                    "outcome_unknown": state == "outcome_unknown",
+                    "observation": "ready" if hung is not None else "unavailable",
+                    "goal_verification": "verified" if hung else "unverified"}
         return {"ok": hung is True, "hung_up": hung, "outcome_unknown": hung is None}
     else:
         raise ValueError("Unknown action")
@@ -481,7 +489,7 @@ def invoke(cfg: Config, daemon: MCPDaemon, name: str, arguments: dict) -> tuple[
     except Exception:
         if name in _READS:
             return {"ok": False, "error": "No valid live data. Check hub serve and daemon authorization."}, None
-        result = {"ok": False, "outcome_unknown": True, "error": "Outcome uncertain. Do not replay."}
+        result = outcome(_ACTIONS.get(name, name), "outcome_unknown", "Outcome uncertain. Do not replay.")
         if name == "phone_call_hangup":
             result["hung_up"] = None
         if name in _ACTIONS and args.return_screen:
