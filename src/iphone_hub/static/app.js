@@ -99,6 +99,7 @@ function retirePreview(reason) {
 const byId = id => document.getElementById(id);
 const consoleText = byId('type-input');
 const kvmToggle = byId('kvm-toggle'), kvmHome = byId('kvm-home');
+const operatorBox = byId('kvm-operator'), operatorKey = byId('kvm-secret'), rearm = byId('kvm-rearm');
 const kvmSend = byId('kvm-send'), kvmText = byId('kvm-text'), kvmNote = byId('kvm-note');
 const validToken = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 let kvm = {console:true, revision:0}, framePending = false, composing = false, statusExpiry;
@@ -121,6 +122,8 @@ function switchKvm(next, reason) {
   clearTimeout(statusExpiry);
   retirePreview(reason);
   kvm = next;
+  operatorBox.hidden = true;
+  operatorKey.value = '';
   composing = false;
   kvmText.value = consoleText.value = '';
   kvmNote.textContent = kvm.paused ? reason : '点按或拖拽画面进行操作。';
@@ -139,7 +142,7 @@ function switchKvm(next, reason) {
 }
 
 kvmToggle.addEventListener('click', () => {
-  if (kvmToggle.disabled) return;
+  if (kvmToggle.disabled || kvm.latched) return;
   switchKvm({console:!kvm.console && !kvm.paused, revision:0}, '等待有效画面…');
   pollStatus();
 });
@@ -148,13 +151,42 @@ function pauseKvm(reason) {
   switchKvm({paused: true, revision: 0}, reason);
 }
 
+function showStopped(epoch) {
+  if (!validToken(epoch)) return;
+  if (!kvm.latched || kvm.epoch !== epoch) {
+    switchKvm({paused:true, latched:true, epoch, revision:0}, '已急停，输入已锁定。停止 AI 不会挂断电话。');
+    kvmToggle.disabled = true;
+    operatorBox.hidden = false;
+    rearm.disabled = false;
+  }
+}
+
+rearm.addEventListener('click', async () => {
+  const s = kvm;
+  if (!s.latched || rearm.disabled || !operatorKey.value) return;
+  rearm.disabled = true;
+  const payload = {control_epoch:s.epoch, operator_token:operatorKey.value};
+  operatorKey.value = '';
+  try {
+    const d = await postKvm('rearm', payload);
+    if (kvm !== s) return;
+    if (!d.ok || d.stopped !== false || !validToken(d.control_epoch) || d.control_epoch === s.epoch) throw Error();
+    switchKvm({console:false, revision:0, epoch:d.control_epoch}, '');
+    await pollStatus();
+  } catch {
+    if (kvm === s) kvmNote.textContent = '未确认恢复。请检查本机密钥、停止状态和未结束的任务。';
+  } finally {
+    if (kvm === s) rearm.disabled = false;
+  }
+});
+
 function canObserve() {
-  return !kvm.paused && !kvm.writing && !document.hidden &&
+  return (!kvm.paused || kvm.latched) && !kvm.writing && !document.hidden &&
     validToken(kvm.epoch) && performance.now() < kvm.bleUntil;
 }
 
 function canHome() {
-  return !readOnly && canObserve();
+  return !kvm.paused && !readOnly && canObserve();
 }
 
 function canInput(frame) {
@@ -171,7 +203,7 @@ function inside(ev, r) {
 
 function clearKvmStatus(reason) {
   downInfo = null;
-  if (kvm.paused) return;
+  if (kvm.paused && !kvm.latched) return;
   clearTimeout(statusExpiry);
   byId('b-ble').textContent = 'BLE HID: —';
   byId('b-ble').className = 'badge';
@@ -189,7 +221,7 @@ document.addEventListener?.('visibilitychange', () => {
 
 async function pollKvmStatus() {
   const s = kvm;
-  if (s.paused || s.polling || s.writing || document.hidden) return;
+  if ((s.paused && !s.latched) || s.polling || s.writing || document.hidden) return;
   const started = performance.now(), revision = s.revision;
   s.polling = true;
   try {
@@ -208,6 +240,17 @@ async function pollKvmStatus() {
 
 function updateControlStatus(d, ap, started) {
   const s = kvm;
+  if (d.stopped === true) {
+    showStopped(d.control_epoch);
+    const stopped = kvm;
+    stopped.bleUntil = started + 3000;
+    stopped.ready = ap?.ready === true && ap.connected === true && !d.busy;
+    stopped.generation = ap?.generation;
+    if (stopped.ready) pollKvmFrame();
+    else retirePreview('已急停，等待可用画面');
+    return;
+  }
+  if (s.latched) return pauseKvm('急停状态已变更，请确认后恢复手动 KVM');
   if (s.epoch && s.epoch !== d.control_epoch) return pauseKvm('控制会话已变更，请确认后恢复');
   clearTimeout(statusExpiry);
   statusExpiry = setTimeout(() => clearKvmStatus('状态已过期'), started + 3000 - performance.now());
@@ -273,7 +316,7 @@ async function pollKvmFrame() {
     offline.style.display = 'none';
     bAp.textContent = 'AirPlay: ' + width + '×' + height;
     bAp.className = 'badge ok';
-    kvmSend.disabled = readOnly;
+    kvmSend.disabled = readOnly || !!s.paused;
     gestureUntil = deadline;
     previewExpiry = setTimeout(() => {
       if (img === node) retirePreview('画面已过期');
@@ -316,6 +359,11 @@ async function requestEmergencyStop() {
   try {
     const d = await postKvm('stop', {});
     confirmed = d.ok && validToken(d.control_epoch);
+    if (kvm === paused && confirmed && d.stopped === true) {
+      showLease(null);
+      showStopped(d.control_epoch);
+      return;
+    }
   } catch {}
   if (kvm === paused) {
     if (confirmed) showLease(null);
@@ -623,7 +671,7 @@ async function pollStatus() {
         clearKvmStatus('状态已过期');
       } else {
         updateControlStatus({
-          control_epoch:d.control_epoch, ready:d.ready, busy:!!d.job?.running,
+          control_epoch:d.control_epoch, stopped:d.stopped, ready:d.ready, busy:!!d.job?.running,
           ble_connected:hid.ok === true && hid.ble_connected === true,
           connection_states:d.connection_states,
         }, {

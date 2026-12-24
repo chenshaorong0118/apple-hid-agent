@@ -151,13 +151,39 @@ class ManualControl:
         self._tickets: dict[str, _Ticket] = {}
         self._web_tickets: dict[str, _Ticket] = {}
         self._after_unknown_ns = 0
+        self._needs_observation = False
         self._writing = False
         self._stopping = 0
+        self.inhibited = threading.Event()
 
     @property
     def epoch(self) -> str:
         with self._lock:
             return self._epoch
+
+    def latch_locked(self) -> None:
+        """Fence existing claims and future mutations under the job lock."""
+        self.inhibited.set()
+        self._hub.lease.revoke_locked()
+        self._epoch = secrets.token_hex(16)
+        self._retire()
+
+    def rearm(self, epoch: str) -> dict[str, Any]:
+        """Trusted operator entry only. Never implicitly resume a pending action."""
+        hub = self._hub
+        with hub._call_lock, self._lock:
+            if hub._closed or not self.inhibited.is_set() or epoch != self._epoch:
+                raise ControlDenied("Stop no longer current")
+            call = hub._call
+            worker = getattr(call, "_thread", None)
+            active = call is not None and getattr(call, "state", None) not in ("ended", "error")
+            if (self._busy() or hub.lease.has_writers_locked() or hub._starting_call is not None
+                    or active or (worker is not None and worker.is_alive())):
+                raise ControlDenied("Previous operation still draining")
+            self._epoch = secrets.token_hex(16)
+            self._retire()
+            self.inhibited.clear()
+            return {"ok": True, "control_epoch": self._epoch, "stopped": False}
 
     def _busy(self) -> bool:
         return self._writing or self._stopping > 0 or self._hub._job_state["running"]
@@ -169,7 +195,7 @@ class ManualControl:
 
     def admit_run_locked(self) -> bool:
         """Called inside start_run's existing job lock, before publishing a new run."""
-        if self._busy():
+        if self._busy() or self.inhibited.is_set() or self._needs_observation:
             return False
         try:
             self._hub.lease.check_locked()
@@ -192,6 +218,8 @@ class ManualControl:
             ticket = (self._tickets.get(frame_id) or self._web_tickets.get(frame_id)) if frame_id is not None else None
             if frame_id is not None and ticket is None:
                 raise ControlDenied("Invalid or consumed frame; observe again")
+            if self.inhibited.is_set():
+                raise ControlDenied("Emergency stop latched; operator rearm required")
             self._writing = True
             self._retire()
             epoch = self._epoch
@@ -200,6 +228,8 @@ class ManualControl:
             with self._serial:
                 if epoch != self.epoch:
                     raise ControlDenied("Control stopped; command withheld")
+                if self._needs_observation:
+                    raise ControlDenied("Outcome unknown; observe a newer frame first")
                 yield epoch, ticket
         finally:
             with self._lock:
@@ -239,7 +269,8 @@ class ManualControl:
             return {
                 **({"lease": lease} if lease else {}),
                 "ok": True, "control_epoch": self._epoch, "busy": busy, "ble_connected": ble,
-                "ready": live and ble and not busy,
+                "stopped": self.inhibited.is_set(), "abort_inflight": False,
+                "ready": live and ble and not busy and not self.inhibited.is_set(),
                 "screen": {"ready": live, "connected": connected, "age_ms": age,
                            "generation": generation if isinstance(generation, str) and generation.isdecimal() else None},
             }
@@ -268,7 +299,7 @@ class ManualControl:
         tickets = self._web_tickets if pool == "web" else self._tickets
         with self._lock:
             self._hub.lease.status_locked()
-            if self._busy():
+            if self._hub._closed or self._busy():
                 raise ControlDenied("Controller busy")
             revision = self._revision
         frame = self._read_frame()
@@ -279,6 +310,9 @@ class ManualControl:
             age = time.time_ns() - ticket.mtime_ns
             if self._revision != revision or not self._current(ticket) or not 0 <= age <= _MAX_AGE_NS:
                 raise ControlDenied("Observation invalidated; observe again")
+            # Only a newly produced, successfully observed sample can lift the
+            # unknown-result fence. Polling status (or sending Home) cannot.
+            self._needs_observation = False
             if len(tickets) >= _MAX_TICKETS:
                 del tickets[next(iter(tickets))]
             tickets[frame_id] = ticket
@@ -312,7 +346,32 @@ class ManualControl:
                 raise ControlDenied("Frame expired or changed; observe again")
         return hid, frame
 
-    def _dispatch(self, hid: HIDActuator, action: str, args: tuple) -> dict[str, Any]:
+    def drain(self) -> None:
+        """Allow short operations to retire. The closed fence remains on timeout."""
+        if self._serial.acquire(timeout=0.25):
+            self._serial.release()
+
+    def mark_unknown(self) -> None:
+        with self._lock:
+            self._after_unknown_ns = time.time_ns()
+            self._needs_observation = True
+            self._retire()
+
+    def dispatch(self, hid: HIDActuator, action: str, args: tuple, *, legacy: bool = False) -> dict[str, Any]:
+        """Commit a validated action during an active reservation."""
+        if self.inhibited.is_set() or not self._writing:
+            raise ControlDenied("Control stopped; command withheld")
+        if action == "clear":
+            first = self.dispatch(hid, "key", ("cmd+a",), legacy=legacy)
+            if not first["ok"]:
+                return {**first, "action": action}
+            try:
+                second = self.dispatch(hid, "backspace", (), legacy=legacy)
+            except ControlDenied:
+                second = {"ok": False, "outcome_unknown": False, "error": "Control stopped after selection"}
+            if legacy and second["ok"]:
+                second.update(cmd="clear", reply="[OK] clear", rtt_ms=round(first["rtt_ms"] + second["rtt_ms"], 1))
+            return {**second, "action": action, **({} if second["ok"] else {"partial": True})}
         # Admission is committed at the caller's last check. Stop cannot recall an in-flight write.
         try:
             keys = {"enter": "enter", "spotlight": "cmd+space", "backspace": "backspace"}
@@ -327,8 +386,12 @@ class ManualControl:
         except Exception:
             ok, unknown = False, True
         reply = {"ok": ok, "action": action, "outcome_unknown": unknown}
+        if legacy and not unknown:
+            # A type command may contain the entire user input, even in a mock reply.
+            reply.update(cmd=action if action == "type" else result.cmd, rtt_ms=result.rtt_ms,
+                         reply=("[OK] type" if ok else "[ERR] type") if action == "type" else result.reply)
         if unknown:
-            self._after_unknown_ns = time.time_ns()
+            self.mark_unknown()
             reply["error"] = "Outcome unknown; do not replay. Observe a newer frame"
         elif not ok:
             reply["error"] = "HID command rejected; observe again"
@@ -400,7 +463,7 @@ class ManualControl:
             if ticket and sample and (not self._current(ticket) or not ticket._within_limits(sample)):
                 raise ControlDenied("Frame expired or changed; observe again")
             after_ns = time.time_ns()
-            reply = self._dispatch(hid, action, args)
+            reply = self.dispatch(hid, action, args)
             if not observe:
                 return reply
             if not reply["ok"]:
@@ -504,7 +567,7 @@ class ManualControl:
                             or (not swipes and not initial._within_limits(sample))):
                         return finish("interrupted")
                     after_ns = time.time_ns()
-                    ack = self._dispatch(hid, "swipe", swipe)
+                    ack = self.dispatch(hid, "swipe", swipe)
                     if not ack["ok"]:
                         return finish("unknown" if ack["outcome_unknown"] else "rejected")
                     swipes += 1
@@ -521,16 +584,18 @@ class ManualControl:
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
+            if self._hub._closed:
+                raise ControlDenied("Controller closed")
             self._stopping += 1
-            self._hub.lease.revoke_locked()
-            self._epoch = secrets.token_hex(16)
-            self._retire()
+            self.latch_locked()
+            epoch = self._epoch
         try:
             try:
                 run = self._hub.stop_run()
             finally:
                 voice = self._hub.stop_call("manual_stop", hangup_device=False, wait=False)
-            return {"ok": True, "control_epoch": self.epoch, "run_stop_requested": run["ok"],
+            return {"ok": True, "control_epoch": epoch, "stopped": True, "abort_inflight": False,
+                    "run_stop_requested": run["ok"],
                     "voice_stop_requested": voice["ok"], "device_hangup_requested": False,
                     "stop_state": "requested"}
         finally:

@@ -130,7 +130,7 @@ TOOLS = {
     "phone_call_nudge": (Nudge, "Send a private instruction to the running voice session."),
     "phone_call_status": (CallStatus, "Voice session status. Only true includes up to 80 redacted current/last in-memory turns. May still contain private information."),
     "phone_call_hangup": (Empty, "Stop voice and request verified device hangup. Null hung_up is unconfirmed; do not retry blindly."),
-    "phone_stop": (Empty, "Emergency stop: invalidate control requests and stop run/voice, without hanging up the device."),
+    "phone_stop": (Empty, "Latch emergency stop for input and run/voice without hanging up. Only the host operator can rearm."),
     "phone_read_list": (ReadList, "Physically scroll up to 4 pages including the current one. During read-only inspection, requires an explicit allow_list grant and lease_id. Only final.index has a usable ticket; do not replay partial batches."),
     "phone_lease": (Lease, "Acquire a read-only inspection lease; scrolling is denied unless explicitly authorized with allow_list. Release with lease_id and current control_epoch."),
     "phone_memory_list": (Empty, "List local device page names and summaries, not contents. Disabled by default."),
@@ -204,6 +204,7 @@ def _status(data: dict, cfg: Config) -> dict:
         },
         "ble_connected": data.get("ble_connected") is True,
         "busy": data.get("busy") is True,
+        **({"stopped": data["stopped"], "abort_inflight": False} if type(data.get("stopped")) is bool else {}),
         "ready": data.get("ready") is True,
         "control_epoch": Epoch(control_epoch=data["control_epoch"]).control_epoch,
         **({"lease": _public_lease(data["lease"], cfg)} if data.get("lease") else {}),
@@ -400,6 +401,7 @@ def _mutate(daemon: MCPDaemon, name: str, args: dict) -> dict:
         data = daemon.request("/api/kvm/stop", {})
         if data.get("ok") is True:
             return {"ok": True, "control_epoch": Home(control_epoch=data["control_epoch"]).control_epoch,
+                    **({"stopped": True, "abort_inflight": False} if data.get("stopped") is True else {}),
                     "run_stop_requested": data.get("run_stop_requested") is True,
                     "voice_stop_requested": data.get("voice_stop_requested") is True,
                     "device_hangup_requested": False}

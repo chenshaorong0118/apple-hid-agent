@@ -110,6 +110,10 @@ def test_stdio_cli_to_mock_daemon_without_model_key(hub, tmp_path):
             assert (await client.call_tool("phone_home", home)).is_error
             assert hid.history == ["w:你好🍎", "home"]
             ctrl._screen._full.fill(140)
+            # A fresh observation alone cannot restore a stopped MCP client's writes.
+            observed = (await client.call_tool("phone_screen")).structured_content
+            assert (await client.call_tool("phone_home", {"control_epoch": observed["control_epoch"]})).is_error
+            ctrl.manual.rearm(observed["control_epoch"])  # Trusted operator, outside MCP.
             await _check_step_a(client)
 
     asyncio.run(check())

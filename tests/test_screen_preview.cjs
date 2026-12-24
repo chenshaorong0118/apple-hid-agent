@@ -118,6 +118,10 @@ async function manual(auto = true) {
       api.stops.push(body);
       return api.stop ?? json({ok:true, control_epoch:epoch2});
     }
+    if (path === '/api/kvm/rearm') {
+      api.recovery = body;
+      return api.rearm ?? json({ok:false}, 403);
+    }
     assert.equal(path, '/api/kvm/input');
     api.inputs.push(body);
     return api.reply ?? json({ok:true, action:body.action, outcome_unknown:false});
@@ -312,6 +316,35 @@ test('no manual input before decode; only one frame request; late decode cannot 
   assert.match(note.textContent, /已请求停止/);
   await p.poll(stopping(false));
   assert.match(note.textContent, /已停止.*不会挂断电话/);
+});
+
+test('latched stop keeps preview read-only until explicit operator rearm', async () => {
+  const p = await manual(), {api} = p;
+  api.stop = json({ok:true, stopped:true, control_epoch:epoch2});
+  await p.click('stop');
+  api.status = {...api.status, ready:false, stopped:true, control_epoch:epoch2};
+  await p.refresh();
+  assert.equal(p.get('kvm-operator').hidden, false);
+  assert.ok(p.img().src);
+  await p.click('toggle');
+  await p.click('home');
+  p.img().emit('pointerdown'); p.img().emit('pointerup');
+  assert.deepEqual(api.inputs, []);
+  assert.equal(api.recovery, undefined);
+  p.get('kvm-secret').value = 'wrong';
+  await p.click('rearm');
+  assert.equal(p.get('kvm-secret').value, '');
+  assert.equal(p.get('kvm-operator').hidden, false);
+  p.get('kvm-secret').value = 'operator';
+  api.status = {...api.status, ready:true, stopped:false, control_epoch:epoch};
+  api.rearm = json({ok:true, stopped:false, control_epoch:epoch});
+  await p.click('rearm');
+  assert.deepEqual(api.recovery, {operator_token:'operator', control_epoch:epoch2});
+  assert.equal(p.get('kvm-operator').hidden, true);
+  assert.deepEqual(api.inputs, []);
+  await p.click('home');
+  assert.equal(api.inputs.length, 1);
+  assert.equal(api.inputs[0].control_epoch, epoch);
 });
 
 test('press cannot cross expiry, image rotation, network loss or generation boundary', async () => {

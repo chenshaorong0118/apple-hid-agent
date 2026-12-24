@@ -131,7 +131,7 @@ uv run --no-sync hub serve
 
 Run the command above in another terminal. Open [Web KVM](http://127.0.0.1:8765/) on the host. Check that the preview updates, then tap an icon. Manual KVM and the MCP device interface need no model API key. Use local-only **Quick Setup** for model credentials.
 
-**Emergency stop** · Press `Esc` with the console focused and no IME composition active. This stops automation and invalidates pending gestures. It does not hang up a call by default. Re-enable manual control to resume. [Access and safety](docs/mcp-kvm.md).
+**Emergency stop** · Press `Esc` in the focused console outside IME composition. The hub blocks new input and stops automation and AI voice. An ongoing gesture may finish and the phone call stays connected. To resume, check the phone and enter the separate operator key in the loopback console. `hub serve` prints the local key file path at startup. Keep the key out of agent tools. [Access and recovery](docs/mcp-kvm.md).
 
 <details><summary>Connect Gemini Live, Claude Code, Codex, OpenClaw, Ollama or HFP calls</summary>
 

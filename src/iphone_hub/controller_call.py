@@ -19,7 +19,8 @@ def _voice_write(method: Callable) -> Callable:
         from . import controller
 
         try:
-            with self.lease.mutation():
+            stopping = method.__name__ == "stop_call" and not kwargs.get("hangup_device", False)
+            with self.lease.mutation(stopping=stopping):
                 return method(self, *args, **kwargs)
         except controller.LeaseDenied as exc:
             return {"ok": False, "read_only": True, "error": str(exc)}
@@ -203,7 +204,7 @@ class ControllerCall:
         with self._call_lock:
             previous = self._call.snapshot() if self._call is not None else None
             with self._job_lock:
-                if self._closed or call_epoch != self.manual._epoch or self.manual._stopping:
+                if self._closed or call_epoch != self.manual._epoch or self.manual.inhibited.is_set():
                     error = "Control stopped"
                 elif self._starting_call is not None or (previous and previous["active"]):
                     error = "Call already active"
@@ -469,9 +470,12 @@ class ControllerCall:
                 after_ns = max(int(controller.time.time_ns()), int(current.captured_at * 1e9))
                 res = hid.tap(*spot)
             except Exception:
+                self.manual.mark_unknown()
                 return _stop("Hangup tap not confirmed; no further taps")
             attempts.append({"stage": stage, "spot": spot, "ok": res.ok, "reply": res.reply})
             if res.ok is not True or res.outcome_unknown is not False:
+                if res.outcome_unknown is not False:
+                    self.manual.mark_unknown()
                 return _stop("Hangup tap not confirmed; no further taps")
             ended = _wait_hangup(after_ns)
             if ended is None or not _current():

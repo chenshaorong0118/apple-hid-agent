@@ -5,8 +5,10 @@ import json
 import secrets
 import select
 import socket
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +36,21 @@ __all__ = [
     "build_dial_goal", "detect_call_timer_on_screen", "find_red_hangup_button",
     "collect_audio_status", "enable_bt_pairing", "ensure_hfp_routing", "inspect_pipewire_hfp",
 ]
+
+
+@contextmanager
+def operator_access(server):
+    """Only the host operator gets this per-process secret. Never expose it to MCP."""
+    with tempfile.TemporaryDirectory(prefix="iphone-hub-operator-") as directory:
+        path = Path(directory) / "rearm"
+        path.touch(mode=0o600, exist_ok=False)
+        secret = secrets.token_urlsafe(24)
+        path.write_text(secret + "\n", encoding="ascii")
+        server.rearm_token = secret.encode()
+        try:
+            yield path
+        finally:
+            server.rearm_token = b""
 
 
 def create_server(controller: HubController, host: str = "127.0.0.1", port: int = 8765,
@@ -226,6 +243,21 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 }:
                     self._memory(path.rsplit("/", 1)[-1], local_hosts)
                     return
+                elif self.command == "POST" and path == "/api/kvm/rearm":
+                    # Require an independent host credential, even with a valid Web
+                    # session or API token. No rearm through LAN or the MCP allowlist.
+                    auth = self._kvm_json(limit=512)
+                    secret = auth.get("operator_token")
+                    if (self.client_address[0] not in {"127.0.0.1", "::1"}
+                            or host_header.lower() not in local_hosts
+                            or not self.server.rearm_token or not isinstance(secret, str)
+                            or not secret.isascii()
+                            or not hmac.compare_digest(secret.encode(), self.server.rearm_token)):
+                        self._send_json({"ok": False, "error": "Operator access required"}, HTTPStatus.FORBIDDEN)
+                        return
+                    if set(auth) != {"operator_token", "control_epoch"} or stopping.is_set():
+                        raise ValueError
+                    result = controller.manual.rearm(auth["control_epoch"])
                 elif self.command == "POST" and path == "/api/kvm/lease":
                     result = controller.lease.update(self._kvm_json())
                 elif self.command == "POST" and path == "/api/kvm/read-list":
@@ -441,6 +473,7 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             self._send_json({"ok": False, "error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+        rearm_token = b""
         allow_reuse_address = True
         daemon_threads = True
         address_family = socket.AF_INET6 if ":" in host else socket.AF_INET

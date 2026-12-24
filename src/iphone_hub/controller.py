@@ -107,6 +107,8 @@ class HubController(ControllerCall):
         self._starting_call = None
         self.manual = ManualControl(self)
         self.lease = TaskLease(self)
+        if isinstance(hid, SerialHID):
+            hid.bind_inhibit(self.manual.inhibited)
         self._call_lock = threading.Lock()
         self._call: VoiceCallSession | None = None
         self._dial_run_id: str | None = None
@@ -119,6 +121,8 @@ class HubController(ControllerCall):
             if self._hid is None:
                 cfg = cfg or self.cfg
                 self._hid = MockHID() if self.mock else SerialHID(port=cfg.serial_port, baud=cfg.serial_baud)
+                if not self.mock:
+                    self._hid.bind_inhibit(self.manual.inhibited)
             return self._hid
 
     def _get_tree_builder(self) -> UITreeBuilder:
@@ -150,6 +154,8 @@ class HubController(ControllerCall):
             }
         with self._job_lock:
             lease = self.lease.status_locked()
+            stopped = self.manual.inhibited.is_set()
+            epoch = self.manual._epoch
             if run_id is None or run_id == self._job_state["run_id"]:
                 run = self._run_snapshot_locked()
             else:
@@ -173,10 +179,10 @@ class HubController(ControllerCall):
             "connection_states": {"airplay": airplay, "ble": ble, "hfp": hfp},
             **({"lease": lease} if lease else {}),
             "screen": screen_st,
-            "control_epoch": self.manual.epoch,
+            "control_epoch": epoch, "stopped": stopped, "abort_inflight": False,
             "hid": hid_st,
-            "ready": bool(screen_st.get("airplay_connected") is True and screen_st.get("has_frame") is True
-                          and hid_st.get("ble_connected")),
+            "ready": bool(not stopped and screen_st.get("airplay_connected") is True
+                          and screen_st.get("has_frame") is True and hid_st.get("ble_connected")),
             "models": {
                 **model_status(self.cfg),
                 "voice_model": self.cfg.voice_model,
@@ -206,15 +212,8 @@ class HubController(ControllerCall):
         target = (self.cfg.landscape_orient if self.cfg.landscape_orient in (1, 2) else 1) if want_landscape else 0
         if epoch != self.manual.epoch:
             return {"ok": False, "error": "Control stopped"}
-        res = hid.set_orient(target)
-        return {
-            "ok": res.ok,
-            "orient": target,
-            "width": w,
-            "height": h,
-            "rtt_ms": res.rtt_ms,
-            "reply": res.reply,
-        }
+        reply = self.manual.dispatch(hid, "auto_orient", (target,), legacy=True)
+        return {**reply, "orient": target, "width": w, "height": h}
 
     def execute_hid(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action", "")).strip().lower()
@@ -238,58 +237,45 @@ class HubController(ControllerCall):
                 return {"ok": False, "error": str(exc)}
         if epoch != self.manual.epoch:
             return {"ok": False, "error": "Control stopped"}
+        # Preserve the legacy wire format, but commit through the same
+        # outcome and stop checks as KVM. Never dispatch a client-supplied method.
         if action == "tap":
-            res = hid.tap(int(payload["x"]), int(payload["y"]), int(payload.get("hold_ms", 45)))
+            args = int(payload["x"]), int(payload["y"]), int(payload.get("hold_ms", 45))
         elif action == "hold":
-            res = hid.hold(int(payload["x"]), int(payload["y"]), int(payload.get("ms", 800)))
+            args = int(payload["x"]), int(payload["y"]), int(payload.get("ms", 800))
         elif action == "swipe":
-            res = hid.swipe(
-                int(payload["x1"]),
-                int(payload["y1"]),
-                int(payload["x2"]),
-                int(payload["y2"]),
-                int(payload.get("ms", 260)),
-            )
+            args = (int(payload["x1"]), int(payload["y1"]), int(payload["x2"]), int(payload["y2"]),
+                    int(payload.get("ms", 260)))
         elif action == "pinch":
-            res = hid.pinch(
-                int(payload["cx"]),
-                int(payload["cy"]),
-                int(payload["r1"]),
-                int(payload["r2"]),
-                int(payload.get("ms", 360)),
-            )
+            args = (int(payload["cx"]), int(payload["cy"]), int(payload["r1"]), int(payload["r2"]),
+                    int(payload.get("ms", 360)))
         elif action == "type":
             text = payload.get("text")
             if not valid_text(text):
                 return {"ok": False, "error": "Expected single-line text (1-128 UTF-16 units, no controls)"}
-            res = hid.type_text(text)
-            if res.ok and payload.get("enter"):
-                try:
-                    require_live_screen(self._screen, st.get("frame_generation", "0"))
-                except ScreenUnavailable as exc:
-                    return {"ok": False, "error": f"Text sent; Enter withheld: {exc}"}
-                if epoch != self.manual.epoch:
-                    return {"ok": False, "error": "Control stopped; Enter withheld"}
-                kres = hid.key("enter")
-                return {
-                    "ok": kres.ok,
-                    "cmd": f"{res.cmd} + enter",
-                    "reply": f"{res.reply} | {kres.reply}",
-                    "rtt_ms": round(res.rtt_ms + kres.rtt_ms, 1),
-                }
+            args = (text,)
         elif action == "key":
-            res = hid.key(str(payload["combo"]))
-        elif action == "clear":
-            res = hid.clear()
-        elif action == "home":
-            res = hid.home()
-        elif action == "back":
-            res = hid.back()
+            args = (str(payload["combo"]),)
+        elif action in ("clear", "home", "back"):
+            args = ()
         elif action == "orient":
-            res = hid.set_orient(int(payload["value"]))
+            args = (int(payload["value"]),)
         else:
             return {"ok": False, "error": f"Unknown HID action: {action}"}
-        return {"ok": res.ok, "cmd": res.cmd, "reply": res.reply, "rtt_ms": res.rtt_ms}
+
+        reply = self.manual.dispatch(hid, action, args, legacy=True)
+        if action != "type" or not reply["ok"] or not payload.get("enter"):
+            return reply
+        try:
+            require_live_screen(self._screen, st.get("frame_generation", "0"))
+            if epoch != self.manual.epoch:
+                raise ControlDenied("Control stopped")
+            enter = self.manual.dispatch(hid, "enter", (), legacy=True)
+        except (ScreenUnavailable, ControlDenied):
+            return {"ok": False, "partial": True, "outcome_unknown": False, "error": "Text sent; Enter withheld"}
+        if not enter["ok"]:
+            return {**enter, "partial": True}
+        return {**reply, "cmd": "type + enter", "rtt_ms": round(reply["rtt_ms"] + enter["rtt_ms"], 1)}
 
     def start_run(
         self,
@@ -313,6 +299,8 @@ class HubController(ControllerCall):
             if call_epoch is not None and (call_epoch != self.manual._epoch or self._call is None
                                            or self._call.call_id != call_id):
                 return {"ok": False, "error": "Control stopped"}
+            if self.manual.inhibited.is_set():
+                return {"ok": False, "error": "Emergency stop latched; operator rearm required"}
             if not self.manual.admit_run_locked():
                 return {"ok": False, "error": "An agent run or manual input is already in progress"}
             run_cfg = self.cfg.snapshot()
@@ -495,16 +483,18 @@ class HubController(ControllerCall):
         return items
 
     def close(self) -> None:
-        with self._call_lock, self._job_lock, self._hid_lock:
+        with self._call_lock, self._job_lock:
             if self._closed:
                 return
             self._closed = True
+            self.manual.latch_locked()
             job, call = self._job_thread, self._call
         self.stop_run()
         self.stop_call("server_shutdown", wait=False)
         for worker in (job, getattr(call, "_thread", None)):
             if worker is not threading.current_thread() and worker and worker.is_alive():
                 worker.join(timeout=2.0)
+        self.manual.drain()
         try:
             self._screen.close()
         finally:

@@ -38,6 +38,12 @@
       </div>
     </div>
     <div role="status" id="kvm-note"></div>
+    <div id="kvm-operator" hidden>
+      <p>请先核对手机画面。已开始的手势可能仍在执行。恢复只允许新操作。</p>
+      <label>主机恢复密钥 <input id="kvm-secret" type="password" autocomplete="off" spellcheck="false" maxlength="64"></label>
+      <button id="kvm-rearm" class="primary">恢复控制</button>
+      <p class="muted">仅在主机本地控制台输入。密钥文件路径见 hub serve 启动日志。</p>
+    </div>
     <div class="row" id="legacy-keys">
       <button onclick="hidAct({action:'home'})">Home</button>
       <button onclick="hidAct({action:'back'})">Back</button>

@@ -18,7 +18,7 @@ from iphone_hub.controller import HubController
 from iphone_hub.hid import HIDResult, MockHID
 from iphone_hub.manual_control import ControlDenied
 from iphone_hub.screen import MockScreen, UxPlayScreen, encode_jpeg, jpeg_dimensions
-from iphone_hub.server import create_server
+from iphone_hub.server import create_server, operator_access
 
 
 @pytest.fixture
@@ -31,8 +31,10 @@ def hub():
 
 
 @contextmanager
-def serving(hub):
-    with create_server(hub, port=0) as server:
+def serving(hub, *, operator=False):
+    from contextlib import nullcontext
+
+    with create_server(hub, port=0) as server, (operator_access(server) if operator else nullcontext()) as key:
         worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         worker.start()
 
@@ -51,7 +53,7 @@ def serving(hub):
                 conn.close()
 
         try:
-            yield request
+            yield (request, key) if operator else request
         finally:
             server.shutdown()
             worker.join(2)
@@ -88,13 +90,51 @@ def receiver(hub, tmp_path):
     return screen, publish
 
 
+def test_only_operator_can_rearm_current_stop(hub):
+    from iphone_hub.daemon_client import MCPDaemon
+
+    hub.cfg.web_api_token = "web-only"
+    auth = {"Authorization": "Bearer web-only"}
+    with serving(hub, operator=True) as (request, key):
+        secret = key.read_text().strip()
+        stop = request("/api/kvm/stop", {}, **auth)[2]
+        assert stop["stopped"] and not stop["abort_inflight"]
+        assert secret not in str(stop)
+        path = "/api/kvm/rearm"
+        current = {"control_epoch": stop["control_epoch"]}
+        payload = {**current, "operator_token": secret}
+        with pytest.raises(ValueError):
+            MCPDaemon(hub.cfg).request(path, payload)
+        assert request(path, current, **auth)[0] == 403
+        assert request(path, {**current, "operator_token": "web-only"}, **auth)[0] == 403
+        assert request(path, payload, **auth, Origin="https://invalid.example")[0] == 403
+        assert request(path, payload, **auth, Host="invalid.example")[0] == 403
+        assert request(path, {**payload, "control_epoch": "f" * 32}, **auth)[0] == 409
+        for route in ("/api/status", "/api/kvm/status"):
+            data = request(route, **auth)[2]
+            assert data["stopped"] and not data["ready"] and secret not in str(data)
+        headers = request("/api/kvm/frame", **auth)[1]
+        old = {**ticket(headers), "action": "enter"}
+        assert request("/api/kvm/input", old, **auth)[0] == 409
+        code, _, armed = request(path, payload, **auth)
+        assert code == 200 and armed["ok"] and not armed["stopped"]
+        assert secret not in str(armed) and armed["control_epoch"] != current["control_epoch"]
+        assert request(path, payload, **auth)[0] == 409
+        assert request("/api/kvm/input", {**old, "control_epoch": armed["control_epoch"]}, **auth)[0] == 409
+        assert not hub._hid.history
+        assert request("/api/kvm/input", tap(hub), **auth)[0] == 200
+    assert not key.exists()
+
+
 def test_web_kvm_without_model_key(hub):
     assert not hub.cfg.openai_api_key
     with serving(hub) as request, patch.object(hub, "start_run", side_effect=AssertionError), \
             patch.object(hub, "get_audio_status", side_effect=AssertionError):
         status, _, data = request("/api/kvm/status")
         assert status == 200 and data["ready"] and data["ble_connected"]
-        assert set(data) == {"ok", "screen", "busy", "ready", "ble_connected", "control_epoch"}
+        assert set(data) == {"ok", "screen", "busy", "ready", "ble_connected", "control_epoch",
+                             "stopped", "abort_inflight"}
+        assert data["stopped"] is False and data["abort_inflight"] is False
         assert set(data["screen"]) == {"ready", "connected", "age_ms", "generation"}
         for action in [
             dict(action="tap", x=0, y=1000),
@@ -562,5 +602,5 @@ def test_console_shortcuts_require_a_fresh_displayed_frame(hub):
             assert request("/api/kvm/input", payload)[2]["ok"]
             assert request("/api/kvm/input", payload)[0] == 409
         assert hub._hid.orient == 0
-        assert len(hub._hid.history) == 9
-        assert hub._hid.history[2:5] == ["key cmd+space", "key enter", "key backspace"]
+        assert len(hub._hid.history) == 10
+        assert hub._hid.history[2:7] == ["key cmd+space", "key enter", "key backspace", "key cmd+a", "key backspace"]

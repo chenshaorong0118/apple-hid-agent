@@ -176,7 +176,11 @@ def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
     signal.signal(signal.SIGINT, _handle_sig)
     print(f"iPhone Hub Web Console listening on http://{host}:{port}/", flush=True)
     try:
-        server.serve_forever(poll_interval=0.5)
+        from .server import operator_access
+
+        with operator_access(server) as path:
+            print(f"Operator rearm key file (local only): {path}", flush=True)
+            server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
     finally:
