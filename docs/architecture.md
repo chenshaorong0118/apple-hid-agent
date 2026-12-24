@@ -22,7 +22,7 @@ Python filenames are relative to `src/iphone_hub/`. Firmware and test paths star
 ## Hardware & Screen
 
 - `ports.py` defines the screen, HID and audio interfaces. `screen.py` reads UxPlay frames, checks freshness and runs `verify_static_frame()` after VFR pauses. `live_device.py` pairs Live observations with daemon input tickets.
-- `hid.py` sends USB serial commands to `firmware/ihidcore_hub/ihidcore_hub.ino`, which emits BLE HID reports. Keep one serial owner per device. A v2 command needs an ACK with its matching tag. Browser 4-part flashing lives in [web-flasher/](../web-flasher/index.html) and preserves the NVS pairing partition on upgrades.
+- `hid.py` sends USB serial commands to `firmware/ihidcore_hub/ihidcore_hub.ino`, which emits BLE HID reports. Keep one serial owner per device. A v2 command needs an ACK with its matching tag. Browser 4-part flashing lives in [web-flasher/](../web-flasher/index.html) and prompts before erase so upgrades can skip the NVS partition.
 - Changes to either of those two files or `tests/test_hid_serial.py` require real-device validation.
 
 ## Vision & Agent Loop

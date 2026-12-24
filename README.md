@@ -98,7 +98,7 @@ The installer sets up MCP by default. For local OCR, run `bash install.sh --with
 
 ### 2 · Flash and pair
 
-Connect the ESP32-S3 to your computer via its primary USB data port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. Browser upgrades preserve saved Bluetooth pairings.
+Connect the ESP32-S3 to your computer via its primary USB data port (≥4 MB flash). Open the [Web Flasher](https://chenshaorong0118.github.io/apple-hid-agent/?lang=en) in desktop Chrome or Edge. Leave **Erase device** unchecked when upgrading so the 4-part layout skips the NVS partition.
 
 Flashing replaces the installed firmware. Close serial monitors first.
 
