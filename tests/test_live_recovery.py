@@ -35,8 +35,8 @@ def run(tmp_path, monkeypatch, events):
     brain = GeminiLiveBrain(Config(gemini_api_key="test"), via_mcp=True)
     hid = MockHID()
     logger = RunLogger(tmp_path, persist_sensitive=True)
-    result = AgentLoop(screen, hid, brain, None, logger, LoopConfig(
-        use_ocr=False, auto_orient=False, max_steps=3)).run("评价已购买物品，禁止付款")
+    result = AgentLoop(screen, hid, brain, logger, LoopConfig(
+        auto_orient=False, max_steps=3)).run("评价已购买物品，禁止付款")
     logs = [json.loads(s) for s in (logger.root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     assert all(e["model"] == "gemini-4-live" for e in logs if e["kind"] == "decision")
     return result["status"], hid.history, [e for e in logs if e["kind"] == "live_retry"]
@@ -110,7 +110,7 @@ def remote(tmp_path):
 
 def test_drift_check_preserves_model_ticket(remote):
     device, hub = remote
-    loop = AgentLoop(device, device, MagicMock(), None, MagicMock(), LoopConfig(use_ocr=False))
+    loop = AgentLoop(device, device, MagicMock(), MagicMock(), LoopConfig())
     frame = device.grab()
     loop._check_input(frame)
     assert len(hub.manual._tickets) == 2
@@ -220,8 +220,8 @@ def test_drain_before_capture_and_live_metrics(tmp_path, monkeypatch, age, expec
                                                    perf_counter=MagicMock(side_effect=[1, 1.25])))
     monkeypatch.setattr(time, "time", lambda: 1000.0)
     logger = RunLogger(tmp_path)
-    result = AgentLoop(screen, MockHID(), brain, None, logger, LoopConfig(
-        use_ocr=False, auto_orient=False)).run("verify")
+    result = AgentLoop(screen, MockHID(), brain, logger, LoopConfig(
+        auto_orient=False)).run("verify")
     assert result["status"] == "done" and order[:2] == ["drain", "grab"]
     parts = json.loads(ws.send.call_args_list[1].args[0])["clientContent"]["turns"][0]["parts"]
     assert base64.b64decode(parts[0]["inlineData"]["data"]) == b"fresh"
@@ -244,8 +244,8 @@ def test_drain_cancellation_prevents_capture(tmp_path, cancel):
         return 0.0
 
     client.drain.side_effect = drain
-    result = AgentLoop(screen, MockHID(), brain, None, RunLogger(tmp_path), LoopConfig(
-        use_ocr=False, auto_orient=False), stop_event=stop).run("verify")
+    result = AgentLoop(screen, MockHID(), brain, RunLogger(tmp_path), LoopConfig(
+        auto_orient=False), stop_event=stop).run("verify")
     assert result["status"] == ("interrupted" if cancel else "cancelled")
     client.drain.assert_called_once()
     screen.grab.assert_not_called()
@@ -310,8 +310,8 @@ def test_receive_timeout_records_progress_and_bounds_wait(tmp_path, monkeypatch)
     monkeypatch.setattr(text_live, "connect", lambda *a, **k: ws)
     brain = GeminiLiveBrain(Config(gemini_api_key="test"), via_mcp=True)
     logger = RunLogger(tmp_path, persist_sensitive=True)
-    result = AgentLoop(MockScreen(), MockHID(), brain, None, logger, LoopConfig(
-        use_ocr=False, auto_orient=False)).run("verify")
+    result = AgentLoop(MockScreen(), MockHID(), brain, logger, LoopConfig(
+        auto_orient=False)).run("verify")
     assert result["status"] == "done"
     assert 0 < ws.recv.call_args_list[2].kwargs["timeout"] <= 4
     events = map(json.loads, (logger.root / "events.jsonl").read_text(encoding="utf-8").splitlines())

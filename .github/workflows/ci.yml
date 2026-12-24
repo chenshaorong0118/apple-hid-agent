@@ -10,21 +10,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: "latest"
-      - name: Set up Python 3.12
-        run: uv python install 3.12
+      - uses: astral-sh/setup-uv@v5
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: Install dependencies
-        run: uv sync --locked --extra dev --extra mcp --extra ocr --python 3.12
-      - name: Lint (ruff)
-        run: uv run --no-sync ruff check src tests
-      - name: Run unit tests (including MCP transports)
-        run: uv run --no-sync pytest -v
+      - name: Install all supported extensions
+        run: uv sync --locked --extra dev --extra all --python 3.12
+      - name: Lint
+        run: uv run --no-sync ruff check src tests scripts/smoke-core-wheel.py
+      - name: Exercise all retained paths with synthetic devices and model transports
+        run: uv run --no-sync pytest -v tests
       - name: Run Web Console regressions
         run: node --test tests/*.cjs
       - name: Syntax check
@@ -32,32 +27,44 @@ jobs:
 
   mcp-no-ocr:
     runs-on: ubuntu-latest
-    env:
-      PYTHONPATH: src
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Install MCP without local OCR
+      - name: Exercise the installed MCP wheel on stdio and Streamable HTTP without model SDKs
         run: |
-          uv sync --locked --extra dev --extra mcp --python 3.12
-          .venv/bin/python -c "import cv2, mcp, importlib.util as u; assert not any(u.find_spec(x) for x in ('rapidocr_onnxruntime', 'onnxruntime'))"
-      - name: Exercise the real MCP and daemon interfaces, synthetic devices only
-        run: >-
-          .venv/bin/python -m pytest -q tests/test_mcp_*.py tests/test_web_kvm.py tests/test_control_lifecycle.py
-          tests/test_device_memory.py tests/test_task_lease.py tests/test_live_brain.py
-          tests/test_live_recovery.py tests/test_live_grid_recovery.py tests/test_fast_settle.py tests/test_conditional_batch.py
-          tests/test_static_reverify.py tests/test_optional_ocr.py tests/test_multi_provider.py
-      - name: Smoke test installed wheel and Web Console assets
+          tmp=$(mktemp -d "$RUNNER_TEMP/mcp-wheel.XXXXXX")
+          uv build --wheel --out-dir "$tmp/dist"
+          UV_PROJECT_ENVIRONMENT="$tmp/.venv" uv sync --locked --extra dev --extra mcp --no-install-project --python 3.12
+          uv pip install --no-deps --python "$tmp/.venv/bin/python" "$tmp"/dist/*.whl
+          cp -r tests "$tmp/"
+          unset PYTHONPATH
+          cd "$tmp"
+          .venv/bin/python -I -c "import cv2, mcp, importlib.util as u; assert not any(u.find_spec(n) for n in ('rapidocr_onnxruntime','onnxruntime','openai','websockets'))"
+          # The full test job also runs cross-feature cases with [voice] and [vision].
+          .venv/bin/python -I -m pytest -q \
+            tests/test_mcp_tools.py tests/test_mcp_step_a.py tests/test_mcp_observation.py \
+            tests/test_mcp_transport.py::test_stdio_cli_to_mock_daemon_without_model_key \
+            tests/test_mcp_transport.py::test_streamable_http_cli_real_client \
+            tests/test_mcp_transport.py::test_http_guards_all_methods_and_duplicate_headers \
+            tests/test_mcp_transport.py::test_stop_bypasses_saturated_tool_pool \
+            tests/test_web_kvm.py::test_web_kvm_without_model_key \
+            tests/test_web_kvm.py::test_stop_during_probe_prevents_pending_write_and_invalidates_reads \
+            tests/test_web_kvm.py::test_unknown_write_redacted_never_replayed_wait_for_new_sample \
+            tests/test_device_memory.py tests/test_screen_freshness.py
+
+  core-wheel:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Test installed bare Core wheel with no source tree on the Python path
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
           unset PYTHONPATH
-          cd "$(mktemp -d "$RUNNER_TEMP/wheel-smoke.XXXXXX")"
-          uv venv --python 3.12 .venv
+          cd "$(mktemp -d "$RUNNER_TEMP/core-smoke.XXXXXX")"
+          uv venv --python "${{ matrix.python }}" .venv
           uv pip install --python .venv/bin/python "$RUNNER_TEMP"/wheels/*.whl
-          .venv/bin/hub --help
-          .venv/bin/python - <<'PY'
-          from importlib.resources import files
-          static = files("iphone_hub") / "static"
-          for name in ("index.html", "app.js", "style.css"):
-              assert (static / name).read_bytes().strip(), name
-          PY
+          .venv/bin/python -I "$GITHUB_WORKSPACE/scripts/smoke-core-wheel.py"

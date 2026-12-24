@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ BASH = shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe"
 
 
 def test_firmware_workflow():
-    yaml = pytest.importorskip("yaml")  # supplied by the OCR extra in CI
+    yaml = pytest.importorskip("yaml")  # dev dependency for workflow validation
     workflow = yaml.load((ROOT / ".github/workflows/firmware.yml").read_text(), Loader=yaml.BaseLoader)
     events = workflow["on"]
     assert set(events) == {"push", "pull_request", "release", "workflow_dispatch"}
@@ -92,7 +93,7 @@ def test_script_safety():
     subprocess.run([BASH, "-n", str(SCRIPT)], check=True)
 
 
-@pytest.mark.parametrize("flag,extra", [("", "mcp"), ("--all", "all"), ("--with-ocr", "all")])
+@pytest.mark.parametrize("flag,extra", [("", "mcp"), ("--all", "all")])
 def test_installer(tmp_path, flag, extra):
     repo = tmp_path / "test repo"
     (repo / "src/iphone_hub").mkdir(parents=True)
@@ -113,10 +114,45 @@ curl() { return 1; }
                              input=SCRIPT.read_bytes() if piped else None, cwd=repo, env=env,
                              capture_output=True, check=True)
         assert f"uv called: sync --locked --extra {extra}".encode() in run.stdout
+        assert b"--reinstall-package" not in run.stdout
         assert b"bash scripts/uxplay-runner.sh" in run.stdout
         assert b"uv run --no-sync hub serve" in run.stdout
         assert (repo / ".env").read_text() == ("KEEP=1" if piped else "DEFAULT=1\n")
         (repo / ".env").write_text("KEEP=1")
+
+
+@pytest.mark.parametrize("package, healthy, repair", [
+    ("opencv-python", False, True),               # old OCR venv still installed
+    ("opencv-python-headless", False, True),      # prior sync already removed cv2
+    ("opencv-python-headless", True, False),      # healthy venv: leave it alone
+])
+def test_opencv_environment_repair(tmp_path, package, healthy, repair):
+    repo = tmp_path / "checkout"
+    (repo / "src/iphone_hub").mkdir(parents=True)
+    (repo / "pyproject.toml").touch()
+    shutil.copyfile(SCRIPT, repo / "install.sh")
+    old = repo / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(old)], check=True)
+    python = old / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    purelib = subprocess.check_output([str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                      text=True).strip()
+    info = Path(purelib) / f"{package.replace('-', '_')}-0.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {package}\nVersion: 0.0\n")
+    if healthy:
+        (Path(purelib) / "cv2.py").write_text('raise RuntimeError("installer must not import cv2")\n')
+    stubs = tmp_path / "stubs"
+    stubs.write_text('uv() { printf "uv: %s\\n" "$*"; }\n', newline="\n")
+    env = {**os.environ, "BASH_ENV": str(stubs), "UV_PROJECT_ENVIRONMENT": ".venv"}
+    result = subprocess.run([BASH, "install.sh"], cwd=repo, env=env, capture_output=True, text=True, check=True)
+    assert "uv: sync --locked --extra mcp" in result.stdout
+    assert ("--reinstall-package opencv-python-headless" in result.stdout) is repair
+
+
+def test_retired_ocr_flag_is_rejected_before_install(tmp_path):
+    run = subprocess.run([BASH, str(SCRIPT), "--with-ocr"], cwd=tmp_path, capture_output=True)
+    assert run.returncode != 0 and b"Usage:" in run.stderr
+    assert not list(tmp_path.iterdir())
 
 
 def test_external_checkout(tmp_path):

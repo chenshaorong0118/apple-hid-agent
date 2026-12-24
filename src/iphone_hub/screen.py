@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import struct
 import subprocess
 import threading
 import time
@@ -14,6 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .control_contract import MAX_FRAME_AGE_S, jpeg_dimensions
 from .ports import ScreenSource as ScreenBackend
 
 
@@ -24,38 +24,6 @@ class Frame:
     captured_at: float
     capture_ms: float
     source: LiveJPEG | None = field(default=None, repr=False, compare=False)
-
-
-def jpeg_dimensions(raw: bytes) -> tuple[int, int] | None:
-    """Fast O(headers) SOF parser to read (width, height) from JPEG bytes without full decode."""
-    if len(raw) < 4 or raw[0] != 0xFF or raw[1] != 0xD8:
-        return None
-    i = 2
-    n = len(raw)
-    while i + 4 <= n:
-        if raw[i] != 0xFF:
-            i += 1
-            continue
-        while i < n and raw[i] == 0xFF:
-            i += 1
-        if i >= n:
-            break
-        marker = raw[i]
-        i += 1
-        if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
-            continue
-        if i + 2 > n:
-            break
-        seg_len = struct.unpack(">H", raw[i : i + 2])[0]
-        if seg_len < 2 or i + seg_len > n:
-            break
-        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-            if i + 7 <= n:
-                h, w = struct.unpack(">HH", raw[i + 3 : i + 7])
-                return (w, h)
-            return None
-        i += seg_len
-    return None
 
 
 def encode_jpeg(bgr: np.ndarray, quality: int = 80) -> bytes:
@@ -81,7 +49,6 @@ def frames_changed(a: np.ndarray, b: np.ndarray, threshold: float = 2.2) -> tupl
     return mad >= threshold, round(mad, 2)
 
 
-MAX_FRAME_AGE_S = 3.0
 _SHM_ROOT = Path("/dev/shm")
 
 

@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from threading import Lock
-from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
-
-from . import bt_audio
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from .hid import HIDResult
@@ -55,40 +52,3 @@ class AudioBridge(Protocol):
     def ensure_route(self) -> dict[str, Any]: ...
     def enable_pairing(self, timeout_s: int = 180) -> dict[str, Any]: ...
     def inspect_hfp(self) -> dict[str, Any]: ...
-
-
-class PipeWireAudioBridge:
-    """Delegate to bt_audio, resolving functions at call time."""
-
-    def __init__(self, lookup: Callable[[str], Callable[..., Any]] = vars(bt_audio).__getitem__) -> None:
-        self._lookup = lookup
-        self._lock = Lock()
-        self._selection: bt_audio.HFPSelection | None = None
-
-    def for_call(self) -> PipeWireAudioBridge:
-        bridge = PipeWireAudioBridge(self._lookup)
-        bridge._selection = bt_audio.HFPSelection()
-        return bridge
-
-    @property
-    def disconnected(self) -> bool:
-        return self._selection is not None and self._selection.retired
-
-    def _probe(self, name: str) -> dict[str, Any]:
-        # Only this bridge is serialized. Do not hold the controller's call
-        # lock while polling or repairing this call's graph.
-        with self._lock:
-            probe = self._lookup(name)
-            return probe() if self._selection is None else probe(selection=self._selection)
-
-    def status(self) -> dict[str, Any]:
-        return self._probe("collect_audio_status")
-
-    def ensure_route(self) -> dict[str, Any]:
-        return self._probe("ensure_hfp_routing")
-
-    def enable_pairing(self, timeout_s: int = 180) -> dict[str, Any]:
-        return self._lookup("enable_bt_pairing")(timeout_s)
-
-    def inspect_hfp(self) -> dict[str, Any]:
-        return self._probe("inspect_pipewire_hfp")

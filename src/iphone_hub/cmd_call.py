@@ -16,9 +16,18 @@ from .daemon_client import writer_options
 
 
 def cmd_search(args: argparse.Namespace, cfg: Config) -> int:
-    from . import cli
-
-    res = cli.perform_web_search(
+    # The standalone search diagnostic needs the SDK, but not an enabled HFP host or a voice worker.
+    try:
+        from .voice_prompts import perform_web_search
+    except ModuleNotFoundError as exc:
+        if exc.name != "openai":
+            raise
+        print("Search requires the voice SDK: pip install 'iphone-hub[voice]'", file=sys.stderr)
+        return 1
+    if not cfg.openai_api_key:
+        print("Configure OPENAI_API_KEY to run the search diagnostic.", file=sys.stderr)
+        return 1
+    res = perform_web_search(
         args.query,
         api_key=cfg.openai_api_key,
         base_url=cfg.openai_base_url,
@@ -31,6 +40,9 @@ def cmd_search(args: argparse.Namespace, cfg: Config) -> int:
 def cmd_call(args: argparse.Namespace, cfg: Config) -> int:
     from . import cli
 
+    if args.channel != "manual":
+        print("Automatic dialing was removed; dial on the phone and use --channel manual.", file=sys.stderr)
+        return 1
     payload = {
         "target": args.target,
         "brief": args.brief,
@@ -39,7 +51,7 @@ def cmd_call(args: argparse.Namespace, cfg: Config) -> int:
         "voice": args.voice or cfg.voice_name,
         "web_search": not args.no_search,
         "wait_for_answer": not args.no_wait,
-        "auto_dial": args.channel != "manual" and bool(args.target),
+        "auto_dial": False,
     }
     path = getattr(args, "writer_file", None)
     submitted = False
@@ -137,6 +149,9 @@ def cmd_call_ctl(args: argparse.Namespace, cfg: Config) -> int:
             return 1
         ctrl = cli.HubController(cfg)
         try:
+            if not ctrl.voice_enabled:
+                print(ctrl.voice_error, file=sys.stderr)
+                return 1
             ctrl.device.claim()
             _, headers = ctrl.manual.frame()
             ctrl.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])

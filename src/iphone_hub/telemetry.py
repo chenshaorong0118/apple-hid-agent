@@ -172,13 +172,7 @@ class RunLogger:
         self.counters: dict[str, int] = {
             "rounds": 0,
             "actions": 0,
-            "cache_hits": 0,
-            "uitree_cache_hits": 0,
             "errors": 0,
-            "jev_attempts": 0,
-            "jev_hits": 0,
-            "jev_errors": 0,
-            "planner_fallbacks": 0,
         }
         self.monitor = ResourceMonitor()
         self.log("run_start", goal=self.goal)

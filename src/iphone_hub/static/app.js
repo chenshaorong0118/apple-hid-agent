@@ -8,14 +8,13 @@ async function syncSettings(save) {
   const gridFields = {'grid-url':'openai_grid_base_url', 'grid-model':'openai_grid_model'};
   if (save) {
     const body = {vision_backend:setupField('backend').value, serial_port:setupField('port').value};
-    if (setupField('decisions').value) body.decisions_provider = setupField('decisions').value;
     for (const [id, name] of Object.entries(gridFields)) {
       const input = setupField(id);
       if (input.value.trim() !== input.defaultValue) body[name] = input.value.trim();
     }
     const gridKey = setupField('grid-key').value.trim();
     if (gridKey) body.openai_grid_api_key = gridKey;
-    for (const provider of ['gemini', 'openai', 'jev']) {
+    for (const provider of ['gemini', 'openai']) {
       const key = setupField(provider).value.trim();
       if (key) body[provider + '_api_key'] = key;
     }
@@ -31,19 +30,17 @@ async function syncSettings(save) {
     const d = await r.json();
     setupField('backend').value = d.vision_backend;
     setupField('port').value = d.serial_port;
-    setupField('decisions').value = d.decisions_provider || '';
     for (const [id, name] of Object.entries(gridFields)) {
       const input = setupField(id);
       input.value = input.defaultValue = d[name] || '';
     }
     setupField('grid-key').value = '';
-    setupField('jev').value = setupField('gemini').value = setupField('openai').value = '';
-    const ocr = ['openai_ocr', 'gemini_ocr'].includes(d.vision_backend);
+    setupField('gemini').value = setupField('openai').value = '';
     const configured = d.vision_backend === 'openai_grid' ? (d.openai_grid_key_configured ?? d.openai_key_configured)
-      : d.vision_backend === 'openai_ocr' ? d.openai_key_configured : d.gemini_key_configured;
+      : d.gemini_key_configured;
     badge.className = configured ? 'badge ok' : 'badge warn';
     badge.textContent = d.vision_backend + (configured ? ' · 已配置' : ' · 缺少 Key');
-    note.textContent = (save ? '已保存。' : '') + (ocr && !d.ocr_installed ? '请安装 OCR。' : '') +
+    note.textContent = (save ? '已保存。' : '') +
       (d.restart_required ? '设备配置已更改，请重启相关服务。' : '');
     if (save && d.cleared_keys?.length) {
       note.textContent += '端点已更改，旧 Key 已清除（' + d.cleared_keys.join('、') + '）。';
@@ -113,10 +110,10 @@ function checkGrant(d, sent) {
   if (callWriter === sent && (!d.writer?.held_by_client || d.writer.scope !== 'call')) callWriter = null;
 }
 const localOperator = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && Boolean(pageOperatorToken);
-byId('confirm-device').disabled = !localOperator;
+byId('confirm-device').disabled = true;
 byId('confirm-device').addEventListener('click', async () => {
   const s = kvm, frame = s.frame, note = byId('confirm-note');
-  if (!localOperator || downInfo || !canInput(frame)) {
+  if (!localOperator || byId('confirm-device').disabled || downInfo || !canInput(frame)) {
     note.textContent = '请在本机控制台取得可操作的新画面后再确认。';
     return;
   }
@@ -270,6 +267,7 @@ async function pollKvmStatus() {
 }
 
 function updateControlStatus(d, ap, started) {
+  byId('confirm-device').disabled = !localOperator || d.control_capabilities?.operator_device_confirmation !== true;
   const s = kvm;
   if (d.stopped === true) {
     showStopped(d.control_epoch);
@@ -571,22 +569,21 @@ async function testWebSearch() {
 async function startCall() {
   const brief = document.getElementById('call-brief').value.trim();
   const target = document.getElementById('call-target').value.trim();
-  const channel = document.getElementById('call-channel').value;
+  const channel = 'manual';
   const audio_mode = document.getElementById('call-audio-mode').value;
   const voice = document.getElementById('call-voice').value;
   const web_search = document.getElementById('call-search').checked;
   const wait_for_answer = document.getElementById('call-wait').checked;
   if (!brief) { alert('请先填写通话任务说明'); return; }
-  const d = await callRequest('start', {target, brief, channel, audio_mode, voice, web_search, wait_for_answer, auto_dial: channel !== 'manual'});
+  const d = await callRequest('start', {target, brief, channel, audio_mode, voice, web_search, wait_for_answer, auto_dial:false});
   if (d.ok && typeof d.writer_token === 'string' && /^[0-9a-f]{64}$/.test(d.writer_token) && validToken(d.control_epoch) && !kvm.latched) {
     callWriter = d.writer_token;
     retirePreview('通话已取得控制权，等待新画面');
     kvm.epoch = d.control_epoch;
     kvm.reserved = true;
     callLog.textContent = `[CALL] 已启动 ${d.call_id} (${d.voice_model}, search=${d.web_search}, audio=${d.audio_mode})\n`;
-    if (d.dial && !d.dial.ok) appendLog(callLog, `[DIAL] 屏幕拨号提示 ${d.dial.error}`);
   } else if (d.ok) {
-    appendLog(callLog, '未收到有效的通话控制凭据，请核对状态，不要重复拨号。');
+    appendLog(callLog, '未收到有效的通话控制凭据，请核对状态，不要重复请求。');
   }
   pollStatus();
 }
@@ -658,8 +655,6 @@ async function startRun() {
   if (!goal) return;
   const payload = {
     goal,
-    use_jev: document.getElementById('use-jev').checked,
-    safety_confirm: document.getElementById('safe-chk').checked,
     max_steps: parseInt(document.getElementById('max-steps').value || '20', 10),
   };
   const r = await fetch('/api/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
@@ -686,7 +681,6 @@ function appendLog(box, line) {
 function formatEvent(ev) {
   if (ev.event === 'start') return `▶ [${ev.run_id}] ${ev.goal}`;
   if (ev.event === 'auto_orient') return `↻ 自动旋转对齐: ${ev.frame_w}x${ev.frame_h} -> orient=${ev.orient}`;
-  if (ev.event === 'jev') return `⚡ Step ${ev.step} Jev(${ev.ms}ms): ${ev.choice} conf=${ev.confidence} goal=${ev.goal_prob} ${ev.accepted ? '✓命中' : '↗升级Planner'}`;
   if (ev.event === 'decision') return `🧠 Step ${ev.step} [${ev.model} ${ev.ms}ms]: ${(ev.actions||[]).join(' ; ')} — ${ev.think||''}`;
   if (ev.event === 'action') return `   ↳ ${ev.desc} (${ev.ok ? 'ok' : 'err'})`;
   if (ev.event === 'settled') return `   ↳ 画面${ev.changed ? '已变化' : '无变化'} (mad=${ev.mad})`;
@@ -728,6 +722,12 @@ async function pollStatus() {
       }
       return;
     }
+    const ext = d.extensions;
+    const voiceEnabled = ext?.voice?.enabled === true;
+    const visionEnabled = ext?.vision?.enabled === true;
+    byId('voice-panel').hidden = byId('b-bt').hidden = byId('voice-help').hidden = !voiceEnabled;
+    byId('vision-panel').hidden = byId('b-model').hidden = !visionEnabled;
+    byId('extension-note').textContent = [ext?.vision?.error, ext?.voice?.error].filter(Boolean).join(' · ');
     const ap = d.screen || {};
     const hid = d.hid || {};
     const audio = d.audio || {};
@@ -746,7 +746,7 @@ async function pollStatus() {
           control_epoch:d.control_epoch, stopped:d.stopped, ready:d.ready, writer:d.writer,
           needs_observation:d.needs_observation, busy:!!d.job?.running || (!!d.writer && !d.writer.held_by_client),
           ble_connected:hid.ok === true && hid.ble_connected === true,
-          connection_states:d.connection_states,
+          connection_states:d.connection_states, control_capabilities:d.control_capabilities,
         }, {
           ready:ap.has_frame === true && (ap.frame_state === undefined || ap.frame_state === 'live'),
           connected:ap.airplay_connected, generation:ap.frame_generation, age_ms:ap.frame_age_ms,
@@ -771,8 +771,7 @@ async function pollStatus() {
       (bt.discoverable ? ' · 可发现配对中' : '');
 
     const m = d.models || {};
-    const decisions = m.decisions_enabled && m.decisions_model ? m.decisions_model + ' Decisions' : '';
-    document.getElementById('b-model').textContent = [decisions, m.plan_model, m.voice_model].filter(Boolean).join(' + ');
+    document.getElementById('b-model').textContent = [m.vision_model, m.voice_model].filter(Boolean).join(' + ');
 
     const job = d.job || {};
     const jb = document.getElementById('job-badge');
@@ -848,7 +847,7 @@ async function loadRuns() {
       goal.title = x.goal || '';
       goal.textContent = x.goal || x.run_id;
       detail.className = 'muted';
-      detail.textContent = `${x.status} · ${x.duration_s ?? '-'}s · ${x.kind === 'call' ? ('对话' + (x.rounds??0) + '句/搜' + (x.actions??0) + '次') : ((x.rounds??'-') + 'r · Jev ' + (x.jev_hits??0))}`;
+      detail.textContent = `${x.status} · ${x.duration_s ?? '-'}s · ${x.kind === 'call' ? ('对话' + (x.rounds??0) + '句/搜' + (x.actions??0) + '次') : ((x.rounds??'-') + ' 轮')}`;
       row.appendChild(goal);
       row.appendChild(detail);
       box.appendChild(row);

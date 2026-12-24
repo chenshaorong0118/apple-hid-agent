@@ -30,19 +30,10 @@ def test_console_inlines_static_assets_from_either_entry_point(monkeypatch, tmp_
         assert f'id="{element}"' in html
 
 
-def test_loop_compatibility_exports():
-    for name in (
-        "AgentLoop", "LoopConfig", "PageChanged", "_ObservedTap", "_ineligible_target",
-        "_same_sig", "require_live_screen", "frames_changed", "wait_settled_jpeg",
-    ):
-        assert callable(getattr(loop, name)), name
-    for name in (
-        "run", "_emit", "_is_stopped", "_resume_static", "_check_input", "_sync_orientation",
-        "_start_prep", "_record_tree", "_get_frame_and_tree", "_resolve_target", "_action_sig",
-        "_confirm_high_risk", "_settle", "_open_app", "_find_text", "_execute_one", "_live",
-        "_pixels", "_action_frame", "_observe_tap", "_dispatch_observed", "_settled_action",
-    ):
-        assert callable(getattr(loop.AgentLoop, name)), name
+def test_vision_loop_has_no_legacy_ocr_workers():
+    assert callable(loop.AgentLoop.run) and callable(loop.LoopConfig)
+    for removed in ("_start_prep", "_open_app", "_find_text", "_observe_tap", "_dispatch_observed"):
+        assert not hasattr(loop.AgentLoop, removed)
 
 
 def test_voice_and_controller_exports():
@@ -54,8 +45,8 @@ def test_voice_and_controller_exports():
     for name in ("_RETRY_DELAY_S", "FRAME_BYTES", "PipeWireAudioStream", "PipeWireAudioBridge",
                  "generate_dtmf_pcm24", "pcm16_rms", "websockets", "asyncio"):
         assert hasattr(voice, name), name
-    for name in ("_dependency", "_voice_write", "_CALL_TIMER_RE", "_HANGUP_LABELS",
-                 "RunLogger", "build_dial_goal", "find_red_hangup_button", "detect_call_timer_on_screen"):
+    for name in ("_dependency", "_voice_write",
+                 "RunLogger", "find_red_hangup_button"):
         assert hasattr(controller, name), name
 
 
@@ -67,9 +58,8 @@ def test_call_signatures():
         (session._activate_live, "(self, reason, preroll=b'')"),
         (session._retry_unanswered, "(self, item_id, delay=None)"),
         (session._handle_tool_call, "(self, msg)"),
-        (hub._await_dial_ready, "(self, call_id, stop, *, owner=None)"),
-        (hub.start_call, "(self, *, brief, target='', channel='phone', audio_mode=None, voice=None, "
-                         "web_search=None, wait_for_answer=True, ai_speak_first=True, auto_dial=True)"),
+        (hub.start_call, "(self, *, brief, target='', channel='manual', audio_mode=None, voice=None, "
+                         "web_search=None, wait_for_answer=True, ai_speak_first=True, auto_dial=False)"),
         (hub.stop_call, "(self, reason='stopped_by_user', *, hangup_device=False, call_id=None, wait=True)"),
         (hub.hangup_call_on_device, "(self, *, force=True, epoch=None, owner=None)"),
         (hub._hangup, "(self, force, epoch, owner)"),

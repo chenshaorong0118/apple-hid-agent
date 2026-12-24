@@ -93,16 +93,30 @@ def no_processes():
 def controller(tmp_path, factory=None):
     bridge = Mock(spec=AudioBridge)
     bridge.ensure_route.return_value = {"hfp_call_active": True}
-    return HubController(Config(openai_api_key="offline", runs_dir=tmp_path),
+    return HubController(Config(openai_api_key="offline", runs_dir=tmp_path, audio_mode="bluetooth"),
                          screen=Mock(), hid=Mock(), audio=bridge, audio_stream_factory=factory)
 
 
 def begin(hub, **options):
-    # Do not use mock=True: the real controller must launch a real session worker.
-    grant = hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False, auto_dial=False, **options)
-    assert grant["ok"]
-    hub._call._test_token = grant["writer_token"]
-    return hub._call
+    # Test the asynchronously granted call path. An instantaneous fake provider can
+    # finish before start_call publishes its grant; cover that ordering separately.
+    # The real worker still runs with its actual loop, cleanup and adapters.
+    release = threading.Event()
+    run = VoiceCallSession._run_thread
+
+    def after_grant(session):
+        release.wait()
+        run(session)
+
+    with patch.object(VoiceCallSession, "_run_thread", after_grant):
+        try:
+            grant = hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False, auto_dial=False, **options)
+            assert grant["ok"]
+            session = hub._call
+            session._test_token = grant["writer_token"]
+        finally:
+            release.set()
+    return session
 
 
 def stop_owned(hub, session):
@@ -212,6 +226,28 @@ def test_setup_deadline_closes_both_transports(tmp_path, stage):
     assert ("session.created" if stage == "wrong_first" else "timed out") in session.end_reason
 
 
+def test_setup_failure_before_grant_releases_writer_and_transports(tmp_path):
+    stream, ws = Stream(), Realtime(fail=True)
+    hub = controller(tmp_path, lambda _mode, _bridge: stream)
+    actual_start = VoiceCallSession.start
+    sessions = []
+
+    def start_and_finish(session):
+        sessions.append(session)
+        actual_start(session)
+        joined(session, "error")
+
+    # Reproduce the opposite legal scheduling order: the worker has failed and
+    # retired its writer before the controller can publish the start response.
+    with patch("iphone_hub.voice.websockets.connect", return_value=ws), \
+            patch.object(VoiceCallSession, "start", start_and_finish):
+        response = hub.start_call(brief="offline", wait_for_answer=False, ai_speak_first=False)
+    assert not response["ok"] and "writer_token" not in response
+    assert len(sessions) == 1 and sessions[0].end_reason == "handshake failed"
+    assert hub.writers.active is None and hub._call is None and hub._starting_call is None
+    assert ws.exited and stream.starts == stream.closes == 1
+
+
 def test_default_factory_uses_selected_bridge_and_mode(tmp_path):
     hub = controller(tmp_path)
     stream = Stream()
@@ -226,3 +262,46 @@ def test_direct_stream_and_factory_are_mutually_exclusive(tmp_path):
     with pytest.raises(ValueError, match="audio_stream"):
         VoiceCallSession(VoiceCallConfig("test", "", runs_dir=tmp_path),
                          audio_stream=Stream(), audio_stream_factory=Mock())
+
+
+def test_standalone_search_without_optional_sdk_is_actionable(tmp_path, monkeypatch, capsys):
+    import argparse
+    import sys
+
+    from iphone_hub.cmd_call import cmd_search
+
+    # Re-execute the optional module import, not an already-cached module from pytest collection.
+    monkeypatch.delitem(sys.modules, "iphone_hub.voice_prompts", raising=False)
+    monkeypatch.setitem(sys.modules, "openai", None)
+    assert cmd_search(argparse.Namespace(query="offline"), Config(runs_dir=tmp_path)) == 1
+    assert "pip install 'iphone-hub[voice]'" in capsys.readouterr().err
+
+
+def test_missing_voice_key_denied_before_writer_claim(tmp_path):
+    hub = controller(tmp_path)
+    hub.cfg.openai_api_key = ""
+    epoch = hub.manual.epoch
+    with patch.object(hub.writers, "claim_locked", wraps=hub.writers.claim_locked) as claim, \
+            patch("iphone_hub.voice.websockets.connect") as connect:
+        response = hub.start_call(brief="offline")
+        assert not response["ok"] and "OPENAI_API_KEY" in response["error"]
+        claim.assert_not_called()
+        connect.assert_not_called()
+    assert hub.manual.epoch == epoch and hub.writers.active is None and hub._call is None
+
+
+def test_voice_stop_still_allowed_after_key_removed(tmp_path):
+    stream = Stream()
+    hub = controller(tmp_path, lambda _mode, _bridge: stream)
+    ws = Realtime()
+    with patch("iphone_hub.voice.websockets.connect", return_value=ws):
+        session = begin(hub)
+        try:
+            assert stream.started.wait(3)
+            hub.cfg.openai_api_key = ""
+            with as_writer(session._test_token):
+                assert hub.stop_call()["ok"]
+        finally:
+            stop_owned(hub, session)
+            joined(session)
+    assert stream.starts == stream.closes == 1

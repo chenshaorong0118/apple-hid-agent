@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from .backends import make_backends
-from .config import Config
+from .config import Config, extension_error
 from .task_device import TaskDevice
 
 
@@ -31,8 +31,6 @@ def _run_via_daemon(args: argparse.Namespace, cfg: Config) -> int:
         payload={
             "goal": args.goal,
             "max_steps": args.max_steps,
-            "use_jev": not args.no_jev,
-            "safety_confirm": False if args.auto_confirm else cfg.safety_confirm,
         },
         timeout=4.0,
     )
@@ -89,6 +87,11 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
     if precise and not via_mcp:
         print("--precise-scroll requires VISION_BACKEND=live and a running hub", file=sys.stderr)
         return 2
+    if not args.mock and not args.direct and not via_mcp:
+        return cli._run_via_daemon(args, cfg)
+    if error := extension_error(cfg, "vision", require_provider=True):
+        print(error, file=sys.stderr)
+        return 2
     ctrl = None
     if via_mcp:
         from .live_device import LiveDevice
@@ -99,8 +102,6 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
             print(str(exc), file=sys.stderr)
             return 2
     else:
-        if not args.mock and not args.direct:
-            return cli._run_via_daemon(args, cfg)
         screen = cli.MockScreen(Path(args.mock_image) if args.mock_image else None) if args.mock else None
         ctrl = cli.HubController(cfg, mock=args.mock, screen=screen)
         try:
@@ -131,29 +132,25 @@ def cmd_run(args: argparse.Namespace, cfg: Config) -> int:
                 )
                 return 2
 
+        try:
+            brain = make_backends(cfg, via_mcp=via_mcp)
+        except (ValueError, RuntimeError, ImportError) as exc:
+            print(f"Cannot start vision: {exc}", file=sys.stderr)
+            return 2
         logger = cli.RunLogger(cfg.runs_dir, goal=args.goal)
-        brain, jev, use_ocr = make_backends(
-            cfg, use_jev=not args.no_jev, via_mcp=via_mcp,
-            openai_brain=cli.OpenAIBrain, luna=cli.LunaDecisionJev,
-        )
         loop = cli.AgentLoop(
             screen=screen,
             hid=hid,
             brain=brain,
-            tree_builder=cli.UITreeBuilder() if use_ocr else None,
             logger=logger,
             cfg=cli.LoopConfig(
-                use_ocr=use_ocr,
-                fast_settle=cfg.fast_settle_enabled or not use_ocr,
+                fast_settle=cfg.fast_settle_enabled,
                 save_debug_frames=cfg.save_debug_frames,
                 max_steps=args.max_steps,
                 screen_width=cfg.screen_width,
-                safety_confirm=False if args.auto_confirm else cfg.safety_confirm,
                 auto_orient=cfg.auto_orient and not via_mcp,
                 landscape_orient=cfg.landscape_orient,
-                action_cache_enabled=cfg.action_cache_enabled is True,
             ),
-            jev=jev,
             confirm_fn=(lambda *_: False) if via_mcp else None,
         )
         summary = loop.run(args.goal)

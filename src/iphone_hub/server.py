@@ -14,16 +14,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .call_detection import build_dial_goal, detect_call_timer_on_screen, find_red_hangup_button
-from .controller import (
-    HubController,
-    RunLogger,
-    VoiceCallSession,
-    collect_audio_status,
-    enable_bt_pairing,
-    ensure_hfp_routing,
-    inspect_pipewire_hfp,
-)
+from . import controller as _controller
+from .controller import HubController
 from .device_memory import DeviceMemory
 from .action_result import ControlDenied, outcome
 from .request_schema import decode_object, validate_operation
@@ -31,11 +23,15 @@ from .settings_store import SettingsStore
 from .web_ui import WEB_UI_HTML
 from .writer_lease import as_writer
 
-__all__ = [
-    "HubController", "create_server", "RunLogger", "VoiceCallSession",
-    "build_dial_goal", "detect_call_timer_on_screen", "find_red_hangup_button",
-    "collect_audio_status", "enable_bt_pairing", "ensure_hfp_routing", "inspect_pipewire_hfp",
-]
+__all__ = ["HubController", "create_server"]
+
+
+def __getattr__(name: str):
+    # Historical integration hooks are optional; importing the server is not.
+    if name in {"RunLogger", "VoiceCallSession", "find_red_hangup_button", "collect_audio_status",
+                "enable_bt_pairing", "ensure_hfp_routing", "inspect_pipewire_hfp"}:
+        return getattr(_controller, name)
+    raise AttributeError(name)
 
 
 _OPERATOR_META = '<meta id="hub-operator-token" name="hub-operator-token" content="">'
@@ -441,8 +437,6 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 res = controller.start_run(
                     goal=str(payload.get("goal", "")),
                     max_steps=int(payload.get("max_steps", 20)),
-                    use_jev=bool(payload.get("use_jev", True)),
-                    safety_confirm=payload.get("safety_confirm"),
                 )
                 self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT)
                 return
@@ -454,6 +448,9 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
             if path in {"/api/audio/bt-pair", "/api/audio/bt-route", "/api/audio/search-test"}:
                 try:
                     with controller.lease.mutation():
+                        if not controller.voice_enabled:
+                            self._send_json({"ok": False, "error": controller.voice_error}, HTTPStatus.CONFLICT)
+                            return
                         if path == "/api/audio/bt-pair":
                             res = controller.audio.enable_pairing(int(payload.get("timeout_s", 180)))
                             status = HTTPStatus.OK if res.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR
@@ -474,13 +471,13 @@ def create_server(controller: HubController, host: str = "127.0.0.1", port: int 
                 res = controller.start_call(
                     brief=str(payload.get("brief", "")),
                     target=str(payload.get("target", "")),
-                    channel=str(payload.get("channel", "phone")),
+                    channel=str(payload.get("channel", "manual")),
                     audio_mode=payload.get("audio_mode"),
                     voice=payload.get("voice"),
                     web_search=payload.get("web_search"),
                     wait_for_answer=bool(payload.get("wait_for_answer", True)),
                     ai_speak_first=bool(payload.get("ai_speak_first", True)),
-                    auto_dial=bool(payload.get("auto_dial", True)),
+                    auto_dial=bool(payload.get("auto_dial", False)),
                 )
                 self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.CONFLICT)
                 return

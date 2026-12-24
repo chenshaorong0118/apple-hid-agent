@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from iphone_hub.audio_pipewire import PipeWireAudioStream
-from iphone_hub.brain import BrainReply, parse_do_line
+from iphone_hub.brain import BrainReply, ParsedAction
 from iphone_hub.config import Config
 from iphone_hub.server import HubController, create_server
 from iphone_hub.telemetry import RunLogger
@@ -62,11 +62,10 @@ def test_run_storage_recovery(tmp_path, monkeypatch, failure):
     def start():
         brain = Mock(grid_ms=0)
         brain.decide.side_effect = [
-            BrainReply("test", "", "private thought", None, [parse_do_line(cmd)], 1)
-            for cmd in ("type private-input", "done private-answer")
+            BrainReply("test", "", "private thought", None, [ParsedAction(kind, value, {arg: value})], 1)
+            for kind, value, arg in [("type", "private-input", "text"), ("done", "private-answer", "answer")]
         ]
-        monkeypatch.setattr("iphone_hub.controller.make_backends", lambda *a, **kw: (brain, None, False))
-        assert hub.start_run("private-goal", safety_confirm=False)["ok"]
+        assert hub.start_run("private-goal", brain=brain)["ok"]
         hub._job_thread.join(5)
         assert not hub._job_thread.is_alive()
 

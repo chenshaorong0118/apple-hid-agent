@@ -10,7 +10,7 @@ from iphone_hub import bt_audio as bt
 from iphone_hub.config import Config
 from iphone_hub.controller import HubController
 from iphone_hub.hid import MockHID
-from iphone_hub.ports import PipeWireAudioBridge
+from iphone_hub.audio_pipewire import PipeWireAudioBridge
 from iphone_hub.screen import MockScreen
 from iphone_hub.voice import FRAME_BYTES, VoiceCallConfig, VoiceCallSession
 
@@ -216,8 +216,8 @@ def test_duplex_does_not_mean_answer_and_lost_route_fences_pcm_and_late_ui(tmp_p
     asyncio.run(exercise())
 
 
-def test_controller_disconnect_aborts_only_owned_dial_and_cannot_hang_up_new_session(tmp_path, native):
-    hub = HubController(Config(openai_api_key="offline", runs_dir=tmp_path), screen=MockScreen(), hid=MockHID())
+def test_controller_disconnect_retires_only_its_writer_never_redials_or_hangs_up_new_session(tmp_path, native):
+    hub = HubController(Config(openai_api_key="offline", runs_dir=tmp_path, audio_mode="bluetooth"), screen=MockScreen(), hid=MockHID())
     def confirm():
         _, headers = hub.manual.frame()
         hub.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
@@ -231,21 +231,23 @@ def test_controller_disconnect_aborts_only_owned_dial_and_cannot_hang_up_new_ses
         old._observe_route(hub.audio.ensure_route())
         native["gateway"] = gateways()
         assert not hub.get_audio_status()["call"]["hfp_active"]
-        stop.assert_called_once_with(owner=(old.call_id, "run"))
-        assert old.end_reason == "hfp_disconnected" and not hub._dial_run_id
+        stop.assert_not_called()
+        assert old.end_reason == "hfp_disconnected" and not hub.writers.active
         native["gateway"] = gateways(MAC)
         old.state = "ended"
         confirm()
         assert hub.start_call(brief="new", target="new")["ok"]
         old._emit("hfp_disconnected")
-        assert hub._dial_run_id == "run" and stop.call_count == 1 and dial.call_count == 2
+        assert hub.writers.active.session is hub._call and hub._call is not old
+        stop.assert_not_called()
+        dial.assert_not_called()
         hangup.assert_not_called()
 
 
 def test_late_worker_probe_cannot_restore_status_after_observed_disconnect(tmp_path, native):
     probe_in_flight, release = threading.Event(), threading.Event()
     stream = AsyncMock()
-    hub = HubController(Config(openai_api_key="offline", runs_dir=tmp_path), screen=MockScreen(), hid=MockHID(),
+    hub = HubController(Config(openai_api_key="offline", runs_dir=tmp_path, audio_mode="bluetooth"), screen=MockScreen(), hid=MockHID(),
                         audio_stream_factory=lambda mode, bridge: stream)
     observe = VoiceCallSession._observe_route
 
@@ -350,13 +352,6 @@ def idle_graph(profile="headset-audio-gateway", *, address=MAC, codec=None):
     }}]
 
 
-def dial_gate(tmp_path, bridge):
-    ctrl = HubController(Config(runs_dir=tmp_path), audio=bridge, screen=MockScreen(), hid=MockHID())
-    ctrl._call = Mock(call_id="dial")
-    ctrl._call.snapshot.return_value = {"state": "armed", "active": True, "audio_mode": "bluetooth"}
-    ctrl._await_dial_ready("dial", threading.Event())
-
-
 @pytest.mark.parametrize("error", [
     f'Call failed: Name "{SERVICE}" does not exist',
     f"Call failed: The name {SERVICE} was not provided by any .service files",
@@ -366,7 +361,7 @@ def dial_gate(tmp_path, bridge):
 def test_legacy_idle_then_wire_and_reread_same_phone(legacy, tmp_path, error):
     bridge = PipeWireAudioBridge().for_call()
     legacy.update(error=error, graph=idle_graph())
-    dial_gate(tmp_path, bridge)
+    assert bridge.status()["hfp_link_ready"] is True
     route = bridge.ensure_route()
     assert route["hfp_link_ready"] is True and not legacy["writes"]
     assert all(route[k] is False for k in ("from_phone_ready", "to_phone_ready", "hfp_call_active"))
@@ -400,7 +395,7 @@ def test_legacy_combined_ag_needs_selected_hfp_codec(legacy, codec):
     "online-empty", "invalid", "timeout", "access", "unrelated", "two", "incomplete", "not-paired",
     "not-ag", "wrong-card", "wrong-node", "a2dp", "off", "enum-only", "generic-ag", "off-controller",
 ])
-def test_legacy_fails_closed_at_dial_and_router(legacy, tmp_path, monkeypatch, case):
+def test_legacy_fails_closed_at_status_and_router(legacy, tmp_path, monkeypatch, case):
     legacy.update(graph=graph(rx=False, tx=False))
     if case in ("online-empty", "invalid"):
         legacy.update(error=None, gateway=gateways() if case == "online-empty" else "{}")
@@ -433,8 +428,8 @@ def test_legacy_fails_closed_at_dial_and_router(legacy, tmp_path, monkeypatch, c
     route = bt.ensure_hfp_routing()
     assert route["hfp_link_ready"] is (False if case in ("online-empty", "off-controller") else None)
     assert not route["hfp_call_active"] and not legacy["writes"]
-    with pytest.raises(RuntimeError, match="未拨号"):
-        dial_gate(tmp_path, PipeWireAudioBridge().for_call())
+    bridge = PipeWireAudioBridge().for_call()
+    assert bridge.status()["hfp_link_ready"] is not True and not legacy["writes"]
 
 
 @pytest.mark.parametrize("case", ["half", "foreign", "reused-id", "native-takeover"])

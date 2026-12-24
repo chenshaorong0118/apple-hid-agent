@@ -16,8 +16,7 @@ import cv2
 import psutil
 
 from .backends import model_status
-from .config import Config, OCR_BACKENDS
-from .decisions import decisions_provider
+from .config import Config, extension_error
 
 
 def _cmd_exists(name: str) -> str | None:
@@ -50,14 +49,15 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     elements = {name: cli._run_quick(["gst-inspect-1.0", name])[0] == 0
                 for name in ("videoconvert", "jpegenc", "multifilesink", "avdec_h264")}
     avahi_rc, avahi_out = cli._run_quick(["systemctl", "is-active", "avahi-daemon"])
-    bt_rc, bt_out = cli._run_quick(["systemctl", "is-active", "bluetooth"])
-    pw_rc, pw_out = cli._run_quick(["systemctl", "--user", "is-active", "pipewire"])
+    voice_error = extension_error(cfg, "voice")
+    bt_rc, bt_out = (-1, "") if voice_error else cli._run_quick(["systemctl", "is-active", "bluetooth"])
+    pw_rc, pw_out = (-1, "") if voice_error else cli._run_quick(["systemctl", "--user", "is-active", "pipewire"])
     ux_rc, ux_out = cli._run_quick(["systemctl", "--user", "is-active", "iphone-hub-uxplay.service"])
     web_rc, web_out = cli._run_quick(["systemctl", "--user", "is-active", "iphone-hub-web.service"])
     iw_rc, iw_out = cli._run_quick(["iw", "dev"])
 
     serial_port = cli.discover_serial_port(cfg.serial_port)
-    audio_st = cli.collect_audio_status()
+    audio_st = {"enabled": False, "error": voice_error} if voice_error else cli.collect_audio_status()
 
     checks = []
 
@@ -78,21 +78,16 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
     check("serial_rw", "hid", "skip" if access is None else "pass" if access else "fail",
           f"Read/write access to {serial_port}" if serial_port else "No port to test",
           "Check device permissions and dialout membership, then log in again.")
-    ocr = cfg.vision_backend in OCR_BACKENDS
-    ocr_ready = ocr and all(find_spec(pkg) for pkg in ("rapidocr_onnxruntime", "onnxruntime"))
-    check("ocr", "screen", "skip" if not ocr else "pass" if ocr_ready else "fail",
-          f"OCR for {cfg.vision_backend}", "Install local OCR with uv sync --locked --extra all.")
     check("mcp", "mcp", "pass" if find_spec("mcp") else "warn", "Optional MCP transport",
           "Install the mcp extra if using MCP.")
     models = model_status(cfg)
-    key = {"openai_grid": "OPENAI_GRID_API_KEY", "openai_ocr": "OPENAI_API_KEY"}.get(cfg.vision_backend, "GEMINI_API_KEY")
-    check("vision_key", "provider", "pass" if models["api_configured"] else "fail", cfg.vision_backend,
-          f"Configure {key} for the selected backend.")
-    provider = decisions_provider(cfg) if ocr else "none"
-    check("decisions_key", "provider", "skip" if provider == "none" else "pass" if models["decisions_enabled"] else "warn",
-          f"Decisions provider: {provider}", f"Set {provider.upper()}_API_KEY or disable Decisions.")
-    check("hfp", "hfp", "pass" if audio_st.get("bt_audio_ready") else "warn", "Bluetooth call audio",
-          "Check Bluetooth, the HFP HF profile and PipeWire virtual sinks if using calls.")
+    vision_error = extension_error(cfg, "vision")
+    key = "OPENAI_GRID_API_KEY" if cfg.vision_backend == "openai_grid" else "GEMINI_API_KEY"
+    check("vision", "provider", "skip" if vision_error else "pass", vision_error or cfg.vision_backend, "")
+    check("vision_key", "provider", "skip" if vision_error else "pass" if models["api_configured"] else "warn",
+          cfg.public_value(cfg.vision_backend), f"Configure {key} for the selected backend.")
+    check("hfp", "hfp", "skip" if voice_error else "pass" if audio_st.get("bt_audio_ready") else "warn",
+          voice_error or "Bluetooth call audio", "Check BlueZ, HFP and PipeWire if using calls.")
 
     wifi_5g = False
     wifi_line = ""
@@ -146,11 +141,8 @@ def collect_doctor(cfg: Config) -> dict[str, Any]:
         },
         "api": {
             "openai_key_configured": bool(cfg.openai_api_key),
-            "base_url": cfg.openai_base_url or "https://api.openai.com/v1",
-            "decisions_enabled": cfg.decisions_enabled,
-            "decisions_model": cfg.decisions_model,
-            "fast_model": cfg.fast_model,
-            "plan_model": cfg.plan_model,
+            "vision_backend": models["vision_backend"],
+            "vision_model": models["vision_model"],
             "voice_model": cfg.voice_model,
             "voice_web_search": cfg.voice_web_search,
             "voice_search_model": cfg.voice_search_model,
@@ -194,8 +186,8 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
         f"uxplay-svc={mark(s['iphone_hub_uxplay'])} web-svc={mark(s['iphone_hub_web'])}"
     )
     au = data["audio"]
-    ctrl = au["bluetooth"]["controller"]
-    pw = au["pipewire"]
+    ctrl = (au.get("bluetooth") or {}).get("controller") or {}
+    pw = au.get("pipewire") or {}
     print(
         f"BT Audio   : ctrl={ctrl.get('name')} hfp_hf={mark(bool(ctrl.get('hfp_hf_supported')))} "
         f"virtual_sinks={mark(bool(pw.get('virtual_sinks_ready')))} {_audio_summary(au)}"
@@ -207,7 +199,7 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
     a = data["api"]
     print(
         f"OpenAI API : key={'SET' if a['openai_key_configured'] else 'EMPTY (.env)'} | "
-        f"jev={a['decisions_model'] if a['decisions_enabled'] else 'off'} | plan={a['plan_model']} | "
+        f"vision={a['vision_backend']}: {a['vision_model']} | "
         f"voice={a['voice_model']} (search={'ON:' + a['voice_search_model'] if a['voice_web_search'] else 'OFF'})"
     )
     print(f"Web UI     : {a['web_url']}/")
@@ -242,8 +234,8 @@ def _print_status(st: dict[str, Any], *, via_daemon: bool = False) -> int:
         f"{_audio_summary(au)} | call={call.get('state', 'idle')}"
     )
     print(
-        f"Models     : Jev={'ON (' + md['decisions_model'] + ')' if md['decisions_enabled'] else 'OFF'} | "
-        f"Planner={md['plan_model']} | Voice={md.get('voice_model')} "
+        f"Models     : {md.get('vision_backend', 'unknown')} | "
+        f"Vision={md.get('vision_model')} | Voice={md.get('voice_model')} "
         f"(WebSearch={'ON:' + str(md.get('voice_search_model')) if md.get('voice_web_search') else 'OFF'})"
     )
     print(f"Ready      : {'YES (Zero-App Ready)' if st['ready'] else 'NO'}")
@@ -327,29 +319,15 @@ def cmd_bench(args: argparse.Namespace, cfg: Config) -> int:
 
     rounds = max(3, int(args.rounds))
     logger = cli.RunLogger(cfg.runs_dir, run_id=f"bench-{time.strftime('%Y%m%d-%H%M%S')}", goal=f"offline-bench-{rounds}r")
-    builder = cli.UITreeBuilder(cache_size=0)
     full_img = cli.generate_synthetic_iphone_screen(1179, 2556)
     full_img_alt = full_img.copy()
     cv2.rectangle(full_img_alt, (60, 160), (420, 230), (235, 240, 250), -1)
-
-    t_cold0 = time.perf_counter()
-    small_warm = cli.resize_to_width(full_img, cfg.screen_width)
-    warm_tree = builder.build(small_warm)
-    cold_ms = round((time.perf_counter() - t_cold0) * 1000.0, 1)
-    logger.record_stage("cold_start_ocr", cold_ms, elements=len(warm_tree.elements))
-    logger.save_step_artifact(0, "synthetic_540.jpg", cli.encode_jpeg(small_warm))
-    logger.save_step_artifact(0, "tree.txt", warm_tree.listing())
 
     for _ in range(1, rounds + 1):
         t0 = time.perf_counter()
         small = cli.resize_to_width(full_img, cfg.screen_width)
         _ = cli.encode_jpeg(small, quality=80)
         logger.record_stage("resize_jpeg", (time.perf_counter() - t0) * 1000.0)
-
-        tree = builder.build(small)
-        logger.record_stage("uitree_ocr", tree.ocr_ms, elements=len(tree.elements))
-        logger.record_stage("uitree_cv", tree.cv_ms)
-        logger.record_stage("uitree_total", tree.total_ms)
 
         t_diff0 = time.perf_counter()
         _ = cli.frames_changed(small, cli.resize_to_width(full_img_alt, cfg.screen_width))
@@ -363,13 +341,8 @@ def cmd_bench(args: argparse.Namespace, cfg: Config) -> int:
     lat = summary["latencies"]
     res = summary["resources"]
     print("=== iPhone Hub Offline Benchmark ===")
-    print(f"Synthetic Frame  : 1179x2556 -> {cfg.screen_width}px | detected {len(warm_tree.elements)} UI elements")
-    print(f"Cold Start OCR   : {cold_ms:.1f} ms")
+    print(f"Synthetic Frame  : 1179x2556 -> {cfg.screen_width}px")
     print(f"Resize + JPEG    : P50={lat['resize_jpeg']['p50_ms']} ms | P95={lat['resize_jpeg']['p95_ms']} ms")
-    print(
-        f"UITree Total     : P50={lat['uitree_total']['p50_ms']} ms | P95={lat['uitree_total']['p95_ms']} ms "
-        f"(OCR P50={lat['uitree_ocr']['p50_ms']} ms, CV P50={lat['uitree_cv']['p50_ms']} ms)"
-    )
     print(f"Frame Diff (MAD) : P50={lat['frame_diff']['p50_ms']} ms")
     if h264_bench.get("available"):
         print(
@@ -382,18 +355,4 @@ def cmd_bench(args: argparse.Namespace, cfg: Config) -> int:
     )
     print(f"Min Spec Est.    : {res['estimated_min_spec']['note']}")
     print(f"Artifacts saved  : {logger.root}")
-    return 0
-
-
-def cmd_tree(args: argparse.Namespace, cfg: Config) -> int:
-    from . import cli
-
-    bgr = cv2.imread(args.image)
-    if bgr is None:
-        print(f"Error: cannot read image {args.image}", file=sys.stderr)
-        return 1
-    small = cli.resize_to_width(bgr, cfg.screen_width)
-    tree = cli.UITreeBuilder().build(small)
-    print(f"Built UITree in {tree.total_ms} ms (OCR {tree.ocr_ms} ms, CV {tree.cv_ms} ms), {len(tree.elements)} elements:")
-    print(tree.listing())
     return 0

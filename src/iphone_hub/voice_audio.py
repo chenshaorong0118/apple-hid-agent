@@ -76,21 +76,6 @@ class VoiceAudio:
                 await self._activate_live("wait_for_answer_disabled")
             await voice.asyncio.sleep(0.75)
 
-    async def _ui_answer_loop(self) -> None:
-        """Fast (<35ms) top-center call timer detector (00:00 / 00:01) to open gate immediately on pickup."""
-        from . import voice
-
-        while not self._stop_req.is_set() and self.gate_state == "armed":
-            if self._route_ready():
-                try:
-                    reason = await voice.asyncio.to_thread(self.check_ui_answered)  # type: ignore[arg-type]
-                    if reason and self.gate_state == "armed":
-                        await self._activate_live(reason)
-                        return
-                except Exception:
-                    pass
-            await voice.asyncio.sleep(0.35)
-
     async def _activate_live(self, reason: str, preroll: bytes = b"") -> None:
         from . import voice
 

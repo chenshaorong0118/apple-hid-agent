@@ -44,7 +44,7 @@ https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 | **免装 App / 免开发者模式** | ✅ | ❌ | ✅（需开辅助触控） | ✅（仅 macOS） |
 | **触控体验** | ✅ 原生瞬时 N 指 | 单指 / 受限框架 | ❌ 悬浮球拖光标 | 单指指针 |
 | **中文与 Emoji 输入** | ✅ 直接打字（不碰剪贴板） | 视实现而定 | ⚠️ 剪贴板粘贴 | 宿主机输入法 |
-| **双向 AI 语音通话** | ✅ 原生内置 | ❌ 需另配音频 | ❌ 需另配音频 | ❌ |
+| **双向 AI 语音通话** | ✅ 可选 HFP | ❌ 需另配音频 | ❌ 需另配音频 | ❌ |
 
 <a id="minimal-hardware"></a>
 ## 硬件与平台支持
@@ -62,7 +62,7 @@ https://github.com/user-attachments/assets/28758a57-7ee1-45b5-87b0-292c62730a67
 
 <details><summary>进阶规格、可选语音通话与硬件可移植性</summary>
 
-- **低资源占用** · 不启用本地 OCR 时，投屏、MCP 与蓝牙控制可在低功耗主机上轻量运行（归档实测启用本地 OCR 时进程峰值约 428.5 MB RSS）。
+- **无本地模型或 OCR 引擎** · Core 仍用无界面 OpenCV 校验帧。低功耗 ARM 上要把守护进程和 UxPlay 解码器一起计量；本版尚未在 S905X3 上重测性能。
 - **可选双向语音通话** · 仅在需要 AI 接打电话时，要求主机支持经典蓝牙通话音频（BlueZ + PipeWire）并与手机另行配对；日常屏幕控制使用 ESP32-S3 时主机无需自带蓝牙。
 - **硬件可移植性** · 任何支持同套多指与 Unicode HID 描述符的 BLE 芯片或主机蓝牙栈均可适配（详见[硬件与协议文档](docs/hardware-and-protocol.md)）；其他投屏接收端或采集卡可通过取帧适配接入。
 
@@ -94,7 +94,19 @@ curl -fsSL https://raw.githubusercontent.com/chenshaorong0118/apple-hid-agent/ma
 cd ~/apple-hid-agent
 ```
 
-默认安装轻量 MCP 环境。如需本地 OCR，在仓库目录运行 `bash install.sh --with-ocr`。
+安装脚本默认提供 **Core + MCP**。在仓库目录按需选择：
+
+| 用途 | 安装命令 |
+| --- | --- |
+| 裸 Web KVM：AirPlay + USB/BLE HID，不需要模型 SDK 或 API Key | `uv sync --locked` |
+| 让外部智能体通过 MCP 控制 | `bash install.sh` |
+| MCP + 纯截图视觉或 Gemini Live | `uv sync --locked --extra mcp --extra vision` |
+| MCP + 手动拨通后的 HFP 双向语音 | `uv sync --locked --extra mcp --extra voice` |
+| 三项扩展全装 | `bash install.sh --all` |
+
+**从旧 OCR 环境升级？** 两个 OpenCV 发行包原先共用 `cv2/` 文件。若检测到旧的 `opencv-python`，或 headless 安装记录仍在但找不到 `cv2` 模块，`bash install.sh` 会在同次同步中重装保留的 headless 包。直接升级或上次同步后已无法 `import cv2`，请一次性加 `--reinstall-package opencv-python-headless`，如 `uv sync --locked --extra all --reinstall-package opencv-python-headless`。全新 venv 无需修复。
+
+同一次同步请列出希望保留的所有 extra。Core 不需要旧 RapidOCR 或语音模型；外部适配单独见 [Skydive](tools/skydive/README.md)。
 
 ### 2 · 刷写与配对
 
@@ -131,15 +143,15 @@ uv run --no-sync hub serve
 
 另开终端启动上述服务，在主机打开 [Web KVM](http://127.0.0.1:8765/)。先确认预览跟着手机变化，再点一个图标。手动控制与 MCP 设备接口无需模型密钥。需要模型时，用仅限本机的「快速配置」填写密钥。
 
-**急停**　控制台获得焦点且输入法未在组字时按 `Esc`，锁定新输入，停止自动化和 AI 语音。已开始的手势可能执行完，手机通话默认保持。核对手机后，在主机本地控制台输入独立恢复密钥。密钥文件路径见 `hub serve` 启动日志，请勿将密钥交给模型。[访问与恢复说明](docs/mcp-kvm.md)
+**急停**　控制台获得焦点且输入法未在组字时按 `Esc`，锁定新输入，停止自动化和 AI 语音。已开始的手势可能执行完，手机通话默认保持。核对手机后，在宿主机回环控制台点击「恢复控制」。操作令牌仅供本地页面使用，不交给模型。恢复会使旧票作废，不会自动续跑。[访问与恢复说明](docs/mcp-kvm.md)
 
 <details><summary>接入 Gemini Live、Claude Code、Codex、OpenClaw、Ollama 或蓝牙通话</summary>
 
-- **Gemini Live（推荐快轨）** — 在快速配置选择 `live` 并填入 `GEMINI_API_KEY`，运行 `uv run --no-sync hub run "打开设置"`；可选 `LIVE_GRID_RECOVERY=1` 开启握手预热与单步网格降级恢复。详见 [Live 指南](docs/gemini-live.md)。
+- **Gemini Live（需要 `[vision]`）** — 在快速配置选择 `live` 并填入 `GEMINI_API_KEY`，运行 `uv run --no-sync hub run "打开设置"`；可选 `LIVE_GRID_RECOVERY=1` 开启握手预热与单步网格降级恢复。详见 [Live 指南](docs/gemini-live.md)。
 - **Claude Code / Codex / OpenClaw（MCP）** — 让客户端在仓库根目录启动 `uv run --no-sync hub mcp --transport stdio`。详见 [MCP 与 KVM 指南](docs/mcp-kvm.md)。
 - **OpenAI / 本地 Ollama & vLLM（`openai_grid`）** — 本机回环地址支持免 Key 直连 Ollama/vLLM，或填任意支持图片与 `tool_choice` 的兼容接口。
-- **OpenAI + 本地 OCR（默认不变）** — 保持 `VISION_BACKEND=openai_ocr`，填 `OPENAI_API_KEY` 并运行 `uv sync --extra all`。
-- **经典蓝牙 HFP 通话** — 手机另行配对 Linux 主机。选用 USB 音频时，输入与输出必须具有相同的设备 ID。详见[硬件与音频指南](docs/hardware-and-protocol.md)。
+- **纯截图视觉** — 默认 `flash_grid` 使用 Gemini API Key，也可显式选 `openai_grid` 并配置可读图的 OpenAI 兼容端点。两者都看当前 JPEG，不需要 Live 视频连接、本地 OCR 控件树或缓存点按。
+- **经典蓝牙 HFP 通话** — 安装 `[voice]`，设 `AUDIO_MODE=bluetooth`，手机另行配对 Linux 主机，由人手动拨号；不再提供内置自动代拨。选用 USB 音频时，输入与输出必须具有相同的设备 ID。详见[硬件与音频指南](docs/hardware-and-protocol.md)。
 
 </details>
 
@@ -147,7 +159,7 @@ uv run --no-sync hub serve
 
 **脚本迁移**　先启动 `hub serve`。用 `hub observe --output view.jpg` 取图，根据这张图确定操作，把同次返回的 `--frame-id` 和 `--control-epoch` 传给动作命令。旧版 `/api/hid` 无票写入会被拒绝。守护进程失联后 CLI 不会自动转串口。详见[迁移示例和独占直连](docs/control-api.md)。
 
-**谁能控制手机**　同一时刻只允许一个任务写入，其他客户端仍可观察和急停。自动拨号或物理挂断前，先核对投屏、BLE 键盘与 HFP 音频都属于同一台手机，在宿主机本地控制台用独立操作密钥确认。连接或路由变化后需重新核对。后台通话请保管 CLI 提示的私有文件，后续命令通过 `--writer-file` 指定它。详见[通话控制权](docs/control-api.md#call-ownership)。
+**谁能控制手机**　同一时刻只允许一个任务写入，其他客户端仍可观察和急停。物理挂断前，先核对投屏、BLE 键盘与 HFP 音频都属于同一台手机，在宿主机回环控制台点击同机确认。连接或路由变化后需重新核对。后台通话请保管 CLI 提示的私有文件，后续命令通过 `--writer-file` 指定它。详见[通话控制权](docs/control-api.md#call-ownership)。
 
 ```sh
 uv run --no-sync hub status

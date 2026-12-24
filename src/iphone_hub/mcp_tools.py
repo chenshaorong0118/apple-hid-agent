@@ -13,10 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from .action_result import outcome
 from .config import Config
 from .daemon_client import MCPDaemon
-from .manual_control import (
-    GESTURE_MAX_MS, GESTURE_MIN_MS, HOLD_MAX_MS, HOLD_MIN_MS, MAX_TEXT_UNITS, valid_text,
+from .control_contract import (
+    GESTURE_MAX_MS, GESTURE_MIN_MS, HOLD_MAX_MS, HOLD_MIN_MS, MAX_FRAME_AGE_S, MAX_TEXT_UNITS, jpeg_dimensions, valid_text,
 )
-from .screen import MAX_FRAME_AGE_S, jpeg_dimensions
 from .task_lease import safe_label
 
 Ticket = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]

@@ -32,9 +32,9 @@ def test_ids_with_frozen_clock_and_legacy_directory(tmp_path):
     assert HubController(Config(runs_dir=tmp_path), mock=True).list_runs()[0]["run_id"] == stamp
 
 
-@pytest.mark.parametrize("stage", ["constructor", "start", "dial", "stop"])
+@pytest.mark.parametrize("stage", ["constructor", "start", "stop"])
 def test_stop_does_not_wait_for_voice_or_publish_stale_owner(stage, tmp_path, monkeypatch):
-    hub = HubController(Config(openai_api_key="fake", runs_dir=tmp_path), mock=True)
+    hub = HubController(Config(openai_api_key="fake", runs_dir=tmp_path, audio_mode="bluetooth"), mock=True)
     hub.mock = False
     entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
 
@@ -59,19 +59,11 @@ def test_stop_does_not_wait_for_voice_or_publish_stale_owner(stage, tmp_path, mo
         def snapshot(self):
             return {"active": True, "call_id": self.call_id}
 
-    def dial(*args, **kwargs):
-        block("dial")
-        return {"ok": True, "run_id": "dial"}
-
     monkeypatch.setattr(server, "VoiceCallSession", Session)
-    # Isolate cancellation during an already-authorized dial from the pairing preflight.
-    monkeypatch.setattr(hub.links, "require_locked", Mock())
-    monkeypatch.setattr(hub, "start_run", dial)
-    monkeypatch.setattr(hub, "stop_run", Mock(return_value={"ok": True}))
     epoch = hub.manual.epoch
     with ThreadPoolExecutor(3) as pool:
         try:
-            start = pool.submit(hub.start_call, brief="test", target="123" if stage == "dial" else "")
+            start = pool.submit(hub.start_call, brief="test")
             if stage == "stop":
                 assert start.result(1)["ok"]
             else:
@@ -89,36 +81,32 @@ def test_stop_does_not_wait_for_voice_or_publish_stale_owner(stage, tmp_path, mo
             assert start.result(1) == {"ok": False, "error": "Control stopped"}
             assert hub._call is None
         assert stopped.wait(1)
-        if stage == "dial":
-            hub.stop_run.assert_called_with(owner=("test", "dial"))
 
 
-def test_stop_during_dial_logger_setup(tmp_path, monkeypatch):
+def test_stop_during_vision_logger_setup(tmp_path, monkeypatch):
     hub = HubController(Config(runs_dir=tmp_path), mock=True)
     entered, release = threading.Event(), threading.Event()
 
     def logger(*args, **kwargs):
         entered.set()
         assert release.wait(5)
-        return Mock(run_id="dial")
+        return Mock(run_id="vision")
 
     monkeypatch.setattr(server, "RunLogger", logger)
     with ThreadPoolExecutor(2) as pool:
-        start = pool.submit(hub.start_call, brief="test", target="123")
+        start = pool.submit(hub.start_run, "observe screen", brain=Mock())
         try:
             assert entered.wait(2)
-            session = hub._call
             result = pool.submit(hub.manual.stop).result(1)
-            assert result["run_stop_requested"] and session._stop_req.is_set()
-            assert hub._call is None
+            assert result["run_stop_requested"] and not result["device_hangup_requested"]
         finally:
             release.set()
         assert start.result(1) == {"ok": False, "error": "Control stopped"}
-    assert hub._job_thread is None and not hub._job_state["running"]
+    assert hub._job_thread is None and not hub._job_state["running"] and not hub.writers.active
 
 
 def test_http_ownership_and_finished_snapshots_without_sockets(tmp_path):
-    hub = HubController(Config(runs_dir=tmp_path), mock=True)
+    hub = HubController(Config(runs_dir=tmp_path, audio_mode="bluetooth"), mock=True)
     with patch.object(server.ThreadingHTTPServer, "__init__", return_value=None) as init:
         server.create_server(hub)
     handler = init.call_args.args[-1]
@@ -131,13 +119,13 @@ def test_http_ownership_and_finished_snapshots_without_sockets(tmp_path):
 
     with patch("iphone_hub.server.RunLogger", side_effect=[Mock(run_id="a b"), Mock(run_id="new")]), \
             patch("threading.Thread.start"):
-        hub.start_run("first")
+        hub.start_run("first", brain=Mock())
         for n in range(250):
             hub._append_event_locked({"n": n})
         with hub._job_lock:
             hub._job_state.update(running=False, status="done", summary={"answer": "first"})
             hub.writers.release_locked(hub._run_owner)
-        hub.start_run("second")
+        hub.start_run("second", brain=Mock())
     old = request("/api/status?run_id=a%20b")
     assert old["job"]["summary"] == {"answer": "first"}
     assert old["event_seq"] == 250 and old["events_dropped"] == 210

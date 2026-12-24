@@ -46,18 +46,18 @@ The [UxPlay runner](../scripts/uxplay-runner.sh) expects `/usr/bin/uxplay`, GStr
 
 ## Optional HFP calls · 可选通话
 
-The Linux host acts as a Classic Bluetooth headset. The ESP32-S3 handles input only. Install BlueZ, PipeWire and WirePlumber and configure `OPENAI_API_KEY` for OpenAI Realtime. Include OCR for automated dialing. Stop manual UxPlay and hub processes before installing persistent services.
+The Linux host acts as a Classic Bluetooth headset. The ESP32-S3 handles input only. Install BlueZ, PipeWire and WirePlumber and configure `OPENAI_API_KEY` for OpenAI Realtime. Install `[voice]`, set `AUDIO_MODE=bluetooth`, and dial manually. Stop manual UxPlay and hub processes before installing persistent services.
 
-主机通过经典蓝牙传送通话音频，开发板只负责输入。准备好上述音频组件和 OpenAI 密钥，自动拨号需安装 OCR。先关闭手动运行的投屏和服务进程。以下[安装脚本](../scripts/install-linux.sh)会写入用户配置、重启音频服务并启用常驻服务，可能中断当前音频。
+主机通过经典蓝牙传送通话音频，开发板只负责输入。准备好上述音频组件和 OpenAI 密钥，安装 `[voice]`，配置 `AUDIO_MODE=bluetooth`，再手动拨号。先关闭手动运行的投屏和服务进程。以下[安装脚本](../scripts/install-linux.sh)会写入用户配置、重启音频服务并启用常驻服务，可能中断当前音频。
 
 ```sh
 uv sync --extra all
-bash scripts/install-linux.sh
+bash scripts/install-linux.sh --with-hfp
 systemctl --user status iphone-hub-uxplay iphone-hub-web
 uv run --no-sync hub bt pair
 ```
 
-The installer restarts PipeWire and WirePlumber and enables both user services. Pair the **Linux host** in the phone’s Bluetooth settings for HFP. Keep the board paired for touch. Do not launch another `hub serve` while the web service is active.
+Only `--with-hfp` writes the project's audio configuration and restarts PipeWire and WirePlumber. Without it, the installer enables the receiver and Web services and leaves existing audio settings untouched. Pair the **Linux host** in the phone’s Bluetooth settings for HFP. Keep the board paired for touch. Do not launch another `hub serve` while the web service is active.
 
 在手机蓝牙设置中另行配对 **Linux 主机**，保留开发板配对。常驻服务运行时无需重复启动 `hub serve`。仅在获授权的设备上使用，并遵循[安全说明](../SECURITY.md)。
 

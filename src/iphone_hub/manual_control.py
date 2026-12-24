@@ -6,7 +6,6 @@ import base64
 import secrets
 import threading
 import time
-import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterator
@@ -15,8 +14,11 @@ import cv2
 import numpy as np
 
 from .action_result import ControlDenied, compound, outcome, perform
+from .control_contract import (
+    GESTURE_MAX_MS, GESTURE_MIN_MS, HOLD_MAX_MS, HOLD_MIN_MS, MAX_FRAME_AGE_S, valid_text,
+)
 from .hid import KEY_MAP
-from .screen import MAX_FRAME_AGE_S, FrameTimeout, LiveJPEG, screen_status, wait_settled_jpeg
+from .screen import FrameTimeout, LiveJPEG, screen_status, wait_settled_jpeg
 
 if TYPE_CHECKING:
     from .controller import HubController
@@ -26,7 +28,7 @@ CAPABILITIES = {
     "hid_version": 2, "frame_endpoint": "/api/kvm/frame", "frame_id_required": True,
     "wake_home_epoch_only": True, "one_use": True, "ticket_ttl_s": 15,
     "writer_endpoint": "/api/kvm/writer", "writer_header": "X-Writer-Token",
-    "operator_device_confirmation": True, "abort_inflight": False,
+    "abort_inflight": False,
 }
 
 
@@ -36,9 +38,6 @@ def migration_required() -> dict[str, Any]:
             "code": "observation_required", "migration": dict(CAPABILITIES)}
 
 
-MAX_TEXT_UNITS = 128
-HOLD_MIN_MS, HOLD_MAX_MS = 10, 1000
-GESTURE_MIN_MS, GESTURE_MAX_MS = 50, 2000
 _MAX_AGE_NS = int(MAX_FRAME_AGE_S * 1e9)
 _TICKET_TTL_NS = CAPABILITIES["ticket_ttl_s"] * 1_000_000_000
 _VISUAL_MAD_THRESHOLD = 12.0
@@ -47,14 +46,6 @@ _MAX_RAW_BYTES = 1400 * 1024  # Includes all pages; leave JSON + base64 overhead
 _LIST_BUDGET_S = 8.0
 _SETTLE_TIMEOUT_S = 1.8
 
-
-
-def valid_text(text: object) -> bool:
-    # type_text maps line breaks to Enter. Reject controls *before* constructing any HID command.
-    return (isinstance(text, str) and 0 < len(text) <= MAX_TEXT_UNITS
-            and not any(unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in text)
-            and len(text.encode("utf-16-le")) <= 2 * MAX_TEXT_UNITS
-            and len(("w:" + text).encode("utf-8")) <= 1024)
 
 
 def _command(payload: dict[str, Any], *, legacy: bool = False) -> tuple[str, tuple]:
@@ -274,6 +265,10 @@ class ActionGate:
         finally:
             self._serial.release()
 
+    def capabilities(self) -> dict[str, Any]:
+        # HFP confirmation needs a local bridge, not a model credential.
+        return {**CAPABILITIES, "operator_device_confirmation": self._hub._idle_audio is not None}
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             revision = self._revision
@@ -302,7 +297,7 @@ class ActionGate:
                 **({"lease": lease} if lease else {}),
                 **({"writer": writer} if writer else {}),
                 "ok": True, "control_epoch": self._epoch, "busy": busy, "ble_connected": ble,
-                "control_capabilities": dict(CAPABILITIES),
+                "control_capabilities": self.capabilities(),
                 "stopped": self.inhibited.is_set(), "abort_inflight": False,
                 "needs_observation": self._needs_observation,
                 "ready": live and ble and not busy and not self.inhibited.is_set() and not self._needs_observation,
@@ -411,6 +406,8 @@ class ActionGate:
                 # The previous call's PipeWire selection deliberately latches disconnect.
                 bridge = self._hub.audio if owner and owner.session is not None else self._hub._idle_audio
                 revision = self._hub.links.revision
+            if bridge is None:
+                raise ControlDenied(self._hub.voice_error)
             self._hub.links.hfp(bridge.inspect_hfp())
             self._prepare("confirm", ticket)
             with self._lock:
@@ -420,19 +417,6 @@ class ActionGate:
                     raise ControlDenied("Device changed")
                 self._hub.links.confirm_locked()
                 return {"ok": True, "device_association": self._hub.links.status_locked()}
-
-    def verify_dial(self, owner) -> None:
-        """Before planning and before each auto-dial write, including text and keys."""
-        if self._hub.mock:
-            return
-        self._hub.links.hfp(self._hub.audio.inspect_hfp())
-        self._read_frame()
-        with self._lock:
-            if (owner is None or owner is not self._hub.writers.check_locked(voice=True)
-                    or owner.session is not self._hub._call
-                    or owner.stopping or self._hub._stop_event.is_set()):
-                raise ControlDenied("Call replaced or stopped")
-            self._hub.links.require_locked()
 
     def hangup_ticket(self, source: LiveJPEG | None) -> _Ticket:
         if source is None or not self._writing:

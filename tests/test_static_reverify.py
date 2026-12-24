@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import time
-from concurrent.futures import Future
 from unittest.mock import Mock
 
 import cv2
@@ -23,7 +22,6 @@ from iphone_hub.screen import (
     verify_static_frame,
 )
 from iphone_hub.telemetry import RunLogger
-from iphone_hub.uitree import UIElement, UITree
 
 
 def _base_screen(height: int = 800, width: int = 400) -> np.ndarray:
@@ -36,20 +34,6 @@ def _base_screen(height: int = 800, width: int = 400) -> np.ndarray:
 
 def _events(logger: RunLogger) -> list[dict]:
     return [json.loads(line) for line in logger.events_path.read_text(encoding="utf-8").splitlines()]
-
-
-class _FakeTreeBuilder:
-    def __init__(self, label: str = "Notes", cx: int = 500, cy: int = 500) -> None:
-        self.label = label
-        self.cx = cx
-        self.cy = cy
-        self.calls: list[bool] = []
-
-    def build(self, bgr: np.ndarray, *, use_cache: bool = True) -> UITree:
-        self.calls.append(use_cache)
-        h, w = bgr.shape[:2]
-        elem = UIElement(1, "button", self.label, (60, 360, 340, 440), self.cx, self.cy)
-        return UITree(w, h, [elem])
 
 
 class _StaticResumeScreen(MockScreen):
@@ -171,53 +155,8 @@ def test_verify_static_frame_rejects_black_shape_and_bad_target():
     assert ok is False and metrics["reason"] == "invalid_target"
 
 
-def test_ocr_static_reverify_executes_safe_tap_without_replanning(tmp_path):
-    initial = _base_screen()
-    resumed = initial.copy()
-    cv2.rectangle(resumed, (15, 4), (140, 40), (245, 245, 245), -1)  # Status bar only
-    after_tap = np.full_like(initial, 175)
-
-    screen = _StaticResumeScreen(initial, resumed, after_tap=after_tap)
-    hid = MockHID()
-    builder = _FakeTreeBuilder(label="Notes", cx=500, cy=500)
-    brain = Mock()
-
-    calls = 0
-
-    def decide(**kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            screen.stale = True  # Expired while OCR + planner ran
-            return BrainReply("test", "", "", None, [ParsedAction("tap_id", "tap #1", {"id": 1})], 10.0)
-        return BrainReply("test", "", "", None, [ParsedAction("done", 'done "ok"', {"answer": "ok"})], 10.0)
-
-    brain.decide.side_effect = decide
-    logger = RunLogger(tmp_path)
-    result = AgentLoop(
-        screen,
-        hid,
-        brain,
-        builder,
-        logger,
-        LoopConfig(use_ocr=True, auto_orient=False, action_cache_enabled=True),
-    ).run("open notes")
-
-    assert result["status"] == "done"
-    assert calls == 2  # No extra replanning call after static resume
-    assert screen.wait_calls == 1
-    assert any(cmd.startswith("tap 500 500") for cmd in hid.history)
-    assert result["latencies"]["static_wait_ms"]["count"] == 1
-    assert result["latencies"]["reverify_ms"]["count"] == 1
-    ev = _events(logger)
-    reverified = [e for e in ev if e["kind"] == "static_reverified"]
-    assert len(reverified) == 1 and reverified[0]["ok"] is True
-    # Privacy default: no label text leaked in events.jsonl
-    assert "Notes" not in logger.events_path.read_text(encoding="utf-8")
-
-
 @pytest.mark.parametrize("change", ["clock", "target", "disconnect", "generation"])
-def test_daemon_static_resume_reissues_only_the_reverified_action(tmp_path, monkeypatch, change):
+def test_daemon_static_resume_discards_old_vision_proposal(tmp_path, monkeypatch, change):
     from iphone_hub.config import Config
     from iphone_hub.controller import HubController
 
@@ -229,10 +168,7 @@ def test_daemon_static_resume_reissues_only_the_reverified_action(tmp_path, monk
     screen = _StaticResumeScreen(initial, resumed, after_tap=np.full_like(initial, 175))
     hid = MockHID()
     hub = HubController(Config(runs_dir=tmp_path), screen=screen, hid=hid, mock=True)
-    brain = Mock(early=False)
-    builder = _FakeTreeBuilder()
-    monkeypatch.setattr(hub, "_get_tree_builder", lambda: builder)
-    monkeypatch.setattr("iphone_hub.controller.make_backends", lambda *args, **kwargs: (brain, None, True))
+    brain = Mock(grid_ms=0, early=False)
 
     def decide(**kwargs):
         if brain.decide.call_count == 1:
@@ -242,34 +178,33 @@ def test_daemon_static_resume_reissues_only_the_reverified_action(tmp_path, monk
                 screen.connected = False
             else:
                 screen.stale = True
-            return BrainReply("offline", "", "", None, [ParsedAction("tap_id", "tap #1", {"id": 1})], 1)
+            return BrainReply("offline", "", "", None, [ParsedAction("tap", "tap 500 500", {"x": 500, "y": 500, "label": "Notes"})], 1)
         return BrainReply("offline", "", "", None, [ParsedAction("done", "done", {"answer": "ok"})], 1)
 
     brain.decide.side_effect = decide
     try:
-        assert hub.start_run("offline", max_steps=3, use_jev=False)["ok"]
+        assert hub.start_run("offline", max_steps=3, brain=brain)["ok"]
         hub._job_thread.join(5)
         assert not hub._job_thread.is_alive() and not hub.writers.active
-        assert hid.history == (["tap 500 500 45"] if change == "clock" else [])
+        assert hid.history == []  # Every resumed vision proposal must be planned against the new frame.
         result = hub._job_state["summary"]
         if change in ("clock", "target"):
             assert result["status"] == "done" and screen.wait_calls == 1
-            assert result["latencies"]["reverify_ms"]["count"] == 1
+            assert brain.decide.call_count == 2
         else:
             assert result["status"] in ("cancelled", "interrupted")
     finally:
         hub.close()
 
 
-def test_ocr_static_reverify_rejects_local_page_change_and_replans(tmp_path):
+def test_vision_static_reverify_rejects_local_page_change_and_replans(tmp_path):
     initial = _base_screen()
     changed = initial.copy()
     cv2.rectangle(changed, (315, 655), (338, 672), (10, 10, 10), -1)  # New corner badge/price
 
     screen = _StaticResumeScreen(initial, changed)
     hid = MockHID()
-    builder = _FakeTreeBuilder(label="Notes", cx=500, cy=500)
-    brain = Mock()
+    brain = Mock(grid_ms=0, early=False)
 
     calls = 0
 
@@ -278,44 +213,42 @@ def test_ocr_static_reverify_rejects_local_page_change_and_replans(tmp_path):
         calls += 1
         if calls == 1:
             screen.stale = True
-            return BrainReply("test", "", "", None, [ParsedAction("tap_id", "tap #1", {"id": 1})], 10.0)
+            return BrainReply("test", "", "", None, [ParsedAction("tap", "tap 500 500", {"x": 500, "y": 500, "label": "Notes"})], 10.0)
         return BrainReply("test", "", "", None, [ParsedAction("done", 'done "replanned"', {"answer": "replanned"})], 10.0)
 
     brain.decide.side_effect = decide
     logger = RunLogger(tmp_path)
     result = AgentLoop(
-        screen, hid, brain, builder, logger, LoopConfig(use_ocr=True, auto_orient=False),
+        screen, hid, brain, logger, LoopConfig(auto_orient=False),
     ).run("open notes")
 
     assert result["status"] == "done"
     assert calls == 2
     assert hid.history == []
-    assert builder.calls[-1] is False  # Replan forced use_cache=False on fresh frame
-    assert any(e["kind"] == "static_reverify_rejected" for e in _events(logger))
+    assert brain.decide.call_args.kwargs["jpeg_bytes"] == screen.live_jpeg().raw
 
 
 @pytest.mark.parametrize(
     "label,actions",
     [
-        ("立即支付", [ParsedAction("tap_id", "tap #1", {"id": 1})]),
+        ("立即支付", [ParsedAction("tap", "tap 500 500", {"x": 500, "y": 500, "label": "Notes"})]),
         ("Notes", [ParsedAction("type", 'type "hi"', {"text": "hi"})]),
         ("Notes", [ParsedAction("done", 'done "finished"', {"answer": "finished"})]),
-        ("Notes", [ParsedAction("open", 'open "Notes"', {"app": "Notes"})]),
+        ("Notes", [ParsedAction("home", "home")]),
         (
             "Notes",
             [
-                ParsedAction("tap_id", "tap #1", {"id": 1}),
-                ParsedAction("tap_id", "tap #1", {"id": 1}),
+                ParsedAction("tap", "tap 500 500", {"x": 500, "y": 500, "label": "Notes"}),
+                ParsedAction("tap", "tap 500 500", {"x": 500, "y": 500, "label": "Notes"}),
             ],
         ),
     ],
 )
-def test_ocr_static_reverify_never_auto_authorizes_high_risk_or_multi_actions(tmp_path, label, actions):
+def test_vision_static_reverify_never_auto_authorizes_high_risk_or_multi_actions(tmp_path, label, actions):
     initial = _base_screen()
     screen = _StaticResumeScreen(initial, initial.copy())
     hid = MockHID()
-    builder = _FakeTreeBuilder(label=label, cx=500, cy=500)
-    brain = Mock()
+    brain = Mock(grid_ms=0, early=False)
 
     calls = 0
 
@@ -324,13 +257,16 @@ def test_ocr_static_reverify_never_auto_authorizes_high_risk_or_multi_actions(tm
         calls += 1
         if calls == 1:
             screen.stale = True
+            for action in actions:
+                if action.kind == "tap":
+                    action.args["label"] = label
             return BrainReply("test", "", "", None, actions, 10.0)
         return BrainReply("test", "", "", None, [ParsedAction("done", 'done "rechecked"', {"answer": "rechecked"})], 10.0)
 
     brain.decide.side_effect = decide
     logger = RunLogger(tmp_path)
     result = AgentLoop(
-        screen, hid, brain, builder, logger, LoopConfig(use_ocr=True, auto_orient=False),
+        screen, hid, brain, logger, LoopConfig(auto_orient=False),
     ).run("guarded")
 
     assert result["status"] == "done"
@@ -340,16 +276,15 @@ def test_ocr_static_reverify_never_auto_authorizes_high_risk_or_multi_actions(tm
     assert not any(e["kind"] == "static_reverified" for e in _events(logger))
 
 
-def test_ocr_static_stops_safely_on_disconnect_during_wait(tmp_path):
+def test_vision_static_stops_safely_on_disconnect_during_wait(tmp_path):
     initial = _base_screen()
     screen = _StaticResumeScreen(initial, initial.copy())
     hid = MockHID()
-    builder = _FakeTreeBuilder()
-    brain = Mock()
+    brain = Mock(grid_ms=0, early=False)
 
     def decide(**kwargs):
         screen.stale = True
-        return BrainReply("test", "", "", None, [ParsedAction("tap_id", "tap #1", {"id": 1})], 10.0)
+        return BrainReply("test", "", "", None, [ParsedAction("tap", "tap 500 500", {"x": 500, "y": 500, "label": "Notes"})], 10.0)
 
     def disconnect(*, cancelled=lambda: False):
         screen.connected = False
@@ -358,45 +293,25 @@ def test_ocr_static_stops_safely_on_disconnect_during_wait(tmp_path):
     screen.wait_live_again = disconnect
     brain.decide.side_effect = decide
     result = AgentLoop(
-        screen, hid, brain, builder, RunLogger(tmp_path), LoopConfig(use_ocr=True, auto_orient=False),
+        screen, hid, brain, RunLogger(tmp_path), LoopConfig(auto_orient=False),
     ).run("open notes")
 
     assert result["status"] == "interrupted"
     assert hid.history == []
 
 
-def test_ocr_resumes_when_screen_starts_stale(tmp_path):
+def test_vision_resumes_when_screen_starts_stale(tmp_path):
     initial = _base_screen()
     screen = _StaticResumeScreen(initial, initial.copy())
     screen.stale = True
     hid = MockHID()
-    builder = _FakeTreeBuilder()
-    brain = Mock()
+    brain = Mock(grid_ms=0, early=False)
     brain.decide.return_value = BrainReply("test", "", "", None, [ParsedAction("done", 'done "ok"', {"answer": "ok"})], 5.0)
 
     result = AgentLoop(
-        screen, hid, brain, builder, RunLogger(tmp_path), LoopConfig(use_ocr=True, auto_orient=False),
+        screen, hid, brain, RunLogger(tmp_path), LoopConfig(auto_orient=False),
     ).run("inspect")
 
     assert result["status"] == "done"
     assert screen.wait_calls == 1
     assert hid.history == []
-
-
-def test_get_frame_and_tree_fresh_discards_pending_prep(tmp_path):
-    old_img = _base_screen()
-    new_img = np.full_like(old_img, 180)
-    screen = _StaticResumeScreen(new_img, new_img)
-    hid = MockHID()
-    builder = _FakeTreeBuilder()
-    loop = AgentLoop(screen, hid, Mock(), builder, RunLogger(tmp_path), LoopConfig(use_ocr=True, auto_orient=False))
-
-    old_frame = Frame(old_img, encode_jpeg(old_img), 0.1, 1.0)
-    stale_future: Future = Future()
-    stale_future.set_result(UITree(400, 800, []))
-    loop._prep = (old_frame, stale_future)
-
-    got_frame, _ = loop._get_frame_and_tree(fresh=True)
-    assert loop._prep is None
-    assert np.array_equal(got_frame.bgr, new_img)
-    assert builder.calls == [False]

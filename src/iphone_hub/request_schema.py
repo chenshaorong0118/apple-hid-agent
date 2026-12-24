@@ -24,7 +24,7 @@ def decode_object(raw: bytes) -> dict[str, Any]:
 
 # Required keys and accepted fields. KVM, HID, memory and settings have dedicated schemas.
 _FIELDS = {
-    "/api/run": ("goal", {"goal": str, "max_steps": int, "safety_confirm": bool, "use_jev": bool}),
+    "/api/run": ("goal", {"goal": str, "max_steps": int}),
     "/api/stop": ("", {"run_id": str}),
     "/api/audio/bt-pair": ("", {"timeout_s": int}),
     "/api/audio/bt-route": ("", {}),

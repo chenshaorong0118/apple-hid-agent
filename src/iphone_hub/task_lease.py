@@ -9,7 +9,7 @@ import unicodedata
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Iterator
 
-from .manual_control import ControlDenied
+from .action_result import ControlDenied
 
 if TYPE_CHECKING:
     from .config import Config

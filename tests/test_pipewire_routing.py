@@ -1,17 +1,12 @@
-"""Offline checks for pw-cat, periodic routing and the combined call + dial path."""
+"""Offline checks for pw-cat, periodic routing and PCM lifecycle."""
 import asyncio
 import json
-import threading
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from iphone_hub import bt_audio as bt
 from iphone_hub.audio_pipewire import PipeWireAudioStream
-from iphone_hub.config import Config
-from iphone_hub.controller import HubController
-from iphone_hub.hid import MockHID
-from iphone_hub.screen import MockScreen
 
 
 @pytest.mark.parametrize("mode,src,sink", [
@@ -168,128 +163,3 @@ def test_route_preserves_direction_and_existing_links(monkeypatch):
         run.reset_mock()
         assert not bt.ensure_hfp_routing()["actions"]
         run.assert_not_called()
-
-
-def _controller(tmp_path, *, state="armed", mode="bluetooth"):
-    ctrl = HubController(Config(runs_dir=tmp_path, openai_api_key="offline", decisions_enabled=False),
-                         screen=MockScreen(), hid=MockHID(), audio=Mock())
-    ctrl._call = Mock(call_id="dial")
-    ctrl._call.snapshot.return_value = {"state": state, "active": True, "audio_mode": mode}
-    ctrl.audio.status.return_value = {
-        "bt_audio_ready": True, "pipewire": {"hfp_call_active": False},
-        "hfp_link_ready": True,
-        "bluetooth": {"selected_address": "phone", "connected_devices": [
-            {"mac": "phone", "paired": True, "has_hfp": True, "hfp_ag": True, "connected": True}]},
-    }
-    return ctrl
-
-
-@pytest.mark.parametrize("case", ["ready", "not_ready", "replaced"])
-def test_start_call_waits_for_audio_before_running_dial_agent(tmp_path, case):
-    ctrl = _controller(tmp_path)
-    session, ctrl._call = ctrl._call, None
-    ctrl.audio.inspect_hfp.return_value = {"pipewire_ok": True, "hfp_link_ready": True, "selected_address": "phone"}
-    _, headers = ctrl.manual.frame()
-    ctrl.manual.confirm_device(headers["X-Control-Epoch"], headers["X-Frame-Id"])
-    armed = session.snapshot.return_value
-    session.snapshot.side_effect = [dict(armed, state="connecting"), armed, armed]
-    ctrl.audio.status.return_value["bt_audio_ready"] = case != "not_ready"
-
-    started = threading.Event()
-
-    def build_tree():
-        if case == "replaced":  # A new call with the same timestamp during worker setup.
-            assert started.wait(2)
-            ctrl._call = Mock(call_id=session.call_id)
-            ctrl._call.snapshot.return_value = armed
-        return Mock()
-
-    with patch("iphone_hub.controller.VoiceCallSession", return_value=session), \
-            patch("iphone_hub.controller.RunLogger", return_value=Mock(run_id="job")), \
-            patch("iphone_hub.controller.OpenAIBrain"), patch("iphone_hub.controller.UITreeBuilder", build_tree), \
-            patch("iphone_hub.controller.AgentLoop") as loop:
-        loop.return_value.run.return_value = {"status": "done"}
-        assert ctrl.start_call(brief="offline", target="test")["ok"]
-        started.set()
-        ctrl._job_thread.join(2)
-        assert not ctrl._job_thread.is_alive()
-        if case != "replaced":
-            ctrl.audio.status.assert_called_once_with()
-            assert session.snapshot.call_count >= 2
-        if case == "ready":  # SCO may not exist until the dial succeeds.
-            loop.return_value.run.assert_called_once()
-            assert ctrl._job_state["status"] == "done"
-        else:
-            loop.return_value.run.assert_not_called()
-            assert "未拨号" in ctrl._job_state["error"]
-
-
-@pytest.mark.parametrize("phones", [
-    [], [{"paired": True}], [{"has_hfp": True}], [{"paired": True}, {"has_hfp": True}],
-    [{"paired": True, "has_hfp": True, "connected": False}],
-])
-def test_dial_requires_one_connected_paired_hfp_device(tmp_path, phones):
-    ctrl = _controller(tmp_path)
-    ctrl.audio.status.return_value["bluetooth"]["connected_devices"] = phones
-    with pytest.raises(RuntimeError, match="未拨号"):
-        ctrl._await_dial_ready("dial", threading.Event())
-
-
-@pytest.mark.parametrize("mode", ["local", "usb"])
-def test_non_bt_dial_does_not_require_hfp(tmp_path, mode):
-    ctrl = _controller(tmp_path, state="live", mode=mode)
-    ctrl._await_dial_ready("dial", threading.Event())
-    ctrl.audio.status.assert_not_called()
-
-
-@pytest.mark.parametrize("event", ["stop", "replace", "ended", "timeout"])
-def test_dial_rechecks_ownership_state_and_deadline_after_probe(tmp_path, event):
-    ctrl = _controller(tmp_path)
-    stop = threading.Event()
-    with patch("iphone_hub.controller.time") as clock:
-        clock.monotonic.return_value = 0
-
-        def probe():
-            assert not ctrl._call_lock.locked()
-            if event == "stop":
-                stop.set()
-            elif event == "replace":
-                ctrl._call = Mock(call_id="dial")  # Call IDs have one-second granularity.
-            elif event == "ended":
-                ctrl._call.snapshot.return_value = {"active": False, "state": "ended"}
-            else:
-                clock.monotonic.return_value = 21
-            return ctrl.audio.status.return_value
-
-        ctrl.audio.status.side_effect = probe
-        with pytest.raises(RuntimeError, match="未拨号"):
-            ctrl._await_dial_ready("dial", stop)
-        ctrl.audio.status.assert_called_once()
-
-
-def test_invalid_audio_mode_cannot_bypass_bluetooth_check(tmp_path):
-    ctrl = _controller(tmp_path, mode="Bluetooth")
-    with pytest.raises(RuntimeError, match="未拨号"):
-        ctrl._await_dial_ready("dial", threading.Event())
-
-
-def test_dial_timeout_and_terminal_state_never_probe_audio(tmp_path):
-    ctrl = _controller(tmp_path, state="connecting")
-    stop = Mock()
-    stop.is_set.return_value = False
-    with patch("iphone_hub.controller.time") as clock:
-        clock.monotonic.side_effect = [0, 0, 21]
-        with pytest.raises(RuntimeError, match="未拨号"):
-            ctrl._await_dial_ready("dial", stop)
-        stop.wait.assert_called_once_with(0.1)
-    ctrl._call.snapshot.return_value = {"state": "error", "active": False}
-    with pytest.raises(RuntimeError, match="未拨号"):
-        ctrl._await_dial_ready("dial", stop)
-    ctrl.audio.status.assert_not_called()
-
-@pytest.mark.parametrize("link", [None, False, 1])
-def test_dial_never_uses_sco_or_uuid_instead_of_live_signaling(tmp_path, link):
-    ctrl = _controller(tmp_path)
-    ctrl.audio.status.return_value.update(hfp_link_ready=link, pipewire={"hfp_call_active": True})
-    with pytest.raises(RuntimeError, match="未拨号"):
-        ctrl._await_dial_ready("dial", threading.Event())

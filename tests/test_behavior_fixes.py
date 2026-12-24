@@ -121,8 +121,8 @@ def test_live_allows_same_text_in_distinct_fields(tmp_path):
     ])
     logger = RunLogger(tmp_path, goal="Write title and body")
     summary = AgentLoop(
-        screen=screen, hid=hid, brain=brain, tree_builder=None, logger=logger,
-        cfg=LoopConfig(use_ocr=False, auto_orient=False, safety_confirm=False, max_steps=10),
+        screen=screen, hid=hid, brain=brain, logger=logger,
+        cfg=LoopConfig(auto_orient=False, max_steps=10),
     ).run("Write title and body")
 
     assert summary["status"] == "done"
