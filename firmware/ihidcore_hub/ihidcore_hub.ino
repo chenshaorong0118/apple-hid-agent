@@ -204,11 +204,10 @@ static bool sendRawContacts(const Contact *list, int count) {
   return bleNotify(inTouch, report, sizeof(report));
 }
 
-static void sendTouchFrame(const Contact *list, int count) {
+static bool sendTouchFrame(const Contact *list, int count) {
   if (!list || count <= 0) {
     activeDownCount = 0;
-    sendRawContacts(nullptr, 0);
-    return;
+    return sendRawContacts(nullptr, 0);
   }
   if (count > MAX_CONTACTS) count = MAX_CONTACTS;
   int down = 0;
@@ -216,55 +215,66 @@ static void sendTouchFrame(const Contact *list, int count) {
     if (list[i].tip) activeDown[down++] = list[i];
   }
   activeDownCount = down;
-  sendRawContacts(list, count);
+  return sendRawContacts(list, count);
 }
 
-static void liftAll() {
+static bool liftAll() {
+  bool ok = true;
   if (activeDownCount > 0) {
     Contact lifted[MAX_CONTACTS];
     for (int i = 0; i < activeDownCount; i++) {
       lifted[i] = activeDown[i];
       lifted[i].tip = false;
     }
-    sendRawContacts(lifted, activeDownCount);
+    ok = sendRawContacts(lifted, activeDownCount) && ok;
     delay(12);
     activeDownCount = 0;
   }
-  sendRawContacts(nullptr, 0);
+  return sendRawContacts(nullptr, 0) && ok;
 }
 
-static void gestureTap(int x, int y, int holdMs = 45) {
+static bool gestureTap(int x, int y, int holdMs = 45) {
   Contact c = {0, clampCoord(x), clampCoord(y), true};
-  sendTouchFrame(&c, 1);
-  delay(holdMs);
-  liftAll();
+  bool ok = sendTouchFrame(&c, 1);
+  if (ok) delay(holdMs);
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gestureSwipe(int x1, int y1, int x2, int y2, int ms = 260, int steps = 20) {
+static bool gestureSwipe(int x1, int y1, int x2, int y2, int ms = 260, int steps = 20) {
   if (steps < 2) steps = 2;
   bool settle = ms >= 350;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float p = settle ? (1.0f - (1.0f - t) * (1.0f - t)) : t;
     Contact c = {0, clampCoord(lroundf(x1 + (x2 - x1) * p)), clampCoord(lroundf(y1 + (y2 - y1) * p)), true};
-    sendTouchFrame(&c, 1);
+    if (!sendTouchFrame(&c, 1)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  if (settle) {
+  if (ok && settle) {
     // Hold briefly at the endpoint so iOS UIScrollView zeroes release velocity (prevents fling overshoot).
     Contact end = {0, clampCoord(x2), clampCoord(y2), true};
     for (int k = 0; k < 3; k++) {
-      sendTouchFrame(&end, 1);
+      if (!sendTouchFrame(&end, 1)) {
+        ok = false;
+        break;
+      }
       delay(40);
     }
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gesturePinch(int cx, int cy, int r1, int r2, int ms = 360, int steps = 24) {
+static bool gesturePinch(int cx, int cy, int r1, int r2, int ms = 360, int steps = 24) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float r = r1 + (r2 - r1) * t;
@@ -272,15 +282,20 @@ static void gesturePinch(int cx, int cy, int r1, int r2, int ms = 360, int steps
       {0, clampCoord(lroundf(cx - r)), clampCoord(cy), true},
       {1, clampCoord(lroundf(cx + r)), clampCoord(cy), true},
     };
-    sendTouchFrame(c, 2);
+    if (!sendTouchFrame(c, 2)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gestureRotate(int cx, int cy, int radius, float deg1, float deg2, int ms = 420, int steps = 26) {
+static bool gestureRotate(int cx, int cy, int radius, float deg1, float deg2, int ms = 420, int steps = 26) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float rad = (deg1 + (deg2 - deg1) * t) * (float)M_PI / 180.0f;
@@ -290,86 +305,150 @@ static void gestureRotate(int cx, int cy, int radius, float deg1, float deg2, in
       {0, clampCoord(lroundf(cx - dx)), clampCoord(lroundf(cy - dy)), true},
       {1, clampCoord(lroundf(cx + dx)), clampCoord(lroundf(cy + dy)), true},
     };
-    sendTouchFrame(c, 2);
+    if (!sendTouchFrame(c, 2)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
 // ---------------- Consumer (0x0C), Keyboard (0x07), Unicode (0x10) ----------------
 
-static void tapConsumer(uint16_t usage) {
+static bool tapConsumer(uint16_t usage) {
   uint8_t down[2] = {(uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8)};
   uint8_t up[2] = {0, 0};
-  bleNotify(inConsumer, down, 2);
-  delay(40);
-  bleNotify(inConsumer, up, 2);
+  bool ok = bleNotify(inConsumer, down, 2);
+  if (ok) delay(40);
+  bool rel = bleNotify(inConsumer, up, 2);
+  return ok && rel;
 }
 
-static void tapKbd(uint8_t mod, uint8_t kc, int downMs = 20, int upMs = 20) {
+static bool tapKbd(uint8_t mod, uint8_t kc, int downMs = 20, int upMs = 20) {
   uint8_t down[8] = {mod, 0, kc, 0, 0, 0, 0, 0};
   uint8_t up[8] = {};
-  bleNotify(inKbd, down, 8);
-  delay(downMs);
-  bleNotify(inKbd, up, 8);
+  bool ok = bleNotify(inKbd, down, 8);
+  if (ok) delay(downMs);
+  bool rel = bleNotify(inKbd, up, 8);
   delay(upMs);
+  return ok && rel;
 }
 
-static void sendUniRaw(uint16_t u) {
+static bool sendUniRaw(uint16_t u) {
   uint8_t r[2] = {(uint8_t)(u & 0xFF), (uint8_t)(u >> 8)};
-  bleNotify(inUni, r, 2);
+  return bleNotify(inUni, r, 2);
 }
 
-static uint32_t sendUtf8Fast(const char *s, int downMs = 10, int upMs = 10, bool mapNewlineToEnter = true) {
+// Strict RFC 3629 UTF-8 decoder: rejects overlong, truncated, surrogate, and >U+10FFFF.
+static bool decodeUtf8(const uint8_t *&p, uint32_t &cp) {
+  uint8_t b = *p++;
+  if (b < 0x80) {
+    cp = b;
+    return true;
+  }
+  if (b < 0xC2 || b > 0xF4) return false;
+  int n = b < 0xE0 ? 1 : (b < 0xF0 ? 2 : 3);
+  cp = b & (uint8_t)(0x3F >> n);
+  for (int i = 0; i < n; ++i) {
+    uint8_t c = *p;
+    if ((c & 0xC0) != 0x80) return false;
+    cp = (cp << 6) | (c & 0x3F);
+    ++p;
+  }
+  if (n == 2 && cp < 0x800) return false;
+  if (n == 3 && (cp < 0x10000 || cp > 0x10FFFF)) return false;
+  if (cp >= 0xD800 && cp <= 0xDFFF) return false;
+  return true;
+}
+
+static bool validateUtf8(const char *s, size_t *unitCount = nullptr) {
+  size_t units = 0;
+  const uint8_t *p = (const uint8_t *)s;
+  while (*p) {
+    uint32_t cp = 0;
+    if (!decodeUtf8(p, cp)) return false;
+    units += (cp <= 0xFFFF) ? 1 : 2;
+  }
+  if (unitCount) *unitCount = units;
+  return true;
+}
+
+static bool sendUtf8Fast(const char *s, uint32_t &elapsedMs, size_t &sentUnits, size_t &totalUnits,
+                         int downMs = 10, int upMs = 10, bool mapNewlineToEnter = true) {
+  elapsedMs = 0;
+  sentUnits = 0;
+  totalUnits = 0;
+  if (!validateUtf8(s, &totalUnits)) return false;
+
   uint32_t t0 = millis();
   uint16_t prev = 0;
   const uint8_t *p = (const uint8_t *)s;
 
-  auto emitUnit = [&](uint16_t u) {
-    if (mapNewlineToEnter && u == 0x000A) {
-      if (prev != 0) { sendUniRaw(0); delay(upMs); prev = 0; }
-      tapKbd(0, 0x28, 15, 15);
-      return;
-    }
-    if (prev == u) {
+  auto releaseIfHeld = [&]() {
+    if (prev != 0) {
       sendUniRaw(0);
       delay(upMs);
+      prev = 0;
     }
-    sendUniRaw(u);
+  };
+
+  auto emitUnit = [&](uint16_t u) -> bool {
+    if (mapNewlineToEnter && u == 0x000A) {
+      if (prev != 0) {
+        if (!sendUniRaw(0)) return false;
+        delay(upMs);
+        prev = 0;
+      }
+      if (!tapKbd(0, 0x28, 15, 15)) return false;
+      sentUnits++;
+      return true;
+    }
+    if (prev == u) {
+      if (!sendUniRaw(0)) return false;
+      delay(upMs);
+      prev = 0;
+    }
+    if (!sendUniRaw(u)) {
+      releaseIfHeld();
+      return false;
+    }
     delay(downMs);
     prev = u;
+    sentUnits++;
+    return true;
   };
 
   while (*p) {
     uint32_t cp = 0;
-    if (*p < 0x80) {
-      cp = *p++;
-    } else if ((*p & 0xE0) == 0xC0 && p[1]) {
-      cp = ((*p & 0x1F) << 6) | (p[1] & 0x3F);
-      p += 2;
-    } else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
-      cp = ((*p & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-      p += 3;
-    } else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
-      cp = ((*p & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F);
-      p += 4;
-    } else {
-      p++;
-      continue;
+    if (!decodeUtf8(p, cp)) {
+      releaseIfHeld();
+      elapsedMs = millis() - t0;
+      return false;
     }
     if (cp <= 0xFFFF) {
-      emitUnit((uint16_t)cp);
+      if (!emitUnit((uint16_t)cp)) {
+        elapsedMs = millis() - t0;
+        return false;
+      }
     } else {
       cp -= 0x10000;
-      emitUnit((uint16_t)(0xD800 | (cp >> 10)));
-      emitUnit((uint16_t)(0xDC00 | (cp & 0x3FF)));
+      if (!emitUnit((uint16_t)(0xD800 | (cp >> 10))) ||
+          !emitUnit((uint16_t)(0xDC00 | (cp & 0x3FF)))) {
+        releaseIfHeld();
+        elapsedMs = millis() - t0;
+        return false;
+      }
     }
   }
+  bool ok = true;
   if (prev != 0) {
-    sendUniRaw(0);
+    ok = sendUniRaw(0);
     delay(upMs);
   }
-  return millis() - t0;
+  elapsedMs = millis() - t0;
+  return ok;
 }
 
 // ---------------- BLE Server Setup ----------------
@@ -529,46 +608,51 @@ static void handleLine(String cmd) {
 
   if (cmd.startsWith("w:")) {
     String txt = cmd.substring(2);
-    uint32_t ms = sendUtf8Fast(txt.c_str(), 10, 10, true);
-    Serial.printf("%s[OK] type ms=%lu\n", prefix, (unsigned long)ms);
+    if (!validateUtf8(txt.c_str())) {
+      Serial.printf("%s[ERR] invalid UTF-8\n", prefix);
+      return;
+    }
+    uint32_t ms = 0;
+    size_t sentUnits = 0, totalUnits = 0;
+    if (sendUtf8Fast(txt.c_str(), ms, sentUnits, totalUnits, 10, 10, true)) {
+      Serial.printf("%s[OK] type ms=%lu\n", prefix, (unsigned long)ms);
+    } else {
+      Serial.printf("%s[ERR] type failed sent=%u/%u\n", prefix, (unsigned)sentUnits, (unsigned)totalUnits);
+    }
   } else if (cmd == "home") {
-    tapConsumer(0x0040);
-    Serial.printf("%s[OK] home\n", prefix);
+    Serial.printf("%s%s\n", prefix, tapConsumer(0x0040) ? "[OK] home" : "[ERR] BLE notify failed");
   } else if (cmd == "back") {
-    gestureSwipe(180, 5000, 6800, 5000, 220, 18);
-    Serial.printf("%s[OK] back\n", prefix);
+    Serial.printf("%s%s\n", prefix,
+                  gestureSwipe(180, 5000, 6800, 5000, 220, 18) ? "[OK] back" : "[ERR] BLE notify failed");
   } else if (cmd == "lift") {
-    liftAll();
-    Serial.printf("%s[OK] lifted\n", prefix);
+    Serial.printf("%s%s\n", prefix, liftAll() ? "[OK] lifted" : "[ERR] BLE notify failed");
   } else if (cmd.startsWith("tap ")) {
     int x = 5000, y = 5000, ms = 45;
     if (sscanf(cmd.c_str(), "tap %d %d %d", &x, &y, &ms) >= 2) {
-      gestureTap(x, y, ms);
-      Serial.printf("%s[OK] tap %d %d\n", prefix, x, y);
+      if (gestureTap(x, y, ms)) Serial.printf("%s[OK] tap %d %d\n", prefix, x, y);
+      else Serial.printf("%s[ERR] BLE notify failed\n", prefix);
     } else {
       Serial.printf("%s[ERR] bad tap\n", prefix);
     }
   } else if (cmd.startsWith("hold ")) {
     int x = 5000, y = 5000, ms = 800;
     if (sscanf(cmd.c_str(), "hold %d %d %d", &x, &y, &ms) >= 2) {
-      gestureTap(x, y, ms);
-      Serial.printf("%s[OK] hold %d %d %d\n", prefix, x, y, ms);
+      if (gestureTap(x, y, ms)) Serial.printf("%s[OK] hold %d %d %d\n", prefix, x, y, ms);
+      else Serial.printf("%s[ERR] BLE notify failed\n", prefix);
     } else {
       Serial.printf("%s[ERR] bad hold\n", prefix);
     }
   } else if (cmd.startsWith("swipe ")) {
     int x1 = 0, y1 = 0, x2 = 0, y2 = 0, ms = 260, n = 20;
     if (sscanf(cmd.c_str(), "swipe %d %d %d %d %d %d", &x1, &y1, &x2, &y2, &ms, &n) >= 4) {
-      gestureSwipe(x1, y1, x2, y2, ms, n);
-      Serial.printf("%s[OK] swipe\n", prefix);
+      Serial.printf("%s%s\n", prefix, gestureSwipe(x1, y1, x2, y2, ms, n) ? "[OK] swipe" : "[ERR] BLE notify failed");
     } else {
       Serial.printf("%s[ERR] bad swipe\n", prefix);
     }
   } else if (cmd.startsWith("pinch ")) {
     int cx = 5000, cy = 5000, r1 = 900, r2 = 2800, ms = 360, n = 24;
     if (sscanf(cmd.c_str(), "pinch %d %d %d %d %d %d", &cx, &cy, &r1, &r2, &ms, &n) >= 4) {
-      gesturePinch(cx, cy, r1, r2, ms, n);
-      Serial.printf("%s[OK] pinch\n", prefix);
+      Serial.printf("%s%s\n", prefix, gesturePinch(cx, cy, r1, r2, ms, n) ? "[OK] pinch" : "[ERR] BLE notify failed");
     } else {
       Serial.printf("%s[ERR] bad pinch\n", prefix);
     }
@@ -576,16 +660,15 @@ static void handleLine(String cmd) {
     int cx = 5000, cy = 5000, r = 2000, ms = 420;
     float d1 = 0, d2 = 90;
     if (sscanf(cmd.c_str(), "rotate %d %d %d %f %f %d", &cx, &cy, &r, &d1, &d2, &ms) >= 5) {
-      gestureRotate(cx, cy, r, d1, d2, ms);
-      Serial.printf("%s[OK] rotate\n", prefix);
+      Serial.printf("%s%s\n", prefix, gestureRotate(cx, cy, r, d1, d2, ms) ? "[OK] rotate" : "[ERR] BLE notify failed");
     } else {
       Serial.printf("%s[ERR] bad rotate\n", prefix);
     }
   } else if (cmd.startsWith("key ")) {
     unsigned int mod = 0, kc = 0;
     if (sscanf(cmd.c_str(), "key %x %x", &mod, &kc) == 2) {
-      tapKbd((uint8_t)mod, (uint8_t)kc);
-      Serial.printf("%s[OK] key %02x %02x\n", prefix, mod, kc);
+      if (tapKbd((uint8_t)mod, (uint8_t)kc)) Serial.printf("%s[OK] key %02x %02x\n", prefix, mod, kc);
+      else Serial.printf("%s[ERR] BLE notify failed\n", prefix);
     } else {
       Serial.printf("%s[ERR] bad key\n", prefix);
     }
